@@ -1655,7 +1655,9 @@ fn record(
             });
             once!(
                 warn,
-                "DLSS answers {fixed:?} for every mode (optimal, smallest and largest), so the {:?} scene fits none and                  nothing is upscaled. A driver-side DLSS override does this (NVIDIA App, DLSS Override - Super                  Resolution): turn it off for this program{hint}",
+                "DLSS answers {fixed:?} for every mode (optimal, smallest and largest), so the {:?} scene fits none and \
+                 nothing is upscaled. A driver-side DLSS override does this (NVIDIA App, DLSS Override - Super \
+                 Resolution): turn it off for this program{hint}",
                 camera.render
             );
         }

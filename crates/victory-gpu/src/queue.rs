@@ -1248,7 +1248,12 @@ extern "system" fn copy_page_mappings(
     // What the work sent before wrote must land in the pages mapped now,
     // not in those mapped next (`VICTORY_LAND_BEFORE_REMAP=1`; nothing is
     // done without it). No lock of ours is held here. (From VIctory-NVIDIA
-    // e80187fd, kp.)
+    // e80187fd, kp.) What the title gave its queues before this call and the
+    // lane still holds is sent first: it would land behind the remap too.
+    #[cfg(windows)]
+    if crate::host::lands_before_remap() {
+        before_sync();
+    }
     #[cfg(windows)]
     for b in batches.into_iter().flatten() {
         if b.ranges.is_null() {

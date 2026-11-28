@@ -1352,6 +1352,7 @@ mod tests {
     /// [`take_from`]; under it otherwise), get every texture, each in a
     /// piece of its own. (From VIctory-NVIDIA feb15383, 0xkn0wh3r3.)
     #[test]
+    #[ignore = "takes about 768 MiB of the card's memory; run alone"]
     fn threads_that_place_textures_at_once_make_blocks_and_keep_their_pieces_apart() {
         let Some(host) = crate::host::host() else { return };
         // 4 MiB each: 16 to a block, so 8 threads of 24 need new blocks
@@ -1401,6 +1402,7 @@ mod tests {
     /// of their own that begin as zeros.
     /// (From VIctory-NVIDIA feb15383, 0xkn0wh3r3.)
     #[test]
+    #[ignore = "takes about 512 MiB of upload memory; run alone"]
     fn threads_that_stage_at_once_get_zeroed_pieces_of_their_own() {
         let Some(host) = crate::host::host() else { return };
         const BYTES: usize = 8 << 20;

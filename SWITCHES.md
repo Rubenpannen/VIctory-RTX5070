@@ -271,7 +271,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_MOUSE_CAPTURE` | Keeps the pointer inside the title's window and hides it while the window is in front, and gives the title a GameInput mouse, so the camera follows the mouse. The F1 menu sets it (next start). | off | 1 = on; unset/other = off |
 | `VICTORY_MOUSE_WARP` | With `VICTORY_MOUSE_CAPTURE=1`, puts the pointer back in the window's centre after each reading, so that it never stops at the window's edge. | on | 0 = off (the pointer stays where it is); anything else (or unset) = on |
 | `VICTORY_NAN_GUARD` | Guards translated shader maths against not-a-number results. | on | 0 = off; anything else or unset = on |
-| `VICTORY_NAN_SCRUB` | Writes 0 for a NaN or an infinity in the floats of an image store. *Changes translations.* | off | 1 = on; unset/other = off |
+| `VICTORY_NAN_SCRUB` | Writes 0 for a NaN or an infinity in the floats of an image store; an integer stored through the same path whose bits read as one (-1, small negative numbers) becomes 0 too. *Changes translations.* | off | 1 = on; unset/other = off |
 | `VICTORY_NONE_SUCH` | Not a real switch: a made-up name used by a unit test to check the A/B picker. *Diagnostics build only.* | not set (test only) | none; a made-up name used only by a unit test |
 | `VICTORY_ONE_PAD` | Shows the title one always-present pad fed by the keyboard and every host pad. | on | 0 = each host pad shown separately; anything else or unset = one always-present pad |
 | `VICTORY_OPEN_ONE_VIEW` | Opens only the written view on a write fault and leaves the page's other views read-only. | on | 0 = off; anything else or unset = on |

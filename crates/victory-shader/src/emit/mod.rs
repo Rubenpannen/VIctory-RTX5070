@@ -544,10 +544,16 @@ thread_local! {
 /// program is taken as named.
 /// (From VIctory-NVIDIA 9eb44fa6, Victorywillbeours222.)
 pub fn with_program<T>(hash: &str, f: impl FnOnce() -> T) -> T {
-    let was = PROGRAM.replace(hash.trim().to_ascii_lowercase());
-    let out = f();
-    PROGRAM.set(was);
-    out
+    /// Puts the name back when `f` is left, by a panic too (the pipeline makers catch one
+    /// and their thread goes on).
+    struct Back(String);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            PROGRAM.set(std::mem::take(&mut self.0));
+        }
+    }
+    let _back = Back(PROGRAM.replace(hash.trim().to_ascii_lowercase()));
+    f()
 }
 
 /// Whether the program being translated ([`with_program`]) is one `VICTORY_LDS_BOUNDS=1` is

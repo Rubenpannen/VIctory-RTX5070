@@ -2956,6 +2956,10 @@ struct Deferred {
     /// submission finds it due (`crate::texture::prelude_uploads`). (From
     /// VIctory-NVIDIA 91df493, readmet3xt-lab.)
     prelude_uploads: Vec<crate::texture::PreludeUpload>,
+    /// Title textures this list's copies and resolves write on the host
+    /// ([`HostList::note_host_write`]): told to the texture code when the
+    /// list is submitted (`crate::texture::host_writes_sent`).
+    host_writes: Vec<usize>,
     /// The bytes of `uploads` (counted in [`ALIVE`] while they are held).
     upload_bytes: u64,
     /// Upload buffers taken from [`UPLOAD_POOL`] ([`upload_pool`]), with
@@ -4157,7 +4161,7 @@ pub(crate) fn settle_now(why: usize) {
 /// `VICTORY_AB`). Off by default here: the remap is made at once and such a
 /// flight lands behind it, as before. In VIctory-NVIDIA it is on unless `=0`;
 /// its author did not run it in the game, and neither was it run here.
-fn lands_before_remap() -> bool {
+pub(crate) fn lands_before_remap() -> bool {
     #[cfg(feature = "diagnostics")]
     if let Some(on) = crate::ab::pick("VICTORY_LAND_BEFORE_REMAP") {
         return on;
@@ -6601,6 +6605,15 @@ impl Host {
         // submission's one asking begun now, on a thread of its own, beside
         // the planning and the look at flights below; it is waited for where
         // it was made before. (From VIctory-NVIDIA edbf86e8, 1mosce.)
+        //
+        // Not as there: the flights landed so far are noted first. One that
+        // the relay lands while the asking stands writes title memory the
+        // asking does not know of, without this submission waiting for it,
+        // so a change of that number makes the asking again whole, as a wait
+        // for flights does. (A landing that wrote before the number moved
+        // and after the asking is still not seen: the switch is off by
+        // default.)
+        let landed_before = FINISHED.load(Ordering::Acquire);
         let asked_first = (late && crate::watch::first() && !upcheck::on()).then(|| {
             batch.copy_spans(runs);
             let ranges: Vec<(usize, usize)> = batch.spans.iter().filter(|s| s.0.asked_ahead()).map(|s| (s.1, s.2)).collect();
@@ -6754,7 +6767,8 @@ impl Host {
                 Some(first) => {
                     first.wait();
                     ASKED_FIRST[0].fetch_add(1, Ordering::Relaxed);
-                    if waited_for_flights || settled_for_sweep {
+                    let landed_since = FINISHED.load(Ordering::Acquire) != landed_before;
+                    if waited_for_flights || settled_for_sweep || landed_since {
                         ASKED_FIRST[1].fetch_add(1, Ordering::Relaxed);
                         crate::watch::ask_once(&batch.ranges);
                     } else if crate::watch::ask_more(&batch.ranges) {
@@ -6804,6 +6818,7 @@ impl Host {
             firsts.push(lists.len());
             // (None unless `VICTORY_PRELUDE_UPLOADS=1`.)
             let uploads = list.prelude_uploads(&mut batch);
+            list.host_writes_sent();
             if let Some(prelude) = list.prelude(&uploads) {
                 #[cfg(feature = "diagnostics")]
                 marks.push((lists.len(), crate::copystat::Timed::Prelude));
@@ -8792,6 +8807,22 @@ impl HostList {
         let mut deferred = self.deferred();
         deferred.copies.push(Step::Texture(upload.staging()));
         deferred.prelude_uploads.push(upload);
+    }
+
+    /// A copy or resolve of this list writes the title's texture `resource`
+    /// on the host (beside `crate::texture::host_written`).
+    pub(crate) fn note_host_write(&self, resource: usize) {
+        let mut deferred = self.deferred();
+        if !deferred.host_writes.contains(&resource) {
+            deferred.host_writes.push(resource);
+        }
+    }
+
+    /// At submission, once the list's own prelude uploads are decided: the
+    /// textures it writes on the host count as written for the preludes of
+    /// the lists submitted after it.
+    fn host_writes_sent(&self) {
+        crate::texture::host_writes_sent(&self.deferred().host_writes);
     }
 
     /// At submission, after the list's steps: the textures whose upload its
@@ -11636,7 +11667,7 @@ impl Host {
                 *BY_ROOM.get_or_init(|| std::env::var_os("VICTORY_SWEEP_PRESS_BY_ROOM").is_none_or(|v| v != "0"));
             let memory = self.video_memory();
             let card = if by_room {
-                !crate::resource::room(memory)
+                memory.is_none() || !crate::resource::room(memory)
             } else {
                 memory.is_none_or(|[budget, used, ..]| {
                     used.saturating_sub(crate::pool::texture_room()) >= crate::resource::room_line(budget)

@@ -115,6 +115,8 @@ fn clzero_stub(at: usize, stub: usize, cmp: [u8; 3]) -> Option<Vec<u8>> {
 /// region only, a loop out of its reach stayed emulated. (From VIctory-NVIDIA c73b6c84, Mit1123.)
 static STUBS: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
 pub const STUBS_LEN: usize = 64 << 10;
+/// The most regions reserved for stubs: 2 MiB, some 25,000 stubs.
+const STUB_REGIONS: usize = 32;
 
 /// Memory for code within reach of a `jmp rel32` at `at`.
 pub fn near(at: usize) -> Option<usize> {
@@ -142,6 +144,11 @@ unsafe fn patch_clzero(at: usize, code: &[u8]) -> bool {
         return false;
     }
     let cmp = [x, y, z];
+    // A form no stub is written for (asked at an address every jump reaches): nothing is
+    // reserved for it. It stays emulated, and each of its faults would have taken a region.
+    if clzero_stub(at, at + 0x1000, cmp).is_none() {
+        return false;
+    }
     let mut stubs = STUBS.lock().unwrap_or_else(|e| e.into_inner());
     // The first region with room whose next stub this loop's jump reaches.
     let fits = |&(place, used): &(usize, usize)| {
@@ -152,6 +159,10 @@ unsafe fn patch_clzero(at: usize, code: &[u8]) -> bool {
     };
     let mut chosen = stubs.iter().enumerate().find_map(|(i, region)| fits(region).map(|(body, jump)| (i, body, jump)));
     if chosen.is_none() {
+        // (Bounded: a loop whose patch keeps failing takes a stub at each fault.)
+        if stubs.len() >= STUB_REGIONS {
+            return false;
+        }
         let Some(place) = near(at) else {
             return false;
         };

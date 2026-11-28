@@ -54,12 +54,14 @@ thread_local! {
 /// would have to hold it too), so with both set rays find nothing: do not set both.
 /// (From VIctory-NVIDIA ac24e23b, Vladimir, there after fxceless/victory-fork.)
 fn no_hit() -> bool {
+    // Tests say it themselves: a switch left in the window must not change what they expect.
     #[cfg(test)]
-    if TEST_NO_HIT.get() {
-        return true;
+    return TEST_NO_HIT.get();
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_NO_HIT").is_some_and(|v| v == "1"))
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_NO_HIT").is_some_and(|v| v == "1"))
 }
 
 /// Where the instruction's node is.

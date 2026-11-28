@@ -42,7 +42,10 @@ float3 clean(float3 x) {
 float4 ps(V v) : SV_Target {
     float4 s = scene.SampleLevel(smooth_, v.uv, 0);
     float4 o = over.SampleLevel(smooth_, v.uv, 0);
-    return float4(clean(o.rgb + s.rgb * (1 - clean1(o.a))), 1);
+    // Nothing of the scene under an opaque overlay, an endless texel too (inf * 0 is a NaN).
+    float k = 1 - clean1(o.a);
+    float3 under = k > 0 ? s.rgb * k : float3(0, 0, 0);
+    return float4(clean(o.rgb + under), 1);
 }
 "#;
 

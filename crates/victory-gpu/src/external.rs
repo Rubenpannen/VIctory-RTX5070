@@ -47,6 +47,8 @@ pub(crate) fn prepare_input(list: &HostList, resource: This) -> Option<()> {
 /// title memory.
 pub(crate) fn output_written(resource: This) {
     crate::texture::host_written(resource);
+    // Written outside a list of the title's: there is no submission to wait for.
+    crate::texture::host_writes_sent(&[resource as usize]);
 }
 
 /// Sends what the title submitted (the line of submissions first) and

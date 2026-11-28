@@ -761,6 +761,7 @@ fn drained() {
             "host pipelines all made"
         );
     }
+    super::library::burst_over();
     super::library::save(false);
 }
 

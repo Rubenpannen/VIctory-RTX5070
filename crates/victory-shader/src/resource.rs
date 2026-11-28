@@ -2348,6 +2348,12 @@ impl<'a> Tracer<'a> {
         {
             return None;
         }
+        // Not as there: a first-lane read of the loop that no compare made
+        // the lane's own is refused too. Read past the loop it would be the
+        // first lane's of the whole wave here, not the last pass's.
+        if read_from.iter().any(|(got, _)| !out.reads.contains(got)) {
+            return None;
+        }
         // Read nowhere else: made the lane's own, a first-lane value must
         // not reach code past the loop, which would see the last pass's.
         for (ob, other) in self.p.blocks.iter().enumerate() {
@@ -2573,12 +2579,14 @@ thread_local! {
 /// In the shader cache key.
 /// (From VIctory-NVIDIA dad477db, Kyle Soderlund, where it is always on.)
 fn waterfall_by_shape() -> bool {
+    // Tests say it themselves: a switch left in the window must not change what they expect.
     #[cfg(test)]
-    if TEST_WATERFALL_SHAPE.get() {
-        return true;
+    return TEST_WATERFALL_SHAPE.get();
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("VICTORY_WATERFALL_SHAPE").is_some_and(|v| v == "1"))
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WATERFALL_SHAPE").is_some_and(|v| v == "1"))
 }
 
 fn plain_lane(v: &crate::gfx10::Valu) -> bool {

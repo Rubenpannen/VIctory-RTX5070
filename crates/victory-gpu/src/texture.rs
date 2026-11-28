@@ -686,6 +686,29 @@ pub(crate) fn host_wrote(resource: usize) -> bool {
         .is_some_and(|set| set.contains(&resource))
 }
 
+/// Of the textures the host wrote ([`host_written`]), those whose writing
+/// list has been submitted (or that were written outside a list): what a
+/// prelude upload decided at a later submission must not copy over
+/// ([`PreludeUpload::finish_refresh`]). [`host_written`] alone is set when
+/// the write is recorded, which is also true of the upload a copy's own list
+/// makes ahead of the copy, and of lists submitted before the writing one.
+static HOST_WRITE_SENT: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::new(None);
+
+/// The list that writes `resources` on the host is being submitted, or the
+/// write was made outside a list.
+pub(crate) fn host_writes_sent(resources: &[usize]) {
+    if resources.is_empty() {
+        return;
+    }
+    let mut set = HOST_WRITE_SENT.lock().unwrap_or_else(|e| e.into_inner());
+    set.get_or_insert_with(Default::default).extend(resources.iter().copied());
+}
+
+/// Whether a host write of `resource` was submitted ([`host_writes_sent`]).
+fn host_write_sent(resource: usize) -> bool {
+    HOST_WRITE_SENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|set| set.contains(&resource))
+}
+
 /// The title released a resource.
 pub(crate) fn forget(resource: usize) {
     let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
@@ -694,6 +717,10 @@ pub(crate) fn forget(resource: usize) {
     }
     let mut set = HOST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(set) = set.as_mut() {
+        set.remove(&resource);
+    }
+    drop(set);
+    if let Some(set) = HOST_WRITE_SENT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         set.remove(&resource);
     }
     // Its memory may be given to other textures now (run 177: most of the
@@ -1081,7 +1108,7 @@ pub(crate) struct PreludeUpload {
     pub(crate) copy: Arc<crate::resource::HostTexture>,
     on_demand: Option<crate::resource::OnDemand>,
     /// The title's texture, for the check at submission that the host has
-    /// not written it since the list was recorded ([`host_wrote`]).
+    /// not written it since the list was recorded ([`host_write_sent`]).
     resource: usize,
 }
 
@@ -1113,14 +1140,22 @@ impl PreludeUpload {
     pub(crate) fn finish_refresh(&self) -> Option<bool> {
         use std::sync::atomic::Ordering::Relaxed;
         // The host wrote the texture (a bake's copy into it) after this list
-        // was recorded, on another recording thread: its title memory holds
-        // what it held before, often another texture's bytes, and copying it
-        // over the host's contents left them there for good (no later list
-        // uploads a host-written texture): a character's baked skin drawn as
-        // coloured specks or a blue face for a whole scene.
+        // was recorded, on another recording thread, and that write's list
+        // was submitted before this one: its title memory holds what it held
+        // before, often another texture's bytes, and copying it over the
+        // host's contents left them there for good (no later list uploads a
+        // host-written texture): a character's baked skin drawn as coloured
+        // specks or a blue face for a whole scene.
         // `VICTORY_PRELUDE_RECHECK=0`: not checked, as before. (From
         // VIctory-NVIDIA 3f6ba011, Ahyildiz.)
-        if prelude_recheck() && host_wrote(self.resource) {
+        //
+        // Not as there: only a write whose list was submitted counts
+        // ([`host_write_sent`]). The mark of a recorded write is also set for
+        // the upload a copy's own list makes ahead of that copy, and for a
+        // list that sampled the texture and is submitted before the copy:
+        // those bring the title's bytes the copy then writes a part of, and
+        // left out they are never made again.
+        if prelude_recheck() && host_write_sent(self.resource) {
             static SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let n = SKIPPED.fetch_add(1, Relaxed) + 1;
             if n <= 8 || n.is_power_of_two() {

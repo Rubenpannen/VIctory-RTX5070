@@ -133,7 +133,11 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
     crate::timeline::told("an event asked for", this as usize, value);
     if event.is_null() {
         drop(waiters);
-        block_until(fence, value);
+        if !block_until(fence, value) {
+            // As before the wait was made to block: the title is told the
+            // wait is not there, and goes on.
+            return crate::object::E_NOTIMPL;
+        }
         return S_OK;
     }
     waiters.push((value, event as usize));
@@ -154,9 +158,16 @@ const BLOCKED_LONG: std::time::Duration = std::time::Duration::from_secs(2);
 /// title that waited through a long stall ran ahead of the work it waited
 /// for, or took the failure as a lost device. (From VIctory-NVIDIA ce149902,
 /// 0xkn0wh3r3.)
-fn block_until(fence: &Fence, value: u64) {
+///
+/// Whether the value was reached. Not as there: where queues hold their
+/// calls behind (`crate::queue::behind`), nothing here can release what the
+/// lane holds for a wait that is not met (it does that for a present, which
+/// this thread cannot make while it waits), so after two seconds the wait
+/// is given up and answered as before; there it waited for good. Without
+/// the lane, what queues hold is released every two seconds, not once.
+fn block_until(fence: &Fence, value: u64) -> bool {
     let start = std::time::Instant::now();
-    let mut said = false;
+    let mut said = 0u32;
     loop {
         #[cfg(windows)]
         if crate::host::late() {
@@ -165,7 +176,7 @@ fn block_until(fence: &Fence, value: u64) {
         }
         let current = fence.value.load(Ordering::Acquire);
         if current >= value {
-            return;
+            return true;
         }
         #[cfg(windows)]
         // SAFETY: waits on the fence's value until a write wakes it
@@ -182,17 +193,29 @@ fn block_until(fence: &Fence, value: u64) {
         #[cfg(not(windows))]
         std::thread::sleep(std::time::Duration::from_millis(1));
         if fence.value.load(Ordering::Acquire) >= value {
-            return;
+            return true;
         }
         #[cfg(windows)]
         crate::queue::release_held(false);
-        if !said && start.elapsed() >= BLOCKED_LONG {
-            said = true;
-            tracing::warn!(
-                value,
-                now = fence.value.load(Ordering::Acquire),
-                "a blocking fence wait has not been met for two seconds: what queues hold runs, and the wait goes on"
-            );
+        if start.elapsed() >= BLOCKED_LONG * (said + 1) {
+            said += 1;
+            #[cfg(windows)]
+            if crate::queue::line_on() {
+                tracing::warn!(
+                    value,
+                    now = fence.value.load(Ordering::Acquire),
+                    "a blocking fence wait has not been met for two seconds: given up, the title is told it is not implemented"
+                );
+                return false;
+            }
+            if said == 1 || said.is_power_of_two() {
+                tracing::warn!(
+                    value,
+                    now = fence.value.load(Ordering::Acquire),
+                    seconds = 2 * said,
+                    "a blocking fence wait has not been met: what queues hold runs, and the wait goes on"
+                );
+            }
             #[cfg(windows)]
             crate::queue::release_forced();
         }
@@ -289,9 +312,9 @@ mod tests {
         assert_eq!(slot::<extern "system" fn(This) -> u32>(f, 0x10)(f), 0);
     }
 
-    /// A null event blocks until the value is reached, however long that
-    /// takes, by a signal from another thread or by a write at the fence's
-    /// address; it neither fails nor gives up. (The test of VIctory-NVIDIA
+    /// A null event blocks until the value is reached, by a signal from
+    /// another thread or by a write at the fence's address, and does not
+    /// fail meanwhile. (The test of VIctory-NVIDIA
     /// ce149902, 0xkn0wh3r3.)
     #[test]
     fn a_null_event_blocks_until_the_value_is_reached() {
@@ -303,12 +326,14 @@ mod tests {
         let address = f as usize;
         let late = std::time::Duration::from_millis(400);
 
+        // (The clock starts before the thread does: started after, a main thread held up
+        // in between saw the signal less than `late` after its own start.)
+        let start = std::time::Instant::now();
         let signaller = std::thread::spawn(move || {
             std::thread::sleep(late);
             let f = address as This;
             slot::<Signal>(f, 0x50)(f, 3)
         });
-        let start = std::time::Instant::now();
         assert_eq!(wait(f, 3, std::ptr::null_mut()), S_OK);
         assert!(start.elapsed() >= late, "returned before the signal");
         assert_eq!(completed(f), 3);
@@ -316,11 +341,11 @@ mod tests {
 
         // A list's bottom-of-pipe write at the fence's GPU address.
         let at = slot::<extern "system" fn(This) -> u64>(f, 0x60)(f) as usize;
+        let start = std::time::Instant::now();
         let writer = std::thread::spawn(move || {
             std::thread::sleep(late);
             crate::queue::Written::Value(7).write(at as *mut u8, 8);
         });
-        let start = std::time::Instant::now();
         assert_eq!(wait(f, 7, std::ptr::null_mut()), S_OK);
         assert!(start.elapsed() >= late, "returned before the write");
         assert_eq!(completed(f), 7);
