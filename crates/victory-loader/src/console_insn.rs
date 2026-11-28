@@ -109,8 +109,11 @@ fn clzero_stub(at: usize, stub: usize, cmp: [u8; 3]) -> Option<Vec<u8>> {
     Some(code)
 }
 
-/// Room for [`clzero_stub`]s near the title's code: where it is and the bytes used.
-static STUBS: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
+/// Room for [`clzero_stub`]s near the title's code: every region reserved, with the bytes used
+/// in it. A region that cannot reach a later `at` is kept, not freed or written over: code
+/// already jumps to its stubs. Another region is reserved near that address instead; with one
+/// region only, a loop out of its reach stayed emulated. (From VIctory-NVIDIA c73b6c84, Mit1123.)
+static STUBS: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
 pub const STUBS_LEN: usize = 64 << 10;
 
 /// Memory for code within reach of a `jmp rel32` at `at`.
@@ -135,20 +138,33 @@ unsafe fn patch_clzero(at: usize, code: &[u8]) -> bool {
     let &[a, b, c, d, e, _, _, x, y, z, 0x72, 0xf4] = code else {
         return false;
     };
+    if (at & 15) + 5 > 16 {
+        return false;
+    }
+    let cmp = [x, y, z];
     let mut stubs = STUBS.lock().unwrap_or_else(|e| e.into_inner());
-    if stubs.is_none() {
-        *stubs = near(at).map(|place| (place, 0));
+    // The first region with room whose next stub this loop's jump reaches.
+    let fits = |&(place, used): &(usize, usize)| {
+        let stub = place + used;
+        let body = clzero_stub(at, stub, cmp)?;
+        (used + body.len() <= STUBS_LEN).then_some(())?;
+        Some((body, jump(at, stub)?))
+    };
+    let mut chosen = stubs.iter().enumerate().find_map(|(i, region)| fits(region).map(|(body, jump)| (i, body, jump)));
+    if chosen.is_none() {
+        let Some(place) = near(at) else {
+            return false;
+        };
+        // Kept even if this loop cannot use it: the memory is reserved, and a later loop may.
+        stubs.push((place, 0));
+        let i = stubs.len() - 1;
+        chosen = fits(&stubs[i]).map(|(body, jump)| (i, body, jump));
     }
-    let Some((place, used)) = stubs.as_mut() else {
+    let Some((i, body, jump)) = chosen else {
         return false;
     };
+    let (place, used) = &mut stubs[i];
     let stub = *place + *used;
-    let (Some(body), Some(jump)) = (clzero_stub(at, stub, [x, y, z]), jump(at, stub)) else {
-        return false;
-    };
-    if *used + body.len() > STUBS_LEN || (at & 15) + 5 > 16 {
-        return false;
-    }
     // SAFETY: inside the memory made for it, which nothing runs yet; then the title's code.
     unsafe {
         std::ptr::copy_nonoverlapping(body.as_ptr(), stub as *mut u8, body.len());

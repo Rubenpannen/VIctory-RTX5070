@@ -84,6 +84,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_CHECK_TEARDOWN` | Lets `victory upscaler-check` shut Streamline down at its end. *Diagnostics build only.* | on | 0 = not shut down; anything else = on |
 | `VICTORY_CLZERO_ASK` | Makes the console block-zero instruction ask Windows about memory every time instead of remembering answers per thread. | off (answers are remembered per thread) | 1 = ask Windows every time; other = remember |
 | `VICTORY_COMMITTED_QUERY` | Checks whether title pages are readable with VirtualQuery, as before, instead of the faster kernel page query. | off | 1 = on; unset/other = off |
+| `VICTORY_COMPOSE_NAN` | Keeps a NaN in the two-plane composer's clamp from coming out black (black specks, a black sun). | on | 0 = plain clamp, as before; anything else = on |
 | `VICTORY_CONFIG` | Names the configuration file to use instead of ./victory.toml. | ./victory.toml | &lt;file path>; empty = unset |
 | `VICTORY_CONSOLE_DXC` | Test only: path to the console's shader compiler, for comparing console-built and PC-built shaders drawn alike. | not set (test only) | &lt;path of the console's shader compiler> |
 | `VICTORY_COPIES_IN_PLACE` | Does the title's buffer copies on the card at their place in the list, not all at submission on the CPU. | on | 0 = off; anything else (or unset) = on |
@@ -114,6 +115,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_DLSS_MODE` | The DLSS mode, which sets the scene's render scale. *Set by `scripts\play.ps1`* (`-Dlss`). | quality | dlaa (or native) = 1.0; quality = 2/3; balanced = 0.58; performance = 1/2; ultraperformance = 1/3; other = refused with a message |
 | `VICTORY_DLSS_MV` | Multiplies the motion-vector scale handed to DLSS, to find a sign or scale fix. *Diagnostics build only.* | 1,1 | &lt;x,y>, decimals |
 | `VICTORY_DLSS_PRESET` | The DLSS model preset. | default (NVIDIA's choice) | default, e, f, j, k, l, m; other = refused with a message |
+| `VICTORY_DLSS_RANGE` | Offers a DLSS mode at its largest render size where the driver's optimal size is smaller than the scene but the mode's range holds it (a driver-side DLSS override). | on | 0 = the optimal size alone, as before; anything else = on |
 | `VICTORY_DLSS_REACTIVE` | Gives DLSS the title's reactive mask. | on | 0 = not given; anything else = on |
 | `VICTORY_DSP_CONVOLVE` | Computes the audio DSP's mono convolutions of 1024-frame blocks, so TVs, phone calls and reverb are heard instead of silent. | on | 0 = off (the DSP's outputs are zeros, as before); anything else = on |
 | `VICTORY_DSP_GAIN` | Scales the computed DSP convolutions (the hardware's own scaling is not known). | 2 | &lt;factor, number> |
@@ -305,6 +307,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_PORT_DESCRIPTORS_CHECK` | Sets how many heap pages the fallback checks per frame when descriptor porting is on. | 16 | &lt;pages per frame, integer>; 0 = none |
 | `VICTORY_PORT_DESCRIPTORS_EVERY` | Sets how many frames pass between the fallback's questions to the write watch when descriptor porting is on. | 8 | &lt;frames, integer, minimum 1> |
 | `VICTORY_PORT_DESCRIPTORS_TRACE` | Logs what each view record the descriptor porting fallback finds unreported holds and replaced, with counts in the port's line. *Diagnostics build only.* | off | 1 = on; unset/anything else = off |
+| `VICTORY_PRELUDE_RECHECK` | With `VICTORY_PRELUDE_UPLOADS=1`, checks again at submission that the host has not written the texture since the list was recorded, and leaves the upload out if it has (faces as coloured specks). | on | 0 = not checked, as before; anything else = on |
 | `VICTORY_PRELUDE_UPLOADS` | Decides title texture uploads at submission, after the check, and copies them on the list's prelude. *Set by `scripts\play.ps1`.* | off | 1 = on; unset/other = off |
 | `VICTORY_PROBE` | Test tool: runs each .dxil file in the folder on the card and prints what the host's compiler made of it. | not set (test only) | &lt;folder of .dxil files> |
 | `VICTORY_PROCESS_PRIORITY` | Stops the process from raising itself to above-normal priority. | above normal priority | normal or 0 = leave priority as started; anything else = above normal |

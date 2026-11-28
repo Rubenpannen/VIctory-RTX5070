@@ -273,7 +273,7 @@ if ($discarded) {
 $Exe = (Resolve-Path $Exe).Path
 
 if ($Log -and -not $LogFile) {
-    if (-not $data) { Write-Host "No data_dir in victory.toml or VICTORY_DATA_DIR: give -LogFile <path>."; return }
+    if (-not $data) { Write-Host "No data_dir in victory.toml or VICTORY_DATA_DIR: give -LogFile <path>."; exit 1 }
     $LogFile = Join-Path $data "logs\play-$(Get-Date -Format 'yyyyMMdd-HHmmss').log"
 }
 $writer = $null
@@ -281,7 +281,7 @@ if ($LogFile) {
     $LogFile = [System.IO.Path]::GetFullPath($LogFile)
     if ($LogFile.StartsWith($root.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
         Write-Host "The log holds the title's data: write it outside this repository, not $LogFile."
-        return
+        exit 1
     }
     New-Item -ItemType Directory -Force (Split-Path $LogFile) | Out-Null
     # UTF-8 without colour codes, flushed line by line so that a crash keeps all of it.
@@ -304,7 +304,10 @@ try {
     } else {
         & $victory run $Exe --execute --console $Console
     }
+    # What `victory run` returned: a title that failed is a failed start for whoever called this.
+    $code = $LASTEXITCODE
 } finally {
     if ($writer) { $writer.Dispose() }
     Pop-Location
 }
+exit $code

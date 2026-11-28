@@ -341,7 +341,7 @@ static PRESENT_HOOKED: AtomicBool = AtomicBool::new(false);
 #[derive(Default)]
 struct Calls {
     /// Optimal render sizes by output size and mode.
-    optimal: Vec<([u32; 2], u32, Option<[u32; 2]>)>,
+    optimal: Vec<([u32; 2], u32, Option<[[u32; 2]; 3]>)>,
     /// The mode, sizes and preset the last options named.
     last: Option<(u32, [u32; 2], [u32; 2])>,
     /// Frame generation: on, the frames for each rendered one last asked of
@@ -1583,36 +1583,87 @@ fn record(
         return Err("Streamline was shut down".into());
     }
     let output = camera.output;
-    let optimal = |calls: &mut Calls, mode: u32| -> Option<[u32; 2]> {
-        if let Some(&(_, _, size)) = calls
+    // What DLSS answered for this output and mode, asked once: the optimal render size and
+    // the mode's minimum and maximum.
+    let answered = |calls: &mut Calls, mode: u32| -> Option<[[u32; 2]; 3]> {
+        if let Some(&(_, _, sizes)) = calls
             .optimal
             .iter()
             .find(|(o, m, _)| *o == output && *m == mode)
         {
-            return size;
+            return sizes;
         }
         let options = abi::DlssOptions::new(mode, output, plan.asked.preset);
         let mut settings = abi::DlssOptimalSettings::default();
         // SAFETY: filled options and a structure to fill.
         let code = unsafe { optimal_of(&options, &mut settings) };
-        let size = (code == 0 && settings.optimal_render_width > 0).then_some([
-            settings.optimal_render_width,
-            settings.optimal_render_height,
+        tracing::info!(
+            mode = plan::sl_mode_name(mode),
+            ?output,
+            code,
+            result = abi::result_name(code),
+            width = settings.optimal_render_width,
+            height = settings.optimal_render_height,
+            min = ?[settings.render_width_min, settings.render_height_min],
+            max = ?[settings.render_width_max, settings.render_height_max],
+            "DLSS: slDLSSGetOptimalSettings"
+        );
+        let sizes = (code == 0 && settings.optimal_render_width > 0).then_some([
+            [settings.optimal_render_width, settings.optimal_render_height],
+            [settings.render_width_min, settings.render_height_min],
+            [settings.render_width_max, settings.render_height_max],
         ]);
-        calls.optimal.push((output, mode, size));
-        size
+        calls.optimal.push((output, mode, sizes));
+        sizes
+    };
+    // A driver-side DLSS override (NVIDIA App) answers every mode with its own optimal size,
+    // so a larger scene fit none and every upscaling was dropped. DLSS takes any render
+    // between the mode's minimum and maximum: where the optimal size is smaller than the
+    // scene but the range holds it, the mode is offered at its maximum.
+    // `VICTORY_DLSS_RANGE=0`: the optimal size alone, as before. Decided each frame, not
+    // kept: the same output and mode see other render sizes. (From VIctory-NVIDIA 3f4c5bc8
+    // and cd02cc3a, jhon17parizotto-byte.)
+    let range = std::env::var_os("VICTORY_DLSS_RANGE").is_none_or(|v| v != "0");
+    let render = camera.render;
+    let optimal = |calls: &mut Calls, mode: u32| -> Option<[u32; 2]> {
+        let [opt, min, max] = answered(calls, mode)?;
+        let smaller = opt[0] < render[0] || opt[1] < render[1];
+        let held = min[0] <= render[0] && min[1] <= render[1] && max[0] >= render[0] && max[1] >= render[1];
+        if range && smaller && held {
+            once!(
+                info,
+                ?render,
+                optimal = ?opt,
+                ?max,
+                "DLSS: the scene is larger than the optimal size (a driver override?); offered at the mode's maximum"
+            );
+            return Some(max);
+        }
+        Some(opt)
     };
     let sizes: Vec<(u32, Option<[u32; 2]>)> = plan::MODES
         .iter()
         .map(|&m| (m, optimal(&mut calls, m)))
         .collect();
     let optimal_of_mode = |m: u32| sizes.iter().find(|s| s.0 == m).and_then(|s| s.1);
-    let mode = plan::pick_mode(camera.render, output, optimal_of_mode).ok_or_else(|| {
-        format!(
+    let Some(mode) = plan::pick_mode(camera.render, output, optimal_of_mode) else {
+        // Said once, with what would work: the error below repeats every frame and names
+        // neither the cause nor the way out. (From VIctory-NVIDIA 36171a2f.)
+        if let Some(fixed) = plan::one_size_for_all(&sizes) {
+            let hint = plan::Mode::of_size(fixed, output).map_or_else(String::new, |m| {
+                format!(", or render the scene at that size: VICTORY_DLSS_MODE={}", m.name())
+            });
+            once!(
+                warn,
+                "DLSS answers {fixed:?} for every mode (optimal, smallest and largest), so the {:?} scene fits none and                  nothing is upscaled. A driver-side DLSS override does this (NVIDIA App, DLSS Override - Super                  Resolution): turn it off for this program{hint}",
+                camera.render
+            );
+        }
+        return Err(format!(
             "no DLSS mode takes a {:?} render for a {output:?} output",
             camera.render
-        )
-    })?;
+        ));
+    };
     let mut options = abi::DlssOptions::new(mode, output, plan.asked.preset);
     options.pre_exposure = if pre_exposure > 0.0 {
         pre_exposure
@@ -1907,8 +1958,10 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         // than this card and driver generate (the state says how many: 5 on
         // an RTX 50).
         let mut generated = wanted.max(2) - 1;
-        if on
-            && generated > 1
+        // Asked when switching off too: Streamline refuses an off with more frames than the
+        // card makes ("invalid state"), and it was asked again at every present, with frame
+        // generation stuck off. (From VIctory-NVIDIA f9a889bd, PsyloZ.)
+        if generated > 1
             && let Some(get_state) = functions.dlssg_get_state
         {
             let mut state = abi::DlssgState::default();

@@ -296,7 +296,7 @@ impl Layout {
                     && d.dimension == Dimension::Tex2d
                     && d.mips == 1
                     && d.swizzle != Swizzle::LINEAR))
-            && (d.dimension != Dimension::Tex1d || d.height == 1)
+            && (d.dimension != Dimension::Tex1d || (d.height == 1 && d.block == 1))
             && (d.dimension != Dimension::Tex3d
                 || matches!(d.swizzle.0, 0 | 5 | 9 | 17 | 21 | 24..=27));
         if !valid {
@@ -961,6 +961,32 @@ mod tests {
         samples: 1,
         swizzle: Swizzle::SW_4KB_S,
     };
+
+    const RGBA8_1D_TEXTURE: TextureDesc =
+        TextureDesc { dimension: Dimension::Tex1d, height: 1, swizzle: Swizzle::LINEAR, ..RGBA8_TEXTURE };
+
+    /// A 1D texture has no blocks of 4x4: its block-compressed layouts are refused, and those
+    /// of plain formats, with the height rule, are as before. (From VIctory-NVIDIA 24308042,
+    /// Damokles2.)
+    #[test]
+    fn bc_1d_layouts_are_rejected() {
+        for format in (70..=84).chain(94..=99) {
+            let desc = TextureDesc { format, ..RGBA8_1D_TEXTURE };
+            assert_eq!(Texture::new(&desc), Err(Error::Invalid), "DXGI {format}");
+        }
+        for block_bytes in [8, 16] {
+            let layout = Desc { dimension: Dimension::Tex1d, block: 4, ..desc(4, 1, 1, block_bytes, Swizzle::LINEAR) };
+            assert_eq!(Layout::new(&layout), Err(Error::Invalid), "{block_bytes} bytes a block");
+        }
+        for (format, width, slices) in [(28, 4, 1), (61, 257, 2)] {
+            let desc = TextureDesc { format, width, depth_or_array: slices, ..RGBA8_1D_TEXTURE };
+            assert!(Texture::new(&desc).is_ok(), "DXGI {format}");
+        }
+        for (format, height) in [(28, 0), (28, 2), (71, 2)] {
+            let desc = TextureDesc { format, height, ..RGBA8_1D_TEXTURE };
+            assert_eq!(Texture::new(&desc), Err(Error::Invalid), "DXGI {format}, height {height}");
+        }
+    }
 
     #[test]
     fn bc_formats_accept_single_sample_layouts() {
