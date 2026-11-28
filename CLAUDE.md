@@ -8,8 +8,10 @@ A fork of VIctory (via avatarmanz/VIctory-7900XTX, gone from GitHub since 2026-1
 layer that runs an Xbox Series title's x86-64 code unchanged inside our process on Windows,
 supplying the console platform underneath it. This fork's goal is speed on an **NVIDIA RTX 5070
 (12 GB) in a 64 GB PC** (Ryzen 9 5900X; 32 GB of RAM until 2026-11-26, so 12 GB of VRAM and the CPU
-are the limits, not host memory); the parent fork was tuned on an AMD RX 7900 XTX (24 GB, 64 GB RAM), so its
-measurements in `docs/findings.md` are of that card. Windows-only (`x86_64-pc-windows-msvc`).
+are the limits, not host memory), which `README.md` puts as a stable 30 fps at 2560x1440; the parent
+fork was tuned on an AMD RX 7900 XTX (24 GB, 64 GB RAM), so its measurements in `docs/findings.md`
+are of that card. Much of the newer work is ported by hand from the VIctory-NVIDIA fork, nearly all
+of it behind switches that are off by default here. Windows-only (`x86_64-pc-windows-msvc`).
 
 ## Rule #1: the asset policy
 
@@ -20,10 +22,14 @@ file or test data. Consequences for code:
 - `.victory-root` marks the tree; anything writing derived data must call
   `victory_core::ensure_outside_repo`. Game, cache and data paths come from `victory.toml`
   (git-ignored, copied from `victory.example.toml`) or `VICTORY_GAME_DIR` / `VICTORY_CACHE_DIR` /
-  `VICTORY_DATA_DIR` / `VICTORY_TEST_TITLES`, and must lie outside the repo.
+  `VICTORY_DATA_DIR` / `VICTORY_TEST_TITLES`, and must lie outside the repo. The data folder may
+  not be the cache folder or lie inside it (`victory_core::Config` refuses it: the cache may be
+  deleted at any time).
 - `cargo xtask policy` is an allowlist: allowed file types only, each under 640 KiB, no binary data,
   no long hex/base64 runs. Exceptions need an entry with a reason in `xtask/src/policy.rs`
-  (the only one is `crates/victory-formats/src/bcpack-tables.bin`).
+  (the only one is `crates/victory-formats/src/bcpack-tables.bin`). The size limit binds source
+  too: `crates/victory-shader/src/emit/lower.rs` stands at it, so new lowering code goes into a
+  file of its own under `emit/lower/` (as `lds.rs`, `loops.rs`, `scrub.rs` did).
 - Patches of the title's code may hold the title's bytes at the places they change (compared before
   patching) and notes on that code, by the owner's decision of 2026-11-26; they belong in
   `crates/victory-game` only (`descriptor_sites.rs`, `frame_rate.rs`, `resolution.rs`).
@@ -50,6 +56,9 @@ cargo xtask policy                                         # asset-policy check 
   SDK validator rejects `ps_6_6`; point `VICTORY_DXIL` at a current DXC release.
 - `crates/victory-gpu/tests/replay.rs` only builds with `--features diagnostics` and needs a real
   D3D12 adapter; `replay_big.rs` has an `#[ignore]`d test that needs gigabytes of VRAM and disk.
+  Some shader tests run their translation on the card too and print "not run" where there is
+  none; the one of the water's tile split
+  (`emit/water_tiles_tests.rs`) is `#[ignore]`d and is to be run with `VICTORY_LOOPS_WAVE=1`.
 - A rebuild of the diag binary after a change in `victory-gpu` or `victory-shader` takes 8-10
   minutes (thin LTO). `.claude/skills/run-victory/smoke.ps1` builds it and checks that the CLI
   answers (`config`, a read-only `inspect`) without ever starting the title.
@@ -64,12 +73,15 @@ the title's output size (`VICTORY_OUTPUT`, 2560x1440 by default), `-RenderScale`
 (`VICTORY_RENDER_SCALE`, 1.0 by default), `-Console series-x|series-s` the console the title sees,
 `-Build diag|release` the binary, `-More @{...}` adds switches, and `-Log` / `-LogFile <path>` also
 write the log to a file (under the data folder by default; it holds the title's data, so the script
-refuses a path inside the repo). `-Dlss <mode>`, `-FrameGen` and `-FrameGenX 2..6` turn on DLSS and
-frame generation (`docs/dlss.md`). In the title, F3 shows the stats panel and F1 the settings menu,
+refuses a path inside the repo). It exits with what the title returned (1 where it refused a log
+path). `-Dlss <mode>`, `-FrameGen` and `-FrameGenX 2..6` turn on DLSS and
+frame generation (`docs/dlss.md`; NVIDIA's files come from `scripts\get-nvidia-sdks.ps1`, which
+puts them under the data folder, and `victory upscaler-check` says whether they load). In the title, F3 shows the stats panel and F1 the settings menu,
 which saves to `<data_dir>\victory-settings.txt`; `play.ps1` applies that file over its defaults
 and under its command line (`-NoSaved`, and `-Safe`, leave it out). Ahead of a run: `victory shaders <archives>`
 (translate every shader into the cache) and `victory warm --used` (pre-build host pipelines for the
-driver's cache). Other subcommands (`inspect`, `census`, `translate`, `replay`, `config`, ...) are in
+driver's cache). Other subcommands (`inspect`, `census`, `translate`, `replay`, `config`,
+`upscaler-check`, ...) are in
 `apps/victory/src/main.rs`.
 
 ## Architecture
@@ -90,9 +102,12 @@ See `docs/architecture.md` for the diagram. The data flow:
   console shares memory between CPU and GPU, the host does not, so every cost is *noticing* title
   writes (write watch, page guards), *noticing* shader writes (hashes on the card, CPU compares),
   *moving* them, and *waiting* until order is safe. `host/` holds the submission side (preparing
-  thread, card steps, landing, traffic), `list/thin.rs` the recorded-not-executed list calls,
+  thread, card steps, landing, traffic, and the F1 menu and F3 panel in `menu.rs` and `panel.rs`),
+  `list/thin.rs` the recorded-not-executed list calls,
   `replay/` the frame recorder and replayer (`docs/replay.md`), `ambient.rs` the stand-in for
-  ray-traced light.
+  ray-traced light, `streamline.rs` DLSS and frame generation, and `port_descriptors.rs` the
+  descriptor heap synced from the slots the title's patched stores mark
+  (`VICTORY_PORT_DESCRIPTORS=1`; the patch is `victory-game`'s `descriptor_sites.rs`).
 - **`victory-shader`** recompiles console GPU code (GFX10, `gfx10/`) to DXIL: `ir::build` makes SSA
   one instruction per machine instruction, `structure` removes EXEC masks, `resource` traces
   descriptors back to root parameters, `emit/` writes DXIL (including emulated ray/box and
@@ -101,7 +116,9 @@ See `docs/architecture.md` for the diagram. The data flow:
   is keyed on `victory_shader::TRANSLATOR_VERSION` (**bump it with any change that changes a
   translation**: cached ones are otherwise served as they are; `victory shaders` reports those that
   came out different) plus the switches that change a translation (`KEYED` in
-  `victory-gpu/src/shader_cache.rs`; add new ones there, a test checks). Translation depends on the host's largest
+  `victory-gpu/src/shader_cache.rs`; add new ones there, a test checks). A translation is also given its container's hash, which
+  `VICTORY_LDS_BOUNDS_EXEMPT` picks programs by, so a new place that translates must pass it
+  (`emit::with_program`) as a run, `victory shaders`, replay and `translate` do. Translation depends on the host's largest
   wave size (`emit::lower::host_max_wave`, from the device at run time; `VICTORY_HOST_WAVE=32` for
   offline `translate --warm`). NVIDIA has 32-lane waves only, so the console's wave64 programs take
   the 32-lane forms (`VICTORY_WAVE_WIDE` and the other wave switches pick them).
@@ -127,4 +144,6 @@ See `docs/architecture.md` for the diagram. The data flow:
 - Code that approximates the console is marked `shortcut:`.
 - Commit messages are plain-language sentences describing the behaviour change and the switch that
   controls it; work taken from other forks names the source commit and author
-  (e.g. "(from Belobug 84ea9c12, romainhedouin)").
+  (e.g. "(from Belobug 84ea9c12, romainhedouin)", "(from VIctory-NVIDIA 9eb44fa6,
+  Victorywillbeours222)"), in the commit message and in a comment at the ported code. A message
+  ends by saying what was not done ("Not built, tested or played").
