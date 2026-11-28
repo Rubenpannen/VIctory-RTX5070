@@ -304,6 +304,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_PORT_DESCRIPTORS` | Learns which descriptor slots the title wrote from its patched stores, instead of looking at every changed heap page each frame. | off | 1 = on; unset/anything else = off |
 | `VICTORY_PORT_DESCRIPTORS_CHECK` | Sets how many heap pages the fallback checks per frame when descriptor porting is on. | 16 | &lt;pages per frame, integer>; 0 = none |
 | `VICTORY_PORT_DESCRIPTORS_EVERY` | Sets how many frames pass between the fallback's questions to the write watch when descriptor porting is on. | 8 | &lt;frames, integer, minimum 1> |
+| `VICTORY_PORT_DESCRIPTORS_TRACE` | Logs what each view record the descriptor porting fallback finds unreported holds and replaced, with counts in the port's line. *Diagnostics build only.* | off | 1 = on; unset/anything else = off |
 | `VICTORY_PRELUDE_UPLOADS` | Decides title texture uploads at submission, after the check, and copies them on the list's prelude. *Set by `scripts\play.ps1`.* | off | 1 = on; unset/other = off |
 | `VICTORY_PROBE` | Test tool: runs each .dxil file in the folder on the card and prints what the host's compiler made of it. | not set (test only) | &lt;folder of .dxil files> |
 | `VICTORY_PROCESS_PRIORITY` | Stops the process from raising itself to above-normal priority. | above normal priority | normal or 0 = leave priority as started; anything else = above normal |

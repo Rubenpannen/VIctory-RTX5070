@@ -466,6 +466,8 @@ pub(crate) fn sync_heaps() {
         crate::land::each_view(true, found.len(), &|n| {
             let mut out = SyncPart::default();
             let mut page_bytes: Vec<u8> = Vec::new();
+            // What a page of renderer port #2's fallback held when last seen.
+            let mut before: Vec<u8> = Vec::new();
             let mut changed: Vec<u32> = Vec::new();
             let mut bits: Vec<u64> = Vec::new();
             for &(from, to, check) in parts.chunks(pages_a_job).nth(n).unwrap_or_default() {
@@ -475,6 +477,15 @@ pub(crate) fn sync_heaps() {
                 // to the range that holds its first byte.
                 let first = ((from - start as usize) as u64).div_ceil(step).max(slots.start);
                 let lead = (start + first * step) as usize;
+                // Renderer port #2's fallback: what the page's slots held
+                // when last seen, kept before the compare puts the new
+                // records there (64 KiB a page, 16 pages a frame): a record
+                // whose view is the one last seen is no untold one.
+                before.clear();
+                if check {
+                    // SAFETY: this part's records alone, as for the compare below.
+                    before.extend_from_slice(unsafe { copied.seen(first as u32, to.saturating_sub(lead) / step as usize) });
+                }
                 let records: &[u8] = if in_place {
                     // Read where they are, each record once, and compared
                     // as it is read (`host::Copied::changes_in_place`).
@@ -541,7 +552,17 @@ pub(crate) fn sync_heaps() {
                         // its page before its own run is: told all the same.)
                         let run = told.partition_point(|&(first, n)| first + n <= index);
                         let told_now = told.get(run).is_some_and(|&(first, _)| first <= index);
-                        crate::port_descriptors::missed(index, start + u64::from(index) * step, !samplers && word(0) == VIEW_TAG, host.copied_tabled(index, frame), told_now);
+                        // (The view is a record's first three words; the
+                        // title's allocator gives the slot's other bytes out
+                        // again while an old record still lies in it.)
+                        let same = before.get(at..at + 12).is_some_and(|old| records.get(at..at + 12) == Some(old));
+                        let _untold = crate::port_descriptors::missed(index, start + u64::from(index) * step, !samplers && word(0) == VIEW_TAG, host.copied_tabled(index, frame), told_now, same);
+                        #[cfg(feature = "diagnostics")]
+                        {
+                            if let (true, true, Some(old), Some(new)) = (_untold, crate::port_descriptors::trace(), before.get(at..at + 32), records.get(at..at + 32)) {
+                                crate::port_descriptors::traced(index, old, new, word(2) >> KIND_SHIFT, host.shows_none(index));
+                            }
+                        }
                     }
                     if !samplers && word(0) == VIEW_TAG {
                         // A draw's own table: the draw makes what it

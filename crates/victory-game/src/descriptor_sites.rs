@@ -21,6 +21,16 @@
 //! other sizes by the imported `memcpy`, which `victory-gpu` wraps; the
 //! `clzero` loop the loader replaces clears its memory. None is patched.
 //!
+//! A search of the allocator's users (2026-11-28) found no other writer of
+//! tables: its entries (+0x4d9f400, +0x4d9f3e0) are called from 13 places;
+//! tables come from +0x2484aa0 (graphics, two callers) and +0x248ca60
+//! (compute, one), each followed at once by its filler; the rest copy with
+//! the imported `memcpy` or hand the memory to a callback (+0x248d6d0). The
+//! view records the fallback then counted as untold (20 to 250 a frame)
+//! were old records left in memory the allocator gave out again: a trace
+//! found the view unchanged and other data in the slot's last 16 bytes in
+//! 98 % of them, and `victory-gpu` no longer counts those.
+//!
 //! Each store becomes a jump to code of ours that does the store, then, if
 //! the address lies in the heap `victory-gpu` names in [`Marks`], sets the
 //! slot's byte in a map of slots and its 4 KiB chunk's byte in a map of
