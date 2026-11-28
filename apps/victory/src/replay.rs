@@ -501,7 +501,13 @@ fn retranslate(folder: &std::path::Path, into: &std::path::Path, view_limit: u32
             s.spawn(|| {
                 while let Some((stage, hash)) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let Ok(bytes) = std::fs::read(kept.join(format!("{hash}.cdxil"))) else { continue };
-                    match victory_shader::emit::translate(&bytes) {
+                    // (The container's own name, for the settings that name programs:
+                    // `VICTORY_LDS_BOUNDS_EXEMPT`.)
+                    let named = blake3::hash(&bytes).to_hex();
+                    let translated = victory_shader::emit::with_program(&named[..16], || {
+                        victory_shader::emit::translate(&bytes)
+                    });
+                    match translated {
                         Ok(t) => {
                             if std::fs::write(into.join(format!("{hash}.dxil")), &t.dxil).is_ok() {
                                 done.fetch_add(1, Ordering::Relaxed);

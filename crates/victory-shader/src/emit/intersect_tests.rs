@@ -671,6 +671,96 @@ fn a_descriptor_of_numbers_is_title_memory_read_through_the_directory() {
     }
 }
 
+/// [`build`] as with `VICTORY_BVH_NO_HIT=1` (`lower::intersect::TEST_NO_HIT`).
+fn build_no_hit(
+    wide: bool,
+    descriptor: Descriptor,
+) -> Result<(HostShader, resource::Resources), ShaderError> {
+    lower::intersect::TEST_NO_HIT.set(true);
+    let built = build(wide, descriptor);
+    lower::intersect::TEST_NO_HIT.set(false);
+    built
+}
+
+/// With `VICTORY_BVH_NO_HIT=1` a node test lowers and validates without asking for the
+/// directory of title memory or the list of missing pages, and on the hardware adapter and
+/// WARP every box enters no child and every other node is a miss, with no memory bound.
+/// (From VIctory-NVIDIA ac24e23b, Vladimir. Its test of the switch with
+/// `VICTORY_BVH_BUILDER` is not here: the translator does not read that one.)
+#[test]
+fn a_node_test_that_answers_no_hit_reads_nothing_on_hardware_and_warp() {
+    let _one = super::valu_tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut ran = 0;
+    for wide in [true, false] {
+        let (shader, _) = build_no_hit(wide, WHOLE).expect("lowers with no hit");
+        let (table, _) = build_no_hit(wide, Descriptor::Table).expect("the table's lowers");
+        assert!(!shader.root_srvs.contains(&super::SLOT_MEMORY), "wide {wide}");
+        assert!(!shader.root_uavs.contains(&super::SLOT_FAULTS), "wide {wide}");
+        assert!(!table.root_srvs.contains(&super::SLOT_MEMORY), "wide {wide}");
+        // And without the switch, as before.
+        let (full, _) = build(wide, WHOLE).expect("lowers through the directory");
+        assert!(full.root_srvs.contains(&super::SLOT_MEMORY));
+        assert!(full.root_uavs.contains(&super::SLOT_FAULTS));
+
+        // Records only, no nodes: threads 0-15 run the instruction, with every kind of
+        // pointer (4 and 5 are boxes).
+        let mut data = vec![0u32; (THREADS * RECORD / 4) as usize];
+        for t in 0..THREADS as usize {
+            let base = t * (RECORD / 4) as usize;
+            data[base] = ((t as u32 + 1) << 6) | (t % 8) as u32;
+            data[base + 1] = if wide { 0x12 } else { 0 };
+            data[base + 2] = 100.0f32.to_bits();
+            data[base + 6] = 1.0f32.to_bits();
+            data[base + 9] = 1.0f32.to_bits();
+            data[base + 12] = u32::from(t < 16);
+        }
+        let miss = bvh::MISS.map(f32::to_bits);
+        let none = [bvh::NONE; 4];
+        for (label, warp) in [("hardware", false), ("warp", true)] {
+            let Ok(host) = Host::new(warp) else {
+                eprintln!("no SM 6.6 {label} device; skipped");
+                continue;
+            };
+            let (root, pso) = host
+                .compute_pipeline(&shader)
+                .unwrap_or_else(|e| panic!("{label} wide {wide}: compute_pipeline failed: {e}"));
+            let out = host
+                .dispatch(
+                    &root,
+                    &pso,
+                    &Dispatch {
+                        roots: vec![(0, Root::Constants(vec![0; 5]))],
+                        views: &[
+                            View::Buffer {
+                                data: &data,
+                                stride: Stride::Raw,
+                            },
+                            View::RawUav(4 * THREADS),
+                        ],
+                        samplers: &[],
+                        groups: [1, 1, 1],
+                    },
+                )
+                .unwrap_or_else(|e| panic!("{label} wide {wide}: dispatch failed: {e}"));
+            for t in 0..THREADS as usize {
+                let got = &out[0][4 * t..4 * t + 4];
+                let want = if t >= 16 {
+                    BEFORE
+                } else if matches!(t % 8, 4 | 5) {
+                    none
+                } else {
+                    miss
+                };
+                assert_eq!(got, want, "{label} wide {wide} thread {t} (kind {})", t % 8);
+            }
+            ran += 1;
+        }
+    }
+    assert!(ran > 0, "no SM 6.6 device available");
+}
+
 #[test]
 fn a_structure_that_returns_triangle_ids_is_refused_by_name() {
     // Triangle return mode 0 (bit 24 of dword 3 clear): the last two

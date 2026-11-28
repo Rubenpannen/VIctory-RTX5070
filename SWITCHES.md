@@ -58,6 +58,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_BVH_BOUNDS` | Keeps the ray-tracing structure builder's accesses near their root views and treats an impossible size in a header as none. | on | 0 = off; anything else (or unset) = on |
 | `VICTORY_BVH_BUILDER` | Lets the translated ray-tracing structure builder run, so rays can find geometry. *Set by `scripts\play.ps1`.* | off | 1 = on; unset/other = off |
 | `VICTORY_BVH_FENCES` | Puts the structure builder's buffer atomics between two fences in translated shaders. | on | 0 = off; anything else (or unset) = on |
+| `VICTORY_BVH_NO_HIT` | Makes every ray-tracing node test answer "no hit" without reading the node, for runs with the structure builder off; with `VICTORY_BVH_BUILDER=1` rays then find nothing. *Changes translations.* | off | 1 = on; unset/other = off |
 | `VICTORY_BVH_QUARANTINE` | Keeps what the structure builder stores in host copies and does not copy it back into title memory. | off | 1 = on; unset/other = off |
 | `VICTORY_BVH_SIZES_WAIT` | Waits for and lands a submission that asks for structure sizes before the title goes on. | off | 1 = on; unset/other = off |
 | `VICTORY_BVH_TRACE` | Logs the structure sizes the builder is asked for and when title memory holds them. *Diagnostics build only.* | off | 1 = on; unset/other = off |
@@ -174,6 +175,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_GUARD_ASK` | Asks Windows about every memory range's state each time, instead of trusting ranges already known to be guarded. | off | 1 = on; unset or anything else = off |
 | `VICTORY_GUARD_HOLES` | Checks the pages around unmapped holes in a range when deciding if it is a view, not just the first address. | on | 0 = off; anything else or unset = on |
 | `VICTORY_GUARD_REST` | Sets how long a block the title just opened by a write stays open before being guarded again. | 3000 | &lt;microseconds, integer above 1>; 0 = no rest time |
+| `VICTORY_HDR_CLAMP` | Holds the floats a pixel program writes to a colour target to +-65024, after `VICTORY_NAN_GUARD`, so large values do not become infinity in 16-bit float targets. *Changes translations.* | off | 1 = on; unset/other = off |
 | `VICTORY_HEAP_PASS_ASIDE` | Runs the pass over the descriptor heap's buffer views on a helper thread while the title records. | on | 0 = off; anything else or unset = on |
 | `VICTORY_HEAP_RECHECK` | Looks again at textures picked by index after their upload to catch later changes. | on | 0 = off; anything else or unset = on |
 | `VICTORY_HEAP_SPREAD` | Looks at the slots re-checked for no write a part at a time every pass, rather than all every sixteenth pass. | on | 0 = off; anything else or unset = on |
@@ -227,6 +229,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_LAZY_PRELUDE` | Makes a host list's prelude of texture transitions and copies only when the list first needs one. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LAZY_TEXTURES` | Makes a texture's host copy on first use rather than when the title creates it. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LDS_BOUNDS` | Treats a local data share address outside the program's share as outside: reads give 0 and writes are dropped. *Changes translations.* | off | 1 = on; unset/other = off |
+| `VICTORY_LDS_BOUNDS_EXEMPT` | Names the programs `VICTORY_LDS_BOUNDS=1` is not applied to, each by the first hex digits of its container's hash; does nothing without `VICTORY_LDS_BOUNDS=1`. *Changes translations.* | the 25 face programs | comma-separated hash prefixes; 0 = none; unset/empty = the built-in list |
 | `VICTORY_LDS_FIRST_INIT` | Has the first thread always set up the local data share where a program leaves that to its first thread. *Changes translations.* | off | 1 = on; unset/other = off |
 | `VICTORY_LDS_FLAGS` | Lets the translator handle shared-memory regions that only raise flags without full synchronisation. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LDS_INIT_HOIST` | Also stores accumulator initialisations at the start of a shader program. | on | 0 = off; anything else or unset = on |
@@ -268,6 +271,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_MOUSE_CAPTURE` | Keeps the pointer inside the title's window and hides it while the window is in front, and gives the title a GameInput mouse, so the camera follows the mouse. The F1 menu sets it (next start). | off | 1 = on; unset/other = off |
 | `VICTORY_MOUSE_WARP` | With `VICTORY_MOUSE_CAPTURE=1`, puts the pointer back in the window's centre after each reading, so that it never stops at the window's edge. | on | 0 = off (the pointer stays where it is); anything else (or unset) = on |
 | `VICTORY_NAN_GUARD` | Guards translated shader maths against not-a-number results. | on | 0 = off; anything else or unset = on |
+| `VICTORY_NAN_SCRUB` | Writes 0 for a NaN or an infinity in the floats of an image store. *Changes translations.* | off | 1 = on; unset/other = off |
 | `VICTORY_NONE_SUCH` | Not a real switch: a made-up name used by a unit test to check the A/B picker. *Diagnostics build only.* | not set (test only) | none; a made-up name used only by a unit test |
 | `VICTORY_ONE_PAD` | Shows the title one always-present pad fed by the keyboard and every host pad. | on | 0 = each host pad shown separately; anything else or unset = one always-present pad |
 | `VICTORY_OPEN_ONE_VIEW` | Opens only the written view on a write fault and leaves the page's other views read-only. | on | 0 = off; anything else or unset = on |
@@ -488,6 +492,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_WARM_SECONDS` | Stops the shader warm-up from taking new shaders after this many seconds. | no limit | &lt;seconds, integer> |
 | `VICTORY_WARP` | Runs shader tests and host creation on the software WARP adapter instead of the hardware one. | off | 1 = on; unset/other = off |
 | `VICTORY_WATCH` | Logs the 32-bit value at each listed title address whenever it changes, polled every 5 ms. *Diagnostics build only.* | off | &lt;hex RVAs of title addresses, comma-separated> |
+| `VICTORY_WATERFALL_SHAPE` | Proves the console compiler's waterfall loop over a first-lane table offset by its exact shape where the per-lane proof refuses it, so the loop runs one pass. *Changes translations.* | off | 1 = on; unset/other = off |
 | `VICTORY_WAVE_DEEP_SKIPS` | Allows the exact translation forms that cost group barriers for console wave64 programs. | on | 0 = off; anything else = on |
 | `VICTORY_WAVE_DUMP` | Prints the LDS-flag analysis details of console wave64 programs while translating. | off | any value = on |
 | `VICTORY_WAVE_LOCAL` | Translates wave operations as per-host-wave where exact; idiom refuses the approximate cases instead. | on | 0 = off; idiom = refuse approximate cases; anything else = on |

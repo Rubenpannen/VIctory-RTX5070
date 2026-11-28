@@ -32,6 +32,7 @@ mod halves;
 /// Opt-in LDS forms and loop branches (`lower/`: this file is at the policy's size).
 mod lds;
 pub(super) mod loops;
+mod scrub;
 
 type Why = &'static str;
 
@@ -12709,6 +12710,7 @@ impl<'a> Lower<'a> {
                     self.float_of(v)?
                 });
             }
+            self.scrub_store(&mut vals);
             let h = self.handle(site, src, false, props)?;
             let at = self.begin_guarded(guard);
             let mut args = vec![h];
@@ -14128,7 +14130,12 @@ impl<'a> Lower<'a> {
                 }
                 _ => (".i32", x),
             };
-            let x = if target { self.nan_guard(x) } else { x };
+            let x = if target {
+                let g = self.nan_guard(x);
+                self.clamp_hdr(g)
+            } else {
+                x
+            };
             let mut args = vec![
                 self.s.m.i32(id as u32),
                 self.s.m.i32(0),

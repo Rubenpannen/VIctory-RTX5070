@@ -37,6 +37,29 @@ thread_local! {
     /// and their directory.)
     pub(in crate::emit) static TEST_MEMORY: std::cell::Cell<Option<(u32, u64)>> =
         const { std::cell::Cell::new(None) };
+    /// The tests' way to translate as with `VICTORY_BVH_NO_HIT=1` ([`no_hit`]).
+    pub(in crate::emit) static TEST_NO_HIT: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// `VICTORY_BVH_NO_HIT=1` (off unless `1`): a node test answers "no hit" and reads nothing.
+/// For runs with the structure builder off (`VICTORY_BVH_BUILDER` not `1`), where the
+/// ray-traced passes that still run walk node memory nothing built: every ray then leaves on
+/// its first node test, and the program asks neither for the directory of title memory
+/// (`SLOT_MEMORY`) nor for the list of pages without a copy (`SLOT_FAULTS`). Unset, the
+/// node test is the whole one, as before. In the shader cache key.
+///
+/// Not as there: VIctory-NVIDIA also reads `VICTORY_BVH_BUILDER` and leaves this off with
+/// the builder on. Here the translator does not read the builder's switch (the cache key
+/// would have to hold it too), so with both set rays find nothing: do not set both.
+/// (From VIctory-NVIDIA ac24e23b, Vladimir, there after fxceless/victory-fork.)
+fn no_hit() -> bool {
+    #[cfg(test)]
+    if TEST_NO_HIT.get() {
+        return true;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_NO_HIT").is_some_and(|v| v == "1"))
 }
 
 /// Where the instruction's node is.
@@ -135,6 +158,22 @@ impl<'a> Lower<'a> {
             inverse: [f[7], f[8], f[9]],
         };
         let c = self.cur;
+        if no_hit() {
+            // No structures: a box enters no child, anything else is missed
+            // ([`no_hit`]). Nothing is read, and nothing is asked of the
+            // directory of title memory.
+            let _ = &ray;
+            let (k4, k6) = (self.s.m.i32(4), self.s.m.i32(6));
+            let pair = self.s.m.bin(c, Bin::And, pointer, k6);
+            let is_box = self.s.m.cmp(c, pred::EQ, pair, k4);
+            let none = self.s.m.i32(bvh::NONE);
+            for (k, miss) in bvh::MISS.into_iter().enumerate() {
+                let miss = self.s.m.i32(miss.to_bits());
+                let r = self.s.m.select(c, is_box, none, miss);
+                self.write(inst, Reg::V(dst + k as u8), r, guard);
+            }
+            return Ok(());
+        }
         let at = match nodes {
             BvhNodes::Resource => {
                 let src = self

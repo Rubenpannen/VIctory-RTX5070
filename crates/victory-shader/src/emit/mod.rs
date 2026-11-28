@@ -109,6 +109,8 @@ mod size_tests;
 #[cfg(all(test, windows))]
 mod valu_tests;
 #[cfg(all(test, windows))]
+mod water_tiles_tests;
+#[cfg(all(test, windows))]
 mod waterfall_tests;
 #[cfg(all(test, windows))]
 mod wave64_tests;
@@ -488,6 +490,86 @@ pub fn emit(
         }
         Err(_) => first,
     }
+}
+
+/// The programs `VICTORY_LDS_BOUNDS=1` (`lower/lds.rs`) is not applied to unless
+/// `VICTORY_LDS_BOUNDS_EXEMPT` says otherwise ([`lds_bounds_exempt`]), each by the first 16
+/// hex digits of its container's BLAKE3, as run logs name shaders (`hash=`).
+///
+/// The face network's operations (`compute_graph_ops`: the matrix products, dot products and
+/// reductions) and the two programs that rebuild a face's normals from its blend shapes
+/// (`ped_morphable_model_cs`, `ped_standard_head_cs`) use shared memory past the size their
+/// headers give. Held to that size their results were zeros, and of a head in a cutscene only
+/// the eyes and teeth were drawn (VIctory-NVIDIA's issues 100 and 586; Series X, 1.0.2.1, the
+/// interview and the store flashback, RTX 5080). Every other program keeps the bounds.
+/// (From VIctory-NVIDIA 9eb44fa6, Victorywillbeours222.)
+const FACE_PROGRAMS: [&str; 25] = [
+    "38a65783327c30b6",
+    "60c4f9d76c3aed89",
+    "3eed5349508763fb",
+    "25c0eac2493ca478",
+    "f8425d3c03df62a0",
+    "44679bc29abcf17a",
+    "d603b4c3b6505026",
+    "3931481a3e2ff49f",
+    "7031554d409c394f",
+    "e72489e94f2e167a",
+    "e52a6557e730c889",
+    "c41ee78453b1eed8",
+    "fcbb2e25040a325b",
+    "24a83bd1f400880f",
+    "6b1ec09dad51d662",
+    "95efe597345a9e17",
+    "e45172602f6280b6",
+    "0709e8356abd9082",
+    "e4576c6eca0f8ce3",
+    "6831220e1ed5878f",
+    "433e7b2c5496ceea",
+    "7de0f9db96ddd295",
+    "3d65925d7cd4a39a",
+    "7ae4af7c4309b836",
+    "e4a7e088c7780ce8",
+];
+
+thread_local! {
+    /// The container being translated on this thread, as [`with_program`] was told: hex
+    /// digits of its BLAKE3, lower case. Empty: not told.
+    static PROGRAM: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// `f` (a translation: [`translate`], [`emit_with_retries`]) with `hash` as the name of the
+/// container translated, for the settings that name programs ([`lds_bounds_exempt`]): the
+/// first 16 hex digits of the container's BLAKE3, as run logs name shaders. The translator
+/// has no BLAKE3 of its own, so whoever asks for a translation passes it; without it no
+/// program is taken as named.
+/// (From VIctory-NVIDIA 9eb44fa6, Victorywillbeours222.)
+pub fn with_program<T>(hash: &str, f: impl FnOnce() -> T) -> T {
+    let was = PROGRAM.replace(hash.trim().to_ascii_lowercase());
+    let out = f();
+    PROGRAM.set(was);
+    out
+}
+
+/// Whether the program being translated ([`with_program`]) is one `VICTORY_LDS_BOUNDS=1` is
+/// not applied to: `VICTORY_LDS_BOUNDS_EXEMPT=<hex digits>[,..]` names them (each the start
+/// of a container's hash as run logs give it), `0` exempts none, and unset or empty it is
+/// the face programs ([`FACE_PROGRAMS`]). Does nothing without `VICTORY_LDS_BOUNDS=1`. In
+/// the shader cache key (which cannot tell empty from unset, so they mean the same here;
+/// empty is none at VIctory-NVIDIA).
+/// (From VIctory-NVIDIA 9eb44fa6, Victorywillbeours222.)
+fn lds_bounds_exempt() -> bool {
+    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let list = LIST.get_or_init(|| {
+        let set = std::env::var("VICTORY_LDS_BOUNDS_EXEMPT").unwrap_or_default();
+        if set.trim().is_empty() {
+            return FACE_PROGRAMS.iter().map(|h| (*h).to_owned()).collect();
+        }
+        set.split(',')
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty() && h != "0")
+            .collect()
+    });
+    PROGRAM.with_borrow(|p| !p.is_empty() && list.iter().any(|h| p.starts_with(h.as_str())))
 }
 
 thread_local! {

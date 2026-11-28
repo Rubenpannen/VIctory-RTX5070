@@ -556,4 +556,19 @@ mod tests {
         same_mode_per_row(&mut outputs, false);
         assert_eq!(outputs.iter().map(|e| e.interp).collect::<Vec<_>>(), [1, 1]);
     }
+
+    /// The rows VIctory-NVIDIA's test of the same rule gives (5ed7ae5c, uiliannn, after
+    /// uiliannn/VItoriaBr 5943771; `reconcile_row_interp` there): an unread float takes the
+    /// constant mode of the front face beside it, and the mode of the read float beside it.
+    #[test]
+    fn unread_floats_take_the_mode_of_the_front_face_or_a_read_float() {
+        let mut inputs = vec![
+            el("TEXCOORD", 0, 9, 2, 7, 0, 0),
+            el("SV_IsFrontFace", 13, 5, 1, 7, 1, 1),
+            el("TEXCOORD", 0, 9, 2, 8, 0, 0),
+            el("TEXCOORD", 0, 9, 3, 8, 1, 1),
+        ];
+        same_mode_per_row(&mut inputs, true);
+        assert_eq!(inputs.iter().map(|e| e.interp).collect::<Vec<_>>(), [1, 1, 3, 3]);
+    }
 }

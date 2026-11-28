@@ -71,9 +71,10 @@ pub(super) fn looped(p: &Program, st: &Structured) -> HashSet<(usize, usize)> {
 impl Lower<'_> {
     /// The dwords of the program's own shared memory when accesses are held to them
     /// (`VICTORY_LDS_BOUNDS=1`, [`bounds_on`]; ours follow the program's), else 0: every
-    /// address is taken as inside.
+    /// address is taken as inside. So too for the programs the bounds are not for
+    /// (`VICTORY_LDS_BOUNDS_EXEMPT`, `super::super::lds_bounds_exempt`).
     pub(super) fn lds_limit(&self) -> u32 {
-        if !bounds_on() {
+        if !bounds_on() || super::super::lds_bounds_exempt() {
             return 0;
         }
         match &self.x.native.io {

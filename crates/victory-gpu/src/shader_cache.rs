@@ -90,10 +90,14 @@ const KEYED: &[&str] = &[
     "VICTORY_MESH_OUTPUT_STRICT",
     "VICTORY_BVH_FENCES",
     "VICTORY_BVH_BOUNDS",
+    // (from VIctory-NVIDIA ac24e23b, Vladimir: off unless asked for here)
+    "VICTORY_BVH_NO_HIT",
     "VICTORY_EARLY_DEPTH",
     "VICTORY_D16_BITS",
     "VICTORY_NAN_GUARD",
     "VICTORY_SPILL_STRICT",
+    // (from VIctory-NVIDIA dad477db, Kyle Soderlund: off unless asked for here)
+    "VICTORY_WATERFALL_SHAPE",
     "VICTORY_LDS_INIT_HOIST",
     "VICTORY_THREAD_TICKET",
     "VICTORY_MESH_LAUNCH",
@@ -106,6 +110,12 @@ const KEYED: &[&str] = &[
     "VICTORY_LDS_FIRST_INIT",
     "VICTORY_LDS_LOOP_ATOMICS",
     "VICTORY_LDS_BOUNDS",
+    // (the programs `VICTORY_LDS_BOUNDS=1` leaves out: VIctory-NVIDIA 9eb44fa6, Victorywillbeours222)
+    "VICTORY_LDS_BOUNDS_EXEMPT",
+    // (NaN and infinity as 0 in float image stores: VIctory-NVIDIA dbe0895a, vvzxcvv; ea84c54b, PsyloZ)
+    "VICTORY_NAN_SCRUB",
+    // (pixel colour outputs held to +-65024: VIctory-NVIDIA 2e855b0f, Wiktorxd-1)
+    "VICTORY_HDR_CLAMP",
 ];
 
 /// Since the start: entries of an earlier build of the translator met,
@@ -177,22 +187,31 @@ pub(crate) fn translation() -> [u8; 32] {
 pub fn precompile(container: &[u8]) -> Result<bool, String> {
     let _ = crate::host::host();
     let misses = MISSES.load(Ordering::Relaxed);
-    let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, &build(), container, translate, true)?,
-        None => translate(container)?,
+        Some(cache) => cached(cache, &build(), container, translate_named, true)?,
+        None => translate_named(container)?,
     };
     // (Counts other threads' misses too: the caller only adds them up.)
     Ok(MISSES.load(Ordering::Relaxed) == misses)
 }
 
+/// A translation made now, the translator told the container's name as run logs give it
+/// (the first 16 hex digits of its BLAKE3), for the settings that name programs
+/// (`VICTORY_LDS_BOUNDS_EXEMPT`). Both ways into the cache go through here: an entry
+/// `victory shaders` made is the one a run would make.
+/// (From VIctory-NVIDIA 9eb44fa6, Victorywillbeours222, where a run alone told it.)
+fn translate_named(container: &[u8]) -> Result<HostShader, String> {
+    let hash = blake3::hash(container).to_hex();
+    victory_shader::emit::with_program(&hash[..16], || victory_shader::emit::translate(container))
+        .map_err(|e| e.to_string())
+}
+
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     let shader = match CACHE.get() {
-        Some(cache) => cached(cache, &build(), container, translate, refresh_in_runs()),
-        None => translate(container),
+        Some(cache) => cached(cache, &build(), container, translate_named, refresh_in_runs()),
+        None => translate_named(container),
     }?;
     // Its static samplers into the list every process makes them from
     // (`VICTORY_SAMPLER_ORDER=1`).
