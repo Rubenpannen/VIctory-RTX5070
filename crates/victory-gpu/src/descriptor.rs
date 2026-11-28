@@ -413,12 +413,15 @@ pub(crate) fn sync_heaps() {
         // fallback of renderer port #2 looks at whole.
         let mut parts: Vec<(usize, usize, bool)> = Vec::new();
         let port = crate::port_descriptors::adopted(start);
+        // The runs of slots told and taken this frame, in order (renderer port #2).
+        let mut told: Vec<(u32, u32)> = Vec::new();
         if port {
             // Renderer port #2: the slots the title's patched stores and our
             // calls marked, in place of the changed pages; and a few of the
             // pages the watch says were written, looked at whole.
             let phase = crate::timeline::span("the heaps' records: the marks taken (renderer port 2)");
-            for (first, n) in crate::port_descriptors::take(start).unwrap_or_default() {
+            told = crate::port_descriptors::take(start).unwrap_or_default();
+            for &(first, n) in &told {
                 let from = start as usize + first as usize * step as usize;
                 parts.push((from, from + n as usize * step as usize, false));
             }
@@ -448,6 +451,7 @@ pub(crate) fn sync_heaps() {
                 }
             }
         }
+        let told = told;
         // The marks' runs are short: more of them a job.
         let pages_a_job = if port { pages_a_job.max(parts.len() / 48) } else { pages_a_job };
         // A few pages a thread at a time: read, compared with what was last
@@ -533,7 +537,11 @@ pub(crate) fn sync_heaps() {
                     };
                     if check {
                         // Renderer port #2's fallback: what no mark told of.
-                        crate::port_descriptors::missed(index, start + u64::from(index) * step, !samplers && word(0) == VIEW_TAG, host.copied_tabled(index, frame));
+                        // (A slot told and taken this frame may be met on
+                        // its page before its own run is: told all the same.)
+                        let run = told.partition_point(|&(first, n)| first + n <= index);
+                        let told_now = told.get(run).is_some_and(|&(first, _)| first <= index);
+                        crate::port_descriptors::missed(index, start + u64::from(index) * step, !samplers && word(0) == VIEW_TAG, host.copied_tabled(index, frame), told_now);
                     }
                     if !samplers && word(0) == VIEW_TAG {
                         // A draw's own table: the draw makes what it

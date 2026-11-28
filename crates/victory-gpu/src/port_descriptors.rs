@@ -25,10 +25,16 @@
 //! write watch says were written ([`check_budget`], every
 //! [`check_every`] frames asked) are looked at whole, as before; a slot found
 //! with a new view record that no mark told of is made (so it is right from
-//! then on) and counted, with the place in the title's code that last
-//! faulted on its 64 KiB block when the guards saw one ([`faulted`]): a writer
-//! the patches miss shows in the log. Records that are not views (the
-//! allocator's other data) are made as before and counted apart.
+//! then on) and counted, with the instruction that last faulted on its
+//! 64 KiB block when the guards saw one ([`faulted`]). That is the first to
+//! write the block after its guard was set, not the record's writer: the
+//! allocator hands the block out for list nodes and constants too, and in
+//! the run of 2026-11-28 every place named was one of those
+//! (`victory_game::descriptor_sites` has them), so it only hints. A slot
+//! told and taken in the frame its page is looked at is not counted as
+//! missed (the page may be read before the slot's own run). Records that
+//! are not views (the allocator's other data) are made as before and
+//! counted apart.
 //!
 //! Assumption: a slot whose view record the title overwrote with other data
 //! (not a view) and no mark told of keeps showing its old view on the host
@@ -210,7 +216,7 @@ pub(crate) fn take(start: u64) -> Option<Vec<(u32, u32)>> {
 }
 
 /// A write fault of the title's at `at` (from its instruction at `rip`),
-/// if in the marked heap: who wrote its block last, for [`missed`].
+/// if in the marked heap: who faulted on its block last, for [`missed`].
 pub(crate) fn faulted(at: usize, rip: usize) {
     if MARKS.len.load(Relaxed) == 0 {
         return;
@@ -294,15 +300,16 @@ pub(crate) fn to_check(frame: u64) -> Vec<usize> {
 }
 
 /// The fallback found slot `index` (at `handle`) with a new record: a view
-/// record that no mark told of is counted and said.
-pub(crate) fn missed(index: u32, handle: u64, view: bool, tabled: bool) {
+/// record that no mark told of is counted and said. `told_now`: its mark was
+/// taken this frame (its own run comes, or its page was read first).
+pub(crate) fn missed(index: u32, handle: u64, view: bool, tabled: bool, told_now: bool) {
     if !view {
         CHECKED[2].fetch_add(1, Relaxed);
         return;
     }
-    if tabled {
-        // A draw read it through a table lately: the draw makes it anyway.
-        CHECKED[5].fetch_add(1, Relaxed);
+    if told_now {
+        CHECKED[6].fetch_add(1, Relaxed);
+        return;
     }
     let adopted = ADOPTED.read().unwrap_or_else(|e| e.into_inner());
     let Some(a) = adopted.as_ref() else { return };
@@ -311,21 +318,25 @@ pub(crate) fn missed(index: u32, handle: u64, view: bool, tabled: bool) {
         CHECKED[3].fetch_add(1, Relaxed);
         return;
     }
+    if tabled {
+        // A draw read it through a table lately: the draw makes it anyway.
+        CHECKED[5].fetch_add(1, Relaxed);
+    }
     let n = CHECKED[1].fetch_add(1, Relaxed);
     MISSED_ALL.fetch_add(1, Relaxed);
     let rip = a.writers.get(((handle - a.start) >> 16) as usize).map_or(0, |w| w.load(Relaxed));
     let (base, size) = (IMAGE[0].load(Relaxed), IMAGE[1].load(Relaxed));
-    let writer = if rip >= base && rip < base + size { format!("title+{:#x}", rip - base) } else if rip != 0 { format!("{rip:#x} (not the title's)") } else { "not known (no fault on its block)".into() };
+    let faulted = if rip >= base && rip < base + size { format!("title+{:#x}", rip - base) } else if rip != 0 { format!("{rip:#x} (not the title's)") } else { "not known (no fault on its block)".into() };
     {
         let mut by = WRITERS.lock().unwrap_or_else(|e| e.into_inner());
-        *by.entry(writer.clone()).or_default() += 1;
+        *by.entry(faulted.clone()).or_default() += 1;
     }
     if n < 20 || n.is_power_of_two() {
         tracing::warn!(
             slot = index,
             handle = format_args!("{handle:#x}"),
-            %writer,
-            "renderer port 2: a view record in the title's heap that no store told of (found by the fallback; made now)"
+            block_first_faulted_at = %faulted,
+            "renderer port 2: a view record in the title's heap that no store told of (found by the fallback; made now; the place named faulted first on the record's 64 KiB block, it need not have written the record)"
         );
     }
 }
@@ -414,12 +425,13 @@ static MARKED_BY_US: AtomicU64 = AtomicU64::new(0);
 static TAKEN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// Since the last line, of the fallback: pages looked at whole, view records
 /// no mark told of, other records changed (not views), view records told and
-/// not taken yet; nanoseconds.
-/// and of the view records no mark told of, those of draws' tables.
-pub(crate) static CHECKED: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// not taken yet; nanoseconds;
+/// of the view records no mark told of, those of draws' tables; and view
+/// records told and taken in the frame their page was looked at.
+pub(crate) static CHECKED: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 /// Since the start: view records the fallback found that no mark told of.
 static MISSED_ALL: AtomicU64 = AtomicU64::new(0);
-/// Since the start: the missed records by the place that last faulted on their block.
+/// Since the start: the missed records by the place that first faulted on their block.
 static WRITERS: std::sync::Mutex<std::collections::BTreeMap<String, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 /// Since the start: slots taken, of them marked by our calls; pages checked.
 static ALL: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
@@ -431,7 +443,7 @@ pub(crate) fn line(frames: f64) {
     }
     let [taken, takings, ns] = [0, 1, 2].map(|i| TAKEN[i].swap(0, Relaxed));
     let ours = MARKED_BY_US.swap(0, Relaxed);
-    let [pages, missed, other, pending, check_ns, tabled] = [0, 1, 2, 3, 4, 5].map(|i| CHECKED[i].swap(0, Relaxed));
+    let [pages, missed, other, pending, check_ns, tabled, told_now] = [0, 1, 2, 3, 4, 5, 6].map(|i| CHECKED[i].swap(0, Relaxed));
     let copies = [0, 1].map(|i| COPIES[i].swap(0, Relaxed));
     ALL[0].fetch_add(taken, Relaxed);
     ALL[1].fetch_add(ours, Relaxed);
@@ -448,8 +460,8 @@ pub(crate) fn line(frames: f64) {
     };
     tracing::info!(
         "renderer port 2 (VICTORY_PORT_DESCRIPTORS=1) per frame: {:.0} slots told (of them {:.0} marked by our calls, the rest by the title's {} patched stores) in {:.1} takings, {:.3} ms taking; \
-         of the title's memcpy/memmove calls into the heap {:.0}, {:.0} records they marked; fallback: {:.1} pages looked at whole, {:.2} view records no store told of ({:.2} of them of draws' tables), {:.0} other records changed, {:.1} told and not taken yet, {:.2} ms; \
-         since the start: {} slots told ({} by our calls), {} pages looked at, {} view records missed; their writers: {}",
+         of the title's memcpy/memmove calls into the heap {:.0}, {:.0} records they marked; fallback: {:.1} pages looked at whole, {:.2} view records no store told of ({:.2} of them of draws' tables), {:.0} other records changed, {:.1} told and not taken yet, {:.1} told and taken this frame, {:.2} ms; \
+         since the start: {} slots told ({} by our calls), {} pages looked at, {} view records missed; the first to fault on their blocks (not always their writers): {}",
         taken as f64 / frames,
         ours as f64 / frames,
         IMAGE[2].load(Relaxed),
@@ -462,6 +474,7 @@ pub(crate) fn line(frames: f64) {
         tabled as f64 / frames,
         other as f64 / frames,
         pending as f64 / frames,
+        told_now as f64 / frames,
         check_ns as f64 / 1e6 / frames,
         ALL[0].load(Relaxed),
         ALL[1].load(Relaxed),

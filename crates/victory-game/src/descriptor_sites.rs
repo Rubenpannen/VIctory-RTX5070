@@ -13,6 +13,14 @@
 //! the fault"); a search of all of `.text` for the same instruction shape
 //! finds these six stores and no other.
 //!
+//! Not record stores, though the fallback's log named them (run of
+//! 2026-11-28; it names the first instruction to fault on a record's 64 KiB
+//! block, and the allocator's blocks hold more than tables): +0x18849c and
+//! +0x4e9b4e2 link a 24-byte list node got from the allocator; +0x4d9f25f
+//! (in +0x4d9f200) copies a draw's constants into it, 128 bytes inline and
+//! other sizes by the imported `memcpy`, which `victory-gpu` wraps; the
+//! `clzero` loop the loader replaces clears its memory. None is patched.
+//!
 //! Each store becomes a jump to code of ours that does the store, then, if
 //! the address lies in the heap `victory-gpu` names in [`Marks`], sets the
 //! slot's byte in a map of slots and its 4 KiB chunk's byte in a map of
