@@ -472,6 +472,100 @@ impl Drop for Asking {
     }
 }
 
+/// Whether a submission's askings ([`ask_once`], [`ask_ahead`]) hold all
+/// memory while they ask ([`Asking::hold_all`]). On by default, as it was;
+/// `VICTORY_ASK_HOLD_ALL=0`: they hold only the pages they ask about
+/// ([`Askings`]): the runs asked ahead, the pages between a run's pieces
+/// among them (the kernel's asking walks and resets those too), and the
+/// ranges asked alone, taken all at once or not at all. The rule the hold
+/// keeps is the same: no two threads ask about the same pages at once.
+///
+/// Why, in VIctory-NVIDIA's words: holding all memory, each waited for every
+/// other asking to end and made every other wait for it: the descriptor
+/// heaps' thread, which holds a heap's pages through its asking and through
+/// guarding them again, began its round just before the submission's asking
+/// (their log of 2026-11-28: 5.1-6.4 ms of its asking a frame, in some 16
+/// rounds), and texture refreshes on the helpers ask too. Neither asks about
+/// the submission's pages more often than before: only about others, at the
+/// same time.
+///
+/// Here both parts of [`ask_once`] stay under one hold (there each part
+/// takes its own): the pages of both are chosen before it is taken, and the
+/// second part asks about nothing outside it. Not measured or played on this
+/// PC; the tests ask with all memory held unless the variable is set. (From
+/// VIctory-NVIDIA 3055afdc, 0xkn0wh3r3, where the narrower hold is the
+/// default and `VICTORY_ASK_HOLD_ALL=1` holds all memory.)
+fn holds_all_memory() -> bool {
+    crate::toggled!("VICTORY_ASK_HOLD_ALL")
+}
+
+/// Page ranges held in [`ASKING`] together until dropped: all of them or
+/// none, so that two threads that each hold several never wait for each
+/// other in a circle. (From VIctory-NVIDIA 3055afdc, 0xkn0wh3r3.)
+struct Askings(Vec<(usize, usize)>);
+
+impl Askings {
+    /// `ranges`: page ranges in order, none touching another ([`merged`]).
+    fn hold(ranges: Vec<(usize, usize)>) -> Askings {
+        let mut held = ASKING.0.lock().unwrap_or_else(|e| e.into_inner());
+        if held.iter().any(|&(a, b)| overlaps(&ranges, a, b)) {
+            held = waited(0, || {
+                let mut held = held;
+                while held.iter().any(|&(a, b)| overlaps(&ranges, a, b)) {
+                    held = ASKING.1.wait(held).unwrap_or_else(|e| e.into_inner());
+                }
+                held
+            });
+        }
+        held.extend_from_slice(&ranges);
+        Askings(ranges)
+    }
+}
+
+impl Drop for Askings {
+    fn drop(&mut self) {
+        let mut held = ASKING.0.lock().unwrap_or_else(|e| e.into_inner());
+        for range in &self.0 {
+            if let Some(i) = held.iter().position(|r| r == range) {
+                held.swap_remove(i);
+            }
+        }
+        drop(held);
+        ASKING.1.notify_all();
+    }
+}
+
+/// Whether `[a, b)` overlaps one of `ranges` (in order, none touching
+/// another).
+fn overlaps(ranges: &[(usize, usize)], a: usize, b: usize) -> bool {
+    // The first that ends after `a`: it overlaps if it begins before `b`.
+    let i = ranges.partition_point(|&(_, end)| end <= a);
+    ranges.get(i).is_some_and(|&(start, _)| start < b)
+}
+
+/// Whether one of `ranges` (in order, none touching another) holds all of
+/// `[a, b)`.
+fn covers(ranges: &[(usize, usize)], a: usize, b: usize) -> bool {
+    // The last that begins at `a` or before: the only one that can.
+    let i = ranges.partition_point(|&(start, _)| start <= a);
+    i > 0 && ranges[i - 1].1 >= b
+}
+
+/// `ranges` in order, those that overlap or touch made one, empty ones
+/// left out.
+fn merged(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    ranges.retain(|r| r.0 < r.1);
+    ranges.sort_unstable();
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (a, b) in ranges {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
 thread_local! {
     /// Room for the kernel's answer.
     static FOUND: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -622,6 +716,21 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
     if journal().kept {
         return;
     }
+    let pieces = ahead_pieces(ranges);
+    if pieces.len() < 2 {
+        return;
+    }
+    let runs = ahead_runs(&pieces);
+    // All memory, or with `VICTORY_ASK_HOLD_ALL=0` the pages of the runs
+    // ([`holds_all_memory`]), until the answers are in the journal.
+    let _held = (!held).then(|| {
+        if holds_all_memory() { Err(Asking::hold_all()) } else { Ok(Askings::hold(run_spans(&pieces, &runs))) }
+    });
+    ask_runs(&pieces, &runs);
+}
+
+/// The pieces an asking ahead asks about, of `ranges`: as pages, in order.
+fn ahead_pieces(ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let mut pieces: Vec<(usize, usize)> = ranges
         .iter()
         // Not view memory known by its bits: the kernel would refuse the
@@ -629,12 +738,13 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
         .filter(|r| r.0 < r.1 && !published(r.0, r.1))
         .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
         .collect();
-    if pieces.len() < 2 {
-        return;
-    }
     pieces.sort_unstable();
-    let _all = (!held).then(Asking::hold_all);
-    let (mut asked, mut written) = (Vec::new(), Vec::new());
+    pieces
+}
+
+/// `pieces` (in order) by the runs asked about together: those of
+/// `pieces` each run is.
+fn ahead_runs(pieces: &[(usize, usize)]) -> Vec<std::ops::Range<usize>> {
     let mut runs = Vec::new();
     let mut i = 0;
     while i < pieces.len() {
@@ -651,6 +761,28 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
         runs.push(i..k);
         i = k;
     }
+    runs
+}
+
+/// The pages the `runs` of `pieces` ([`ahead_runs`]) span, those between a
+/// run's pieces among them (the kernel's asking walks and resets those
+/// too): in order, none touching another.
+fn run_spans(pieces: &[(usize, usize)], runs: &[std::ops::Range<usize>]) -> Vec<(usize, usize)> {
+    merged(
+        runs.iter()
+            .filter_map(|run| {
+                let of = pieces.get(run.clone())?;
+                Some((of.first()?.0, of.iter().map(|p| p.1).max()?))
+            })
+            .collect(),
+    )
+}
+
+/// The askings of [`ask_ahead`]: one for each of the `runs` of `pieces`
+/// ([`ahead_runs`]), and the answers into the journal. The caller holds
+/// their pages ([`run_spans`]).
+fn ask_runs(pieces: &[(usize, usize)], runs: &[std::ops::Range<usize>]) {
+    let (mut asked, mut written) = (Vec::new(), Vec::new());
     for (a, w) in spread_each(runs.len(), |r| {
         let (mut a, mut w) = (Vec::new(), Vec::new());
         ask_run(&pieces[runs[r].clone()], &mut a, &mut w);
@@ -846,20 +978,156 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     }
     let mut spent = crate::timeline::span("asking: ahead");
     ask_once_end();
-    // Both parts under one hold of everything: a second hold waited for the
-    // other threads' askings again (0.5 ms a time, run fills-ab3), and no
-    // other asking comes between the two parts.
-    let _all = Asking::hold_all();
-    ask_ahead_held(ranges, true);
-    spent.next("asking: the rest");
-    ask_rest(ranges, true);
+    if holds_all_memory() {
+        // Both parts under one hold of everything: a second hold waited for
+        // the other threads' askings again (0.5 ms a time, run fills-ab3),
+        // and no other asking comes between the two parts.
+        let _all = Asking::hold_all();
+        ask_ahead_held(ranges, true);
+        spent.next("asking: the rest");
+        ask_rest(ranges, None);
+    } else {
+        // `VICTORY_ASK_HOLD_ALL=0`: both parts under one hold of the pages
+        // they ask about. Those are chosen here, once, before the hold is
+        // taken: every piece is in a run, and a range the second part asks
+        // about alone is a piece or lies in a run's span (a range that
+        // became one to ask about since, as view memory no longer known by
+        // its bits, is left to `writes`: [`ask_rest`]).
+        let pieces = ahead_pieces(ranges);
+        let runs = ahead_runs(&pieces);
+        let held = Askings::hold(run_spans(&pieces, &runs));
+        // (As [`ask_ahead`] does: not one piece alone, and not if another
+        // asking stands by now.)
+        if pieces.len() >= 2 && !journal().kept {
+            ask_runs(&pieces, &runs);
+        }
+        spent.next("asking: the rest");
+        ask_rest(ranges, Some(held.0.as_slice()));
+    }
     spent.end();
 }
 
+/// `VICTORY_ASK_FIRST=1` (off by default; with [`once`]): a submission's one
+/// asking is begun as soon as the submission has the lock, on a thread kept
+/// for it ([`ask_first`]), beside the planning of the steps done on the card
+/// and the look at the flights in the air; the submission waits for it where
+/// it asked before, and asks for more there if it has to ([`ask_more`]).
+///
+/// Why, in VIctory-NVIDIA's words: the asking is the kernel resetting the
+/// pages found written, 4 to 5 ms a frame on the thread a frame waits for,
+/// and it reads nothing the steps before it make (their session 2026-11-28
+/// 00:45: 4.3 to 5.4 ms of asking, 5.8 to 18.5 ms of planning ahead of it, a
+/// frame).
+///
+/// What changes: the asking is made earlier in the submission, by the time
+/// of that planning. Memory the title's other threads write in that time is
+/// seen by the next submission's asking, as what they write while the
+/// refreshes run is today ([`once`]); what this submission's lists read was
+/// written before they were submitted. What does not change: after a wait
+/// for flights or a settling of them for the sweep (what they landed is
+/// title memory written) the asking is made again, whole, where it was made
+/// before; and the ranges of the list of steps done on the card, which is
+/// made after the asking was begun, are asked there. Not measured or played
+/// on this PC. (From VIctory-NVIDIA edbf86e8, 1mosce.)
+pub(crate) fn first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| once() && crate::switch::on("VICTORY_ASK_FIRST"))
+}
+
+/// A submission's one asking, begun by [`ask_first`]: whether it is made.
+pub(crate) struct AskedFirst(std::sync::Arc<(Mutex<bool>, Condvar)>);
+
+impl AskedFirst {
+    /// Until that asking is made (or has given up: [`ask_more`] finds out).
+    pub(crate) fn wait(&self) {
+        let done = &*self.0;
+        let mut made = done.0.lock().unwrap_or_else(|e| e.into_inner());
+        while !*made {
+            made = done.1.wait(made).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// [`ask_once`] of `ranges`, begun on the thread kept for it ([`first`]);
+/// here and now if there is no such thread.
+pub(crate) fn ask_first(ranges: Vec<(usize, usize)>) -> AskedFirst {
+    type Job = Box<dyn FnOnce() + Send>;
+    static THREAD: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<Job>>>> = std::sync::OnceLock::new();
+    let done = std::sync::Arc::new((Mutex::new(false), Condvar::new()));
+    let told = done.clone();
+    let job: Job = Box::new(move || {
+        // (However it ends, the submission that waits goes on: where no
+        // asking stands it makes its own.)
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask_once(&ranges)));
+        *told.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        told.1.notify_all();
+    });
+    let thread = THREAD.get_or_init(|| {
+        let (send, jobs) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("victory-ask".into())
+            .spawn(move || {
+                crate::cores::keep_on_fast_cores("victory-ask");
+                // (The submitting thread waits for it.)
+                let mut priority = crate::cores::Priority::new();
+                for job in jobs {
+                    priority.keep();
+                    job();
+                }
+            })
+            .ok()
+            .map(|_| Mutex::new(send))
+    });
+    match thread {
+        Some(send) => {
+            if let Err(job) = send.lock().unwrap_or_else(|e| e.into_inner()).send(job) {
+                (job.0)();
+            }
+        }
+        None => job(),
+    }
+    AskedFirst(done)
+}
+
+/// After [`ask_first`] was waited for: asks about what of `ranges` the
+/// asking that stands does not hold, and it stands on; all of them, as
+/// [`ask_once`] does, if none stands (the first found nothing to hold, or
+/// gave up, or was ended). Whether anything was asked.
+pub(crate) fn ask_more(ranges: &[(usize, usize)]) -> bool {
+    if !once() {
+        return false;
+    }
+    let stands = {
+        let j = journal();
+        j.kept.then(|| j.ahead.ranges.clone())
+    };
+    let Some(stands) = stands else {
+        ask_once(ranges);
+        return true;
+    };
+    // (Outside the journal's lock: `published` has locks of its own.)
+    let mut held = Ahead::new();
+    held.set(stands);
+    let all_held = ranges
+        .iter()
+        .all(|&(start, end)| start >= end || published(start, end) || held.holds(start / PAGE, end.div_ceil(PAGE)));
+    if all_held {
+        return false;
+    }
+    let _spent = crate::timeline::span("asking: more");
+    // (All memory, whatever `VICTORY_ASK_HOLD_ALL` says: the asking that
+    // stands is taken out of the journal while this one asks, and what asks
+    // about its ranges meanwhile waits here, as in `ask_once`.)
+    let _all = Asking::hold_all();
+    ask_rest(ranges, None);
+    true
+}
+
 /// [`ask_once`] after its [`ask_ahead`]: what that left to `writes`, and the
-/// asking stands.
-fn ask_rest(ranges: &[(usize, usize)], held: bool) {
-    let _all = (!held).then(Asking::hold_all);
+/// asking stands. The caller holds everything ([`Asking::hold_all`]), or
+/// with `within` those page ranges alone ([`Askings`]: in order, none
+/// touching another), and nothing outside them is asked about.
+fn ask_rest(ranges: &[(usize, usize)], within: Option<&[(usize, usize)]>) {
     let mut ahead = {
         let mut j = journal_mut();
         j.ahead.take()
@@ -879,6 +1147,13 @@ fn ask_rest(ranges: &[(usize, usize)], held: bool) {
             continue;
         }
         let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+        // (With pages held, not everything: only what is held is asked
+        // about. A range that was known by its bits when the hold was
+        // chosen and is not now is left to `writes`, as one that is not
+        // write-watched is.)
+        if within.is_some_and(|held| !covers(held, first, last)) {
+            continue;
+        }
         if !held_ahead.holds(first, last) && !alone_ranges.iter().any(|&(a, b)| a <= first && last <= b) {
             alone_ranges.push((first, last));
         }
@@ -3622,12 +3897,60 @@ mod tests {
         let (copied, _) = writes(p, p + 4 * PAGE, false).expect("watched");
         // SAFETY: committed pages of ours.
         unsafe { ((p + PAGE) as *mut u8).write_volatile(1) };
-        ask_rest(&ranges, false);
+        {
+            let _all = Asking::hold_all();
+            ask_rest(&ranges, None);
+        }
         let last = journal().notes.range(p / PAGE + 1, p / PAGE + 2).first().map(|n| n.1);
         ask_once_end();
         assert!(last.is_some_and(|last| last > copied), "{last:?} is not after {copied}");
         // SAFETY: our allocation.
         unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// An asking begun on the thread kept for it is made when it has been
+    /// waited for, and a range it did not hold is asked for afterwards.
+    /// (Other tests end the asking that stands at any time: what is looked at
+    /// here is what the askings noted, which stays. From VIctory-NVIDIA
+    /// edbf86e8, 1mosce.)
+    #[test]
+    fn an_asking_begun_first_is_made_and_more_is_asked_for() {
+        let fresh = || {
+            // SAFETY: a fresh write-watched allocation, freed at the end.
+            let p = unsafe {
+                VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+            } as usize;
+            assert_ne!(p, 0);
+            p
+        };
+        let (p, q) = (fresh(), fresh());
+        let noted = |page: usize| journal().notes.range(page, page + 1).first().is_some_and(|n| n.0 == page);
+        // What an allocation that was here before left in the journal.
+        let before = |page: usize| journal().notes.range(page, page + 1).first().map_or(0, |n| n.1);
+        let (was_p, was_q) = (before(p / PAGE + 1), before(q / PAGE + 2));
+        // SAFETY: committed pages of ours.
+        unsafe { ((p + PAGE) as *mut u8).write_volatile(1) };
+        ask_first(vec![(p, p + 4 * PAGE)]).wait();
+        assert!(
+            noted(p / PAGE + 1) && before(p / PAGE + 1) > was_p,
+            "the first asking did not note the page written"
+        );
+        // SAFETY: committed pages of ours.
+        unsafe { ((q + 2 * PAGE) as *mut u8).write_volatile(1) };
+        assert!(ask_more(&[(p, p + 4 * PAGE), (q, q + 4 * PAGE)]), "a range nobody held was not asked about");
+        assert!(
+            noted(q / PAGE + 2) && before(q / PAGE + 2) > was_q,
+            "the asking for more did not note the page written"
+        );
+        ask_once_end();
+        // An empty asking is waited for like any other.
+        ask_first(Vec::new()).wait();
+        ask_once_end();
+        // SAFETY: our allocations.
+        unsafe {
+            VirtualFree(p as *mut _, 0, MEM_RELEASE);
+            VirtualFree(q as *mut _, 0, MEM_RELEASE);
+        }
     }
 
     /// The runtime maps a view and then tells us; a copy's refresh on another
@@ -5188,5 +5511,58 @@ mod rearm_tests {
         assert_eq!(NOT_REARMED.load(Relaxed), before + 2);
         // SAFETY: our allocation.
         unsafe { VirtualFree(page as *mut _, 0, MEM_RELEASE) };
+    }
+}
+
+/// (From VIctory-NVIDIA 3055afdc, 0xkn0wh3r3.)
+#[cfg(test)]
+mod ask_holds {
+    use super::{Askings, covers, merged, overlaps};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::time::Duration;
+
+    #[test]
+    fn ranges_are_merged_in_order_and_told_apart() {
+        assert_eq!(merged(vec![(9, 12), (1, 3), (3, 5), (4, 4), (11, 20), (30, 31)]), [(1, 5), (9, 20), (30, 31)]);
+        assert!(merged(vec![(5, 5)]).is_empty());
+        let held = [(1, 5), (9, 20), (30, 31)];
+        assert!(overlaps(&held, 0, 2));
+        assert!(overlaps(&held, 4, 9));
+        assert!(!overlaps(&held, 5, 9), "touching is not overlapping");
+        assert!(!overlaps(&held, 20, 30));
+        assert!(overlaps(&held, 19, 21));
+        assert!(overlaps(&held, 0, usize::MAX));
+        assert!(!overlaps(&held, 31, usize::MAX));
+        assert!(!overlaps(&[], 0, usize::MAX));
+        // Held whole by one of them, or not held.
+        assert!(covers(&held, 1, 5) && covers(&held, 2, 3) && covers(&held, 9, 20) && covers(&held, 30, 31));
+        assert!(!covers(&held, 0, 2) && !covers(&held, 4, 6) && !covers(&held, 5, 9) && !covers(&held, 4, 10));
+        assert!(!covers(&held, 19, 21) && !covers(&held, 31, 32) && !covers(&[], 0, 1));
+    }
+
+    /// Pages held by one asking hold up an asking of any of them, and of no
+    /// other page; several are taken all at once.
+    #[test]
+    fn an_asking_waits_only_for_the_pages_it_asks_about() {
+        // Far above any page the other tests' memory has.
+        const AT: usize = usize::MAX / 2;
+        let held = Askings::hold(vec![(AT, AT + 4), (AT + 10, AT + 12)]);
+        // Other pages: at once.
+        drop(Askings::hold(vec![(AT + 4, AT + 10), (AT + 12, AT + 20)]));
+        drop(super::Asking::hold(AT + 5, AT + 6));
+        // One page in common: not before the first lets go.
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let _second = Askings::hold(vec![(AT + 6, AT + 8), (AT + 11, AT + 13)]);
+                done.store(true, SeqCst);
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!done.load(SeqCst), "an asking of a held page went ahead");
+            drop(held);
+        });
+        assert!(done.load(SeqCst));
+        // And all of them are let go.
+        drop(Askings::hold(vec![(AT, AT + 20)]));
     }
 }

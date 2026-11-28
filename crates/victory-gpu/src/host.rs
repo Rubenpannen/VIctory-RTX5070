@@ -42,7 +42,7 @@ pub(crate) struct Host {
     /// With `VICTORY_D3D12_DEBUG` set (diagnostics builds): the debug
     /// layer's messages.
     messages: Option<ID3D12InfoQueue>,
-    presenter: Mutex<Option<Presenter>>,
+    presenter: Mutex<Presentation>,
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
@@ -240,6 +240,34 @@ fn wait_resident() -> bool {
 /// The flag memory is made with that [`resident`] waits for.
 pub(crate) fn not_resident() -> D3D12_HEAP_FLAGS {
     if wait_resident() { D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT } else { D3D12_HEAP_FLAG_NONE }
+}
+
+/// Whether plain buffers are waited for as well ([`wait_resident`]).
+/// `VICTORY_WAIT_RESIDENT=textures` waits for texture blocks and textures
+/// only (any other value, or unset: buffers too, as before): new upload,
+/// shared, mapped card and unordered access buffers are then made resident
+/// and mapped without a wait. The device losses above lay in texture
+/// blocks, and the waits for buffers are most of the waits (there, an
+/// RTX 4090 run: 59,000 waits, 18.1 s, the longest 1.2 s). Not measured on
+/// this PC. (From VIctory-NVIDIA 275044b0, Burak Bayraktaroglu.)
+fn wait_resident_buffers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WAIT_RESIDENT").is_none_or(|v| v != "0" && v != "textures"))
+}
+
+/// [`not_resident`] for a plain buffer ([`wait_resident_buffers`]).
+fn buffer_not_resident() -> D3D12_HEAP_FLAGS {
+    if wait_resident_buffers() { not_resident() } else { D3D12_HEAP_FLAG_NONE }
+}
+
+/// [`resident`] for a plain buffer ([`wait_resident_buffers`]).
+fn buffer_resident(device: &ID3D12Device, object: &impl Interface) -> windows::core::Result<()> {
+    if wait_resident_buffers() { resident(device, object) } else { Ok(()) }
+}
+
+/// [`mapped`] for a plain buffer ([`wait_resident_buffers`]).
+fn buffer_mapped(device: &ID3D12Device) -> windows::core::Result<()> {
+    if wait_resident_buffers() { mapped(device) } else { Ok(()) }
 }
 
 /// A queue of its own that new memory is waited for with ([`mapped`]).
@@ -1210,7 +1238,7 @@ fn create() -> windows::core::Result<Host> {
             submitted: Mutex::new(0),
             event,
             messages,
-            presenter: Mutex::new(None),
+            presenter: Mutex::new(Presentation::default()),
             adapter,
             fallback_view: OnceLock::new(),
             fallback_sampler: OnceLock::new(),
@@ -4124,6 +4152,68 @@ pub(crate) fn settle_now(why: usize) {
     host.settle(&mut submitted, why);
 }
 
+/// Whether flights that may write pages land before the pages are remapped
+/// ([`land_before_remap`]; `VICTORY_LAND_BEFORE_REMAP=1`, or its phase of
+/// `VICTORY_AB`). Off by default here: the remap is made at once and such a
+/// flight lands behind it, as before. In VIctory-NVIDIA it is on unless `=0`;
+/// its author did not run it in the game, and neither was it run here.
+fn lands_before_remap() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_LAND_BEFORE_REMAP") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LAND_BEFORE_REMAP").is_some_and(|v| v == "1"))
+}
+
+/// Title memory `[address, address + len)` is about to show other physical
+/// pages: a queue's page-mapping copy, which the console runs behind the
+/// work sent before it. With `VICTORY_LAND_BEFORE_REMAP=1`
+/// ([`lands_before_remap`]) the flights in the air ([`late`]) whose shaders
+/// may write that memory land first, so that what they wrote goes to the
+/// pages it was written to; landed after the remap, it went to the pages
+/// mapped in their place (another resource's, which the title shows at other
+/// addresses too). With the relay the caller waits only until no flight that
+/// may write there is in the air or being landed; without it everything in
+/// the air is settled, as at a present. Nothing is waited for if nothing in
+/// the air touches the range.
+///
+/// From a thread of the title's that holds none of our locks, as
+/// [`settle_for_fence`] is called; never from the thread that lands flights,
+/// which it waits for. (From VIctory-NVIDIA e80187fd, kp, there from
+/// Steenax6/VIctory-NVID 20315a5; its count in the frame-rate line is left
+/// out here: the wait is counted with the settles for a synchronous
+/// submission or present.)
+pub(crate) fn land_before_remap(address: u64, len: u64) {
+    if !late() || len == 0 || !lands_before_remap() {
+        return;
+    }
+    let (from, to) = (address as usize, address.saturating_add(len) as usize);
+    let pending = {
+        let line = line();
+        line.settling || touches(&line.written, from, to)
+    };
+    if !pending {
+        return;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        tracing::info!(
+            address = format_args!("{address:#x}"),
+            len,
+            "a page remap waits for flights that may write its pages (VICTORY_LAND_BEFORE_REMAP=1; said once)"
+        );
+    });
+    if relay() {
+        // Only until the flights that may write there have landed (the
+        // thread that lands them works `written` out anew from those still
+        // in the air).
+        relay_wait(WHY_SYNC, |line| !line.settling && !touches(&line.written, from, to));
+    } else {
+        settle_now(WHY_SYNC);
+    }
+}
+
 /// [`settle_now`] at a present, and for a fence the title blocks on.
 pub(crate) fn settle_for_present() {
     settle_now(WHY_SYNC);
@@ -6504,6 +6594,25 @@ impl Host {
         let ahead = Split::begin();
         #[cfg(feature = "diagnostics")]
         SPLIT[11].fetch_add(called.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        // (This thread's last one, emptied: from VIctory-NVIDIA 19720fe,
+        // readmet3xt-lab.)
+        let mut batch = Batch::reused();
+        // `VICTORY_ASK_FIRST` (`crate::watch::first`; off by default): the
+        // submission's one asking begun now, on a thread of its own, beside
+        // the planning and the look at flights below; it is waited for where
+        // it was made before. (From VIctory-NVIDIA edbf86e8, 1mosce.)
+        let asked_first = (late && crate::watch::first() && !upcheck::on()).then(|| {
+            batch.copy_spans(runs);
+            let ranges: Vec<(usize, usize)> = batch.spans.iter().filter(|s| s.0.asked_ahead()).map(|s| (s.1, s.2)).collect();
+            #[cfg(feature = "diagnostics")]
+            SPLIT[8].fetch_add(ahead.so_far(), Ordering::Relaxed);
+            let first = crate::watch::ask_first(ranges);
+            #[cfg(feature = "diagnostics")]
+            ahead.part(0);
+            first
+        });
+        // With it: whether flights were settled for the sweep meanwhile.
+        let mut settled_for_sweep = false;
         stage.next("submit: steps given to the card");
         // Flights in the air ([`late`]): a submission that is waited for
         // settles them first, one sent ahead only if preparing it reads
@@ -6529,6 +6638,15 @@ impl Host {
             } else {
                 self.settle(&mut submitted, why);
             }
+        }
+        // With `VICTORY_ASK_FIRST`, after a wait for flights: what they
+        // landed is title memory written, which the asking begun first knows
+        // nothing of. It stands no longer (the round of the heaps' records
+        // begun below asks for itself), and is made again where it was made
+        // before. (Not in VIctory-NVIDIA, where it stands until then.)
+        if waited_for_flights && let Some(first) = &asked_first {
+            first.wait();
+            crate::watch::ask_once_end();
         }
         #[cfg(feature = "diagnostics")]
         ahead.part(13);
@@ -6574,10 +6692,11 @@ impl Host {
             }
             sweep();
             SWEPT.store(now_ms(), Ordering::Relaxed);
-        } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + 1500 {
+        } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + self.sweep_every_ms() {
             // With the present sent ahead nothing else brings a moment
             // with nothing in the air: one is made for the sweep.
             self.settle(&mut submitted, WHY_SYNC);
+            settled_for_sweep = true;
             if upcheck::on() {
                 upcheck::at_rest(self);
             }
@@ -6607,9 +6726,6 @@ impl Host {
         // a timing run to time each on its own (`VICTORY_GPU_TIMING`).
         #[cfg(feature = "diagnostics")]
         let mut marks: Vec<(usize, crate::copystat::Timed)> = Vec::with_capacity(2 * runs.len() + 3);
-        // (This thread's last one, emptied: from VIctory-NVIDIA 19720fe,
-        // readmet3xt-lab.)
-        let mut batch = Batch::reused();
         #[cfg(feature = "diagnostics")]
         let split = Split::begin();
         // The time a settle of flights takes inside this preparing: the
@@ -6628,7 +6744,25 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             SPLIT[8].fetch_add(split.so_far(), Ordering::Relaxed);
             stage.next("submit: asking the write watch");
-            crate::watch::ask_once(&batch.ranges);
+            match asked_first {
+                // Begun beside the first steps (`VICTORY_ASK_FIRST`): waited
+                // for here. Made again, whole, if flights were waited for or
+                // settled since (what they landed is title memory written);
+                // else only what it does not hold is asked: the ranges of
+                // the list of steps done on the card, which was made after
+                // it.
+                Some(first) => {
+                    first.wait();
+                    ASKED_FIRST[0].fetch_add(1, Ordering::Relaxed);
+                    if waited_for_flights || settled_for_sweep {
+                        ASKED_FIRST[1].fetch_add(1, Ordering::Relaxed);
+                        crate::watch::ask_once(&batch.ranges);
+                    } else if crate::watch::ask_more(&batch.ranges) {
+                        ASKED_FIRST[2].fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                None => crate::watch::ask_once(&batch.ranges),
+            }
             #[cfg(feature = "diagnostics")]
             split.part(0);
             stage.next("submit: title bytes under flights' writes");
@@ -8885,6 +9019,24 @@ fn heap_sync_first_line(frames: f64) {
     }
 }
 
+/// Since the last frame line, with `VICTORY_ASK_FIRST`
+/// (`crate::watch::first`): submissions whose asking was begun beside their
+/// first steps; those that made it again after flights were waited for or
+/// settled; and those that asked for more where it was made before. (From
+/// VIctory-NVIDIA edbf86e8, 1mosce.)
+static ASKED_FIRST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// [`ASKED_FIRST`], for the frame-rate line.
+fn asked_first_line(frames: f64) {
+    let [begun, made_again, more] = [0, 1, 2].map(|i| ASKED_FIRST[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if begun > 0.0 {
+        tracing::info!(
+            "the submissions' asking begun beside their first steps, per frame (VICTORY_ASK_FIRST=1): {begun:.1}, {made_again:.1} \
+             made again after flights were waited for, {more:.1} asked for more where it was made before"
+        );
+    }
+}
+
 /// Since the last frame-rate line, nanoseconds of the submitting thread's
 /// preparing: the write-watch asking for a submission; the title's bytes put
 /// in under flights' writes; the lists' steps, the refreshes among them; the
@@ -9542,7 +9694,9 @@ impl Batch {
         }
         #[cfg(feature = "diagnostics")]
         FLUSHES[3].fetch_add(spans.len() as u64, Ordering::Relaxed);
-        crate::shadow::wide_each(spans.len() + due.len(), move |i| {
+        // (The textures one to a thread; the copies as `VICTORY_WIDE_CHUNK`
+        // says, one at a time unless it is given: `crate::shadow::wide_chunk`.)
+        crate::shadow::wide_each_from(spans.len() + due.len(), due.len(), crate::shadow::wide_chunk(), move |i| {
             // The textures first: they are the longer pieces.
             let Some(i) = i.checked_sub(due.len()) else {
                 due[i].refresh();
@@ -9719,7 +9873,8 @@ impl Batch {
             if light {
                 // A number to a free thread, not a job to each copy.
                 let refreshes = std::mem::take(&mut self.refreshes);
-                crate::shadow::wide_each(refreshes.len(), move |i| {
+                // (Several at a time with `VICTORY_WIDE_CHUNK`.)
+                crate::shadow::wide_each_from(refreshes.len(), 0, crate::shadow::wide_chunk(), move |i| {
                     let (shadow, from, to) = &refreshes[i];
                     if refreshes.len() > FEW && shadow.nothing_new(*from, *to - *from) {
                         #[cfg(feature = "diagnostics")]
@@ -10134,7 +10289,7 @@ impl Host {
             self.device
                 .CreateCommittedResource(
                     &heap,
-                    not_resident(),
+                    buffer_not_resident(),
                     &desc,
                     D3D12_RESOURCE_STATE_GENERIC_READ,
                     None,
@@ -10142,7 +10297,7 @@ impl Host {
                 )
                 .and_then(|()| {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
-                    resident(&self.device, b)?;
+                    buffer_resident(&self.device, b)?;
                     b.Map(0, None, Some(&mut data))
                 })
         };
@@ -10176,6 +10331,66 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 }
 
 const BUFFERS: u32 = 2;
+
+/// The swap chain and whether making or resizing it may be tried now: a
+/// desktop can become presentable again (a locked session, a display change
+/// in progress), and the calls during such an outage are kept to one a
+/// second. Tried again with every presented frame, a failed creation or
+/// `ResizeBuffers` cost thousands of expensive calls and as many log lines a
+/// minute. (From VIctory-NVIDIA c9876bfe, Aws, there from DexNom/VIctory
+/// f0967745.)
+#[derive(Default)]
+struct Presentation {
+    presenter: Option<Presenter>,
+    retry: SwapChainRetry,
+}
+
+#[derive(Default)]
+struct SwapChainRetry {
+    next_attempt: Option<std::time::Instant>,
+}
+
+impl SwapChainRetry {
+    /// `Some(result)` when the call may be made now (a failed call waits a
+    /// second before the next), `None` while it may not.
+    fn attempt<T, E>(
+        &mut self,
+        now: std::time::Instant,
+        operation: impl FnOnce() -> Result<T, E>,
+    ) -> Option<Result<T, E>> {
+        if self.next_attempt.is_some_and(|next| now < next) {
+            return None;
+        }
+        let result = operation();
+        self.next_attempt = result.is_err().then(|| now + std::time::Duration::from_secs(1));
+        Some(result)
+    }
+}
+
+#[cfg(test)]
+mod swap_chain_retry_tests {
+    use super::SwapChainRetry;
+    use std::time::{Duration, Instant};
+
+    /// A failed call waits a second; a success clears the wait.
+    #[test]
+    fn swap_chain_failures_retry_once_per_second_and_success_clears_the_wait() {
+        let start = Instant::now();
+        let mut retry = SwapChainRetry::default();
+        let mut attempts = 0;
+        // Two seconds at 60 Hz, with a failure on every eligible attempt.
+        for frame in 0..120 {
+            let _ = retry.attempt(start + Duration::from_millis(frame * 1000 / 60), || {
+                attempts += 1;
+                Err::<(), _>("desktop unavailable")
+            });
+        }
+        assert_eq!(attempts, 2);
+        let recovered = start + Duration::from_secs(2);
+        assert_eq!(retry.attempt(recovered, || Ok::<_, ()>(42)), Some(Ok(42)));
+        assert_eq!(retry.attempt(recovered, || Ok::<_, ()>(43)), Some(Ok(43)));
+    }
+}
 
 struct Presenter {
     swap_chain: IDXGISwapChain3,
@@ -10426,6 +10641,7 @@ impl Meter {
             crate::shadow::back_line(frames);
             fresh_open_line(frames);
             heap_sync_first_line(frames);
+            asked_first_line(frames);
             #[cfg(feature = "diagnostics")]
             split_line(frames);
             {
@@ -10876,12 +11092,16 @@ impl Host {
             format
         };
         let (width, height) = (desc.Width as u32, desc.Height);
-        let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        let mut presentation = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        let Presentation { presenter, retry } = &mut *presentation;
         if presenter.is_none() {
-            *presenter = match self.presenter(width, height, format) {
+            // (A frame that comes within a second of a failed creation is
+            // dropped without another try: `SwapChainRetry`.)
+            let made = retry.attempt(std::time::Instant::now(), || self.presenter(width, height, format))?;
+            *presenter = match made {
                 Ok(p) => Some(p),
                 Err(e) => {
-                    tracing::warn!(error = %e, "no swap chain");
+                    tracing::warn!(error = %e, width, height, format = format.0, "no swap chain");
                     return None;
                 }
             };
@@ -10893,7 +11113,7 @@ impl Host {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
-                    drop(presenter);
+                    drop(presentation);
                     return self.present_planes(texture, state_u32, None, frame);
                 }
             }
@@ -10902,11 +11122,15 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::streamline::resizing();
-            // SAFETY: no back buffer is held; every submission was waited for.
-            let resized = unsafe {
-                p.swap_chain
-                    .ResizeBuffers(BUFFERS, width, height, format, chain_flags(p.tearing))
-            };
+            // (Within a second of a failed resize the frame is dropped
+            // without another try: `SwapChainRetry`.)
+            let resized = retry.attempt(std::time::Instant::now(), || {
+                // SAFETY: no back buffer is held; every submission was waited for.
+                unsafe {
+                    p.swap_chain
+                        .ResizeBuffers(BUFFERS, width, height, format, chain_flags(p.tearing))
+                }
+            })?;
             match resized {
                 Ok(()) => {
                     if p.format != format {
@@ -10933,7 +11157,7 @@ impl Host {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
-                    drop(presenter);
+                    drop(presentation);
                     return self.present_planes(texture, state_u32, None, frame);
                 }
             }
@@ -10993,7 +11217,7 @@ impl Host {
                     ) {
                         copy.close();
                         drop(back);
-                        drop(presenter);
+                        drop(presentation);
                         tracing::warn!(%err, "could not record display composite; presenting the base plane");
                         return self.present_planes(texture, state_u32, None, frame);
                     }
@@ -11162,7 +11386,7 @@ impl Host {
     /// down; a later present makes a plain swap chain).
     pub(crate) fn drop_presenter(&self) {
         settle_now(WHY_SYNC);
-        *self.presenter.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.presenter.lock().unwrap_or_else(|e| e.into_inner()) = Presentation::default();
     }
 
     fn presenter(
@@ -11370,6 +11594,62 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
 }
 
 impl Host {
+    /// How long between sweeps made behind flights ([`late_free_present`]):
+    /// `VICTORY_SWEEP_EVERY_MS`, 1,500 unless set, as before. Each such
+    /// sweep settles everything in the air first, and that frame is a long
+    /// one (there, on an RTX 5070 Ti: 36 to 82 ms instead of ~31, the 0.7
+    /// frames a second over 50 ms of a stutter; with no sweeps, none; not
+    /// measured on this PC).
+    ///
+    /// Set above 1,500 (VIctory-NVIDIA's default is 15,000), that is the
+    /// time between sweeps only while memory is not pressed; while it is
+    /// they come every 1.5 s still. Pressed is: the PC's memory under the
+    /// residency thresholds ([`crate::residency::pressured`], which needs
+    /// `VICTORY_RESIDENCY`), or the card with no room for new textures, as
+    /// the texture pass asks it ([`crate::resource::room`], with what is
+    /// kept for render targets and buffer copies): textures are held back
+    /// for room then, and the sweep is what lets idle ones go.
+    /// `VICTORY_SWEEP_PRESS_BY_ROOM=0`: by the card's use alone instead
+    /// (less the texture pool's free part, at
+    /// [`crate::resource::room_line`]), which there said "not pressed" for
+    /// seconds at a time while every pass held new textures back. Without
+    /// the system's numbers the card counts as pressed. Looked at twice a
+    /// second. At 1,500 or less nothing is asked and neither rule acts.
+    /// (From VIctory-NVIDIA fdd2c4af, dbefb1f3 and d8dd7d81, shawn.)
+    fn sweep_every_ms(&self) -> u64 {
+        const PRESSED_MS: u64 = 1500;
+        static EVERY: OnceLock<u64> = OnceLock::new();
+        let every = *EVERY.get_or_init(|| {
+            std::env::var("VICTORY_SWEEP_EVERY_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(PRESSED_MS)
+        });
+        if every <= PRESSED_MS {
+            return every;
+        }
+        static LOOKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static PRESSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        let now = now_ms();
+        if now >= LOOKED.load(Ordering::Relaxed) + 500 {
+            LOOKED.store(now, Ordering::Relaxed);
+            crate::residency::refresh();
+            static BY_ROOM: OnceLock<bool> = OnceLock::new();
+            let by_room =
+                *BY_ROOM.get_or_init(|| std::env::var_os("VICTORY_SWEEP_PRESS_BY_ROOM").is_none_or(|v| v != "0"));
+            let memory = self.video_memory();
+            let card = if by_room {
+                !crate::resource::room(memory)
+            } else {
+                memory.is_none_or(|[budget, used, ..]| {
+                    used.saturating_sub(crate::pool::texture_room()) >= crate::resource::room_line(budget)
+                })
+            };
+            let pressed = crate::residency::pressured() || card;
+            if PRESSED.swap(pressed, Ordering::Relaxed) != pressed {
+                tracing::info!(pressed, every_ms = if pressed { PRESSED_MS } else { every }, "sweeps behind flights");
+            }
+        }
+        if PRESSED.load(Ordering::Relaxed) { PRESSED_MS } else { every }
+    }
+
     /// The card's memory as the system accounts it to this process, in
     /// bytes: the budget and the use of the card's own memory, then of the
     /// PC's memory shared with the card (where the system moves what does
@@ -11500,7 +11780,7 @@ impl Host {
             self.device
                 .CreateCommittedResource(
                     &heap,
-                    not_resident(),
+                    buffer_not_resident(),
                     &desc,
                     D3D12_RESOURCE_STATE_COMMON,
                     None,
@@ -11508,8 +11788,8 @@ impl Host {
                 )
                 .and_then(|()| {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
-                    resident(&self.device, b)?;
-                    mapped(&self.device)?;
+                    buffer_resident(&self.device, b)?;
+                    buffer_mapped(&self.device)?;
                     b.Map(0, None, Some(&mut data))
                 })
         };
@@ -11591,7 +11871,7 @@ impl Host {
             self.device
                 .CreateCommittedResource(
                     &heap,
-                    not_resident(),
+                    buffer_not_resident(),
                     &desc,
                     D3D12_RESOURCE_STATE_COMMON,
                     None,
@@ -11599,8 +11879,8 @@ impl Host {
                 )
                 .and_then(|()| {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
-                    resident(&self.device, b)?;
-                    mapped(&self.device)?;
+                    buffer_resident(&self.device, b)?;
+                    buffer_mapped(&self.device)?;
                     b.Map(0, None, Some(&mut data))
                 })
         };
@@ -11650,7 +11930,7 @@ impl Host {
         let made = unsafe {
             self.device.CreateCommittedResource(
                 &heap,
-                not_resident(),
+                buffer_not_resident(),
                 &desc,
                 D3D12_RESOURCE_STATE_COMMON,
                 None,
@@ -11661,7 +11941,7 @@ impl Host {
         if let Some(b) = &buffer {
             crate::book::made(b, || "an unordered access buffer".into());
         }
-        let made = made.and_then(|()| buffer.as_ref().map_or(Ok(()), |b| resident(&self.device, b))).and_then(|()| mapped(&self.device));
+        let made = made.and_then(|()| buffer.as_ref().map_or(Ok(()), |b| buffer_resident(&self.device, b))).and_then(|()| buffer_mapped(&self.device));
         match made {
             Ok(()) => buffer,
             Err(e) => {
@@ -12117,12 +12397,23 @@ mod refresh_tests {
         }
     }
 
+    /// One submission's asking at a time in this test process, as in the
+    /// layer (one thread prepares them): taken by [`submission`] and by the
+    /// tests that ask as a submission does themselves. (In VIctory-NVIDIA,
+    /// without it, one test's asking ended another's while a third thread
+    /// of that one was refreshing, and a copy was left behind in 4 of 40
+    /// runs of these tests with `watch::`'s. From VIctory-NVIDIA 3055afdc,
+    /// 0xkn0wh3r3.)
+    fn one_submission() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Prepares as a submission does: one asking for all the ranges, the
     /// refreshes in several flushes, the asking's end.
     fn submission(ranges: &[(Arc<Shadow>, usize, usize)], flushes: usize) {
         // One at a time, as submissions are.
-        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = one_submission();
         let asked: Vec<(usize, usize)> = ranges.iter().filter(|r| !r.0.unwatched()).map(|r| (r.1, r.1 + r.2)).collect();
         crate::watch::ask_once(&asked);
         let mut batch = Batch::default();
@@ -12197,6 +12488,106 @@ mod refresh_tests {
                 assert!(same, "round {round}: {at:#x}+{n:#x} of a copy at {start:#x}; first byte {}", byte(*at));
             }
         }
+    }
+
+    /// A submission's asking beside other threads' askings, as the heaps'
+    /// thread and the helpers' texture refreshes ask while one is prepared:
+    /// copies of the same title memory refreshed by a submission on one
+    /// thread and one range at a time on another, while a third asks about
+    /// other memory without end. Whatever was written before a round, every
+    /// copy holds what title memory holds after it (an asking that forgot
+    /// pages another had not yet noted would leave one of them behind).
+    /// (The askings hold all memory here unless `VICTORY_ASK_HOLD_ALL=0` is
+    /// set for the test run. From VIctory-NVIDIA 3055afdc, 0xkn0wh3r3.)
+    #[test]
+    fn askings_of_other_threads_beside_a_submission() {
+        const LEN: usize = 32 * PAGE;
+        let mut random = Random(0x2468_1357_ACE0_BDF9);
+        let regions = [title(LEN, false), title(LEN, true)];
+        let elsewhere = title(LEN, false);
+        // SAFETY: the test's own memory.
+        unsafe {
+            for r in regions.into_iter().chain([elsewhere]) {
+                std::ptr::write_bytes(r as *mut u8, 1, LEN);
+            }
+        }
+        // A copy, its bytes, and the title memory it is of.
+        type Piece = (Arc<Shadow>, *mut u8, usize, usize);
+        // The submission's copies, and the other thread's over the same
+        // memory, cut elsewhere.
+        let cut = |spans: &[(usize, usize)]| -> Vec<Piece> {
+            regions
+                .iter()
+                .flat_map(|&region| {
+                    spans.iter().map(move |&(from, to)| {
+                        let data = memory(to - from);
+                        (Shadow::unbacked((region + from) as u64, data, (to - from) as u64, false), data, region + from, to - from)
+                    })
+                })
+                .collect()
+        };
+        let ours = cut(&(0..8).map(|i| (i * 4 * PAGE, (i + 1) * 4 * PAGE)).collect::<Vec<_>>());
+        let theirs = cut(&[(100, 6 * PAGE + 9), (6 * PAGE + 9, 19 * PAGE), (19 * PAGE, LEN - 3), (3 * PAGE, 4 * PAGE + 1)]);
+        let ranges: Vec<(Arc<Shadow>, usize, usize)> = ours.iter().map(|c| (c.0.clone(), c.2, c.3)).collect();
+        // SAFETY: title memory and a copy's bytes of the test's own, of that
+        // length both.
+        let same = |c: &Piece| unsafe { std::slice::from_raw_parts(c.2 as *const u8, c.3) == std::slice::from_raw_parts(c.1, c.3) };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        // Told to stop however the rounds end (a failed one too: the scope
+        // would wait for it without end).
+        struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        const ROUNDS: usize = 300;
+        struct Sent<T>(T);
+        // SAFETY: the raw pointers are the test's own memory, used by one
+        // thread at a time.
+        unsafe impl<T> Send for Sent<T> {}
+        // SAFETY: as above.
+        unsafe impl<T> Sync for Sent<T> {}
+        let theirs = Sent(theirs);
+        std::thread::scope(|s| {
+            // Without end, about memory no copy here holds.
+            s.spawn(|| {
+                let mut n = 0usize;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let at = elsewhere + (n * 7 % 31) * PAGE;
+                    // SAFETY: the test's own memory.
+                    unsafe { (at as *mut u8).write_volatile(n as u8) };
+                    let _ = crate::watch::writes(at, at + PAGE, false);
+                    n += 1;
+                }
+            });
+            let _stop = Stop(&stop);
+            for round in 0..ROUNDS {
+                for _ in 0..1 + random.below(8) {
+                    let at = regions[random.below(2)] + random.below(LEN - 64);
+                    for i in 0..1 + random.below(60) {
+                        // SAFETY: the test's own memory.
+                        unsafe { ((at + i) as *mut u8).write_volatile(random.below(256) as u8) };
+                    }
+                }
+                // One range at a time on another thread, beside the submission.
+                std::thread::scope(|s| {
+                    let theirs = &theirs;
+                    s.spawn(move || {
+                        for c in &theirs.0 {
+                            c.0.update(c.2, c.3);
+                        }
+                    });
+                    submission(&ranges, 1 + random.below(3));
+                });
+                for c in &ours {
+                    assert!(same(c), "round {round}: a copy the submission refreshed at {:#x}+{:#x} differs", c.2, c.3);
+                }
+                for c in &theirs.0 {
+                    assert!(same(c), "round {round}: a copy refreshed beside it at {:#x}+{:#x} differs", c.2, c.3);
+                }
+            }
+        });
     }
 
     /// A copy in the card's memory, with the card's side and the sends to it
@@ -12499,6 +12890,7 @@ mod refresh_tests {
             // Ends in the middle of pages.
             let (at, len) = (region + 500, 5 * PAGE);
             let look = |expected: bool, what: &str| {
+                let _one = one_submission();
                 // The submission's one asking, which takes two ranges. (Again
                 // if a submission of another test ended it.)
                 let mut known = false;

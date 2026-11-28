@@ -21,10 +21,13 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_ALLOCATOR_TRIM_S` | Sets the age, in seconds, at which `VICTORY_ALLOCATOR_TRIM` replaces an allocator or destroys an idle list. | 30 | &lt;seconds, integer>, clamped to 5-3600; needs VICTORY_ALLOCATOR_TRIM=1 |
 | `VICTORY_AMBIENT` | Turns on the stand-in for ray-traced indirect light, estimated from the frame or a constant level, while the ray-tracing builder is off. *Set by `scripts\play.ps1`.* | off | &lt;level, number> = estimate from the frame; constant:&lt;level> = fixed level; unparseable = off |
 | `VICTORY_AMBIENT_AIR` | Caps how much the air scatters light in the ambient stand-in, as a multiple of the light around. *Set by `scripts\play.ps1`.* | the title's own | &lt;multiple, number > 0>; 0 or unparseable = the title's own |
+| `VICTORY_AMBIENT_ASIDE` | Makes the passes of the stand-in for indirect light on a thread of ours and leaves them out of the frames until they are made, so a list thread never waits for them in the driver. | off | 1 = on; unset/other = off |
 | `VICTORY_AMBIENT_REFLECT` | Caps how bright a reflection may get in the ambient stand-in, as a multiple of the light around. | built-in cap | &lt;multiple, number>; 0 or off = the title's own |
 | `VICTORY_AMBIENT_SETTLE` | Sets how slowly the ambient light's running average follows the frames, so light does not pop in. | 250 ms, jump factor 3, fresh 0 s | &lt;time constant ms>[,&lt;jump factor>[,&lt;fresh seconds>]]; 0 = old fixed per-frame blend |
 | `VICTORY_AMBIENT_SHADE` | Sets the strength and radius of the darkening in creases and corners added by the ambient stand-in. | strength 1.0, radius 0.6 m | &lt;strength>,&lt;radius in metres>; either part may be omitted |
 | `VICTORY_ASK_EARLY` | Makes a thread ask the kernel about written title memory between a submission's own askings, at a fixed interval. | off | &lt;ms, number> between rounds; unparseable = 2 ms; 0 = off |
+| `VICTORY_ASK_FIRST` | Begins a submission's one write-watch asking on a thread of its own as soon as the submission has the lock, beside the planning of the card's steps, and waits for it where it was made before; needs `VICTORY_ASK_ONCE`. | off | 1 = on; unset/0 = off |
+| `VICTORY_ASK_HOLD_ALL` | Whether a submission's write-watch askings hold all memory while they ask; 0 has them hold only the page runs they ask about, so other threads' askings of other pages do not wait for them. | on | 0 = hold only the pages asked about; anything else = all memory, as before |
 | `VICTORY_ASK_NORESET` | Walks title pages for writes without the kernel's reset and resets only the pages found written. | off | 1 = on; unset/other = off |
 | `VICTORY_ASK_ONCE` | Asks the kernel once, before the first refresh, about every range a submission's lists refresh, instead of per range. | on | 0 = off; anything else (or unset) = on |
 | `VICTORY_ASK_SPREAD` | Splits a submission's written-memory askings over several threads at once. | off | 1 = on; unset/other = off |
@@ -75,6 +78,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_CARD_HASH_LEN` | Limits the card's hashes of a buffer copy to the title buffer's own size rounded to 16 bytes. | on | 0 = hash the whole card buffer; anything else (or unset) = own size rounded to 16 bytes |
 | `VICTORY_CARD_REHASH_RUNS` | Hashes pieces re-hashed after ranges are sent up in runs of touching pieces, so each is hashed once. *Set by `scripts\play.ps1`.* | off | 1 = on; unset/other = off |
 | `VICTORY_CARD_ROOM_FOR_BUFFERS` | Makes the texture queue keep room on the card for card copies of title buffers not yet made. | on | 0 = off; anything else (or unset) = on |
+| `VICTORY_CARD_ROOM_FOR_TARGETS_BY_PEAK` | Keeps half as much again as the most the render targets have held this run as their room (at least 256 MiB, at most `VICTORY_CARD_ROOM_FOR_TARGETS_MB`), instead of the flat amount with its settling rule. | off | 1 = on; unset/other = off |
 | `VICTORY_CARD_ROOM_FOR_TARGETS_MB` | Sets how much card memory the texture queue leaves free for render targets and other not-yet-made host copies. | 3072 MiB | &lt;MiB, integer>; capped at 8192 |
 | `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS` | Gives up the card memory kept back for render targets once they hold half of it and have not grown 64 MiB for this long. | 20000 | &lt;milliseconds, integer>; 0 = keep the reserve all run, as before |
 | `VICTORY_CARD_SPANS` | Measures how long the card itself works on our submissions, using its own timestamps, and logs it. *Diagnostics build only.* | off | 1 = on; unset/other = off |
@@ -200,7 +204,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_JOIN_LISTS` | Sets how many lists the line's thread hands to the host as one batch. | 48 | &lt;lists, integer, at least 1> |
 | `VICTORY_JOIN_PARTS` | Sets how many parts of submissions the line's thread hands to the host as one. *Set by `scripts\play.ps1`.* | 1 (off) | &lt;parts, integer, at least 1>; 1 = no joining |
 | `VICTORY_KEEP_FREED` | Keeps memory given to the card with it while there is room, instead of giving it back. | on | 0 = off; anything else or unset = on |
-| `VICTORY_KEEP_SHOWN` | Keeps a texture slot showing its old texture until the newly written view's texture is made and uploaded. | 1 | 0 = never keep; 1 = keep a texture of the same kind; 2 = keep any of the same dimension |
+| `VICTORY_KEEP_SHOWN` | Keeps a texture slot showing its old texture until the newly written view's texture is made and uploaded. | 1 | 0 = never keep; 1 = keep a texture of the same kind; 2 = keep any of the same dimension; checked = as 1, but a texture of the same description placed elsewhere is kept only when both memories begin and end with the same 4 KiB |
 | `VICTORY_KEEP_SNAPSHOTS` | Keeps a copy's snapshot between submissions and re-takes only the pieces that changed. | off | 1 = on; unset or anything else = off |
 | `VICTORY_KEEP_SNAPSHOTS_MB` | Caps the memory used by kept snapshots. | 256 | &lt;megabytes, integer> |
 | `VICTORY_KEEP_VIEWS` | Keeps a slot showing the old view of a placed texture until the new view is made, rather than null at once. | on | 0 = off; anything else or unset = on |
@@ -209,6 +213,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_KNOWN_HOLES` | Remembers which placeholder memory ranges are holes so they are not queried again at every asking. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LAND` | Puts what shaders wrote back into title memory on a few worker threads instead of on one thread. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LAND_ANYTIME` | Lets a landing write through one of our own views even while the runtime changes a mapping. | on | 0 = off; anything else or unset = on |
+| `VICTORY_LAND_BEFORE_REMAP` | Lands the flights whose shaders may write a batch's pages before the title's page-mapping copy remaps them, so what they wrote does not go to the pages mapped in their place. | off | 1 = on; unset/0 = off |
 | `VICTORY_LAND_BESIDE` | Writes landed pieces through views of ours beside the guards instead of through the title's addresses. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LAND_ECHO` | Detects refreshes that only saw a landing's own writes and sends nothing up for them. *Set by `scripts\play.ps1`.* | on | 0 = off; anything else or unset = on |
 | `VICTORY_LAND_SKIP` | Leaves out pieces that an earlier fetch already holds as they are now. | off | 1 = on; unset or anything else = off |
@@ -232,6 +237,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_LIBRARY_HANDLE` | Keeps the mapped pipeline library file's handle open so a save cannot zero the mapped pages. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LIBRARY_LOCK` | Serialises every pipeline library call under one lock of ours. | off | 1 = on; unset or anything else = off |
 | `VICTORY_LIBRARY_MAP` | Maps the pipeline library file into memory and saves through the mapping instead of using buffers. | on | 0 = off; anything else or unset = on |
+| `VICTORY_LIBRARY_SAVE_BUSY_S` | Sets the seconds between saves of the host pipeline library while pipelines are still queued; the saves when the queue runs dry and at exit are unchanged. | 20 (the first save at once, as before) | &lt;seconds>; above 20 to change anything |
 | `VICTORY_LIBRARY_STATIC_SAMPLERS` | Also loads and stores pipelines with static samplers in the pipeline library. | off | 1 = on; unset or anything else = off |
 | `VICTORY_LIBRARY_TRIM` | Releases the mapped library file's pages from memory after ten seconds without a pipeline load. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LIGHT_PROBE` | Writes a per-frame CSV of the picture's light: exposure values and the indirect-light stand-in. | off | &lt;csv file path>; empty or 0 = off |
@@ -285,6 +291,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_PIPELINE_COMPUTE_WAIT` | Gives not-yet-made compute pipelines their own waiting budget, dropping the dispatch once spent, instead of waiting within the frame's budget. | on | 0 = off; anything else = on |
 | `VICTORY_PIPELINE_COMPUTE_WAIT_MS` | Sets how long, per title frame and over all threads, dispatches may wait for compute pipelines to be made. | 5000 | &lt;milliseconds per title frame, integer> |
 | `VICTORY_PIPELINE_LOWEST` | Runs the pipeline-making worker threads below the title's own and streaming threads in priority. | on | 0 = off; anything else = on |
+| `VICTORY_PIPELINE_NOW_FIRST` | Has the pipeline makers first make a pipeline that a draw or dispatch of this frame or the one before asked for, else the oldest, instead of in the order asked. | off | 1 = on; unset/0 = off |
 | `VICTORY_PIPELINE_SLOW` | Limits how many workers build known slow pipelines that no draw has asked for yet, so other pipelines are not held up. | on (a quarter of the workers, at least 1) | 0 = no limit, in title order; anything else = limit on |
 | `VICTORY_PIPELINE_WAIT_MS` | Sets how long a title frame may wait in total for pipelines to be made before their draws are dropped. | 500 | &lt;milliseconds per title frame, integer> |
 | `VICTORY_PIPELINE_WAIT_ONCE` | Lets one pipeline be waited for at most one budget over the whole run, rather than a full budget in every frame. | on | 0 = off; anything else = on |
@@ -297,6 +304,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_PLACED_READERS` | Counts readers standing ahead of a placed copy as waiting for it too, instead of only the ones behind it. | off (only later readers counted) | 0 = count readers ahead too; unset/other = only later readers |
 | `VICTORY_PLANES` | Turns off composing the title's second presented plane over the first; also stops the separate UI-plane option from working. | on | 0 = off; anything else = on |
 | `VICTORY_POKE` | Writes the given byte at each listed offset of the title's image twice a second, e.g. to keep a main-loop flag alive. *Diagnostics build only.* | none | &lt;hex rva>:&lt;hex byte>, comma-separated |
+| `VICTORY_POOL_GROW_UNLOCKED` | Makes new blocks of the texture and staging pools with the pool's lock let go, so threads that take or give back pieces do not wait behind a block's making. | off | 1 = on; unset/0 = off |
 | `VICTORY_POOL_RECLAIM` | Frees empty 64 MiB texture blocks as soon as video memory use reaches 85 % of budget, even without the residency switch. | on | 0 = off; anything else = on |
 | `VICTORY_POOL_SMALL` | Places textures of 64 KiB and less at 4 KiB multiples inside their block, where the host allows, not 64 KiB multiples. | off | 0 or unset = off; anything else = on |
 | `VICTORY_POOL_STATS` | Logs every five seconds what the texture blocks hold: how full they are, how their free bytes lie, textures by piece size, and what small ones would hold at 4 KiB multiples (one more question of the host per texture made). | off | 1 = on; unset/other = off |
@@ -331,6 +339,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_REFRESH_AHEAD` | Brings the copies a submission's shaders write up to date together on several threads ahead of its steps. | on (needs wide refresh and light watch) | 0 = off; anything else = on |
 | `VICTORY_REFRESH_CHECK` | After a refresh that trusted the write watch, compares 256 bytes with title memory and reports copies the card reads stale. | off | 1 = on; unset/anything else = off |
 | `VICTORY_REFRESH_FRONT` | Brings everything a submission refreshes up to date in one go on several threads ahead of its steps. | off (on anyway when joins are asked for) | 0 or unset = off; anything else = on |
+| `VICTORY_REFRESH_LOCKLESS` | Has a texture's refresh first read its memory without the title-memory mapping lock and count the read only if no mapping changed meanwhile; otherwise the locked way, as before. | off | 1 = on; unset/other = off |
 | `VICTORY_REF_PS` | Test tool: file of a reference pixel shader (DXIL) used instead of the generated one in the translator's comparison test. | not set (test only) | &lt;path to a DXIL file> |
 | `VICTORY_REF_VS` | Test tool: file of a reference vertex shader (DXIL) used instead of the generated stub in the translator's comparison test. | not set (test only) | &lt;path to a DXIL file> |
 | `VICTORY_RELAUNCHED_FROM` | Set by victory itself in a relaunched process: an inherited handle of the process it replaces, which it waits for. | not set (set by victory itself) | &lt;inherited process handle, set internally> |
@@ -400,7 +409,9 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_SUBMIT_DEPTH` | Limits how many queue submissions may wait in the line before a submit call returns. | 64 | &lt;count of submissions, integer>; minimum 1 |
 | `VICTORY_SUBMIT_FRAMES` | Limits how many presents may wait in the line before a present call returns. *Set by `scripts\play.ps1`.* | 1 | &lt;count of presents, integer>; 0 = both the previous and the current frame are sent |
 | `VICTORY_SWEEP` | Once a second, lets go of host copies, staging buffers and texture copies that nothing names any more. | on | 0 = off; anything else = on |
+| `VICTORY_SWEEP_EVERY_MS` | Sets the milliseconds between sweeps made behind flights; above 1500 it applies only while memory is not pressed, and sweeps stay at 1500 while it is. | 1500 | &lt;milliseconds> |
 | `VICTORY_SWEEP_PER_HEAP` | Runs the heap buffer pass once per bound view heap each frame instead of once for all heaps. | off | 1 = on; unset/other = off |
+| `VICTORY_SWEEP_PRESS_BY_ROOM` | With `VICTORY_SWEEP_EVERY_MS` above 1500: counts the card as pressed when the texture pass finds no room for new textures. | on | 0 = by the card's use against the texture room line; anything else = on |
 | `VICTORY_SYNC_FINE` | Hands each thread fewer descriptor pages and records at a time when syncing heaps, so the work spreads across more threads. *Set by `scripts\play.ps1`.* | off | any value except 0 = on; 0/unset = off |
 | `VICTORY_SYNC_IN_PLACE` | Reads a changed descriptor page's records in place and compares each with the last seen, instead of copying the page first. | on | 0 = off; anything else = on |
 | `VICTORY_TABLED_REREAD` | A later table read in the same frame takes out a slot written after the frame's first read. *Set by `scripts\play.ps1`.* | off | 1 = on; unset/other = off |
@@ -453,6 +464,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_UNDER_THREADS` | Sets how many threads handle the title's bytes that go in under in-flight shader writes. | 6 | &lt;thread count, integer>; clamped to 1-16 |
 | `VICTORY_UNDER_WIDE` | Compares pages of in-flight shader writes on several threads instead of on the submitting thread. *Set by `scripts\play.ps1`.* | on | 0 = off; anything else = on |
 | `VICTORY_UNDER_WORDS` | Merges the title's bytes under in-flight shader writes by whole words instead of byte by byte. | on | 0 = off; anything else = on |
+| `VICTORY_UNORDERED_NOW_KB` | Gives a texture written through unordered access alone, of this many KiB or fewer, its host copy when a view of it is written into a view heap (a terrain page table read as a null view). | 0 (none) | &lt;KiB> |
 | `VICTORY_UNWATCHED_FRAMES` | Sets how often memory without a write watch is refreshed whole, in frames. | 1 (every frame) | &lt;frames between refreshes, integer> |
 | `VICTORY_UPCOPY_CHECK` | Checks whether bytes sent up to a card copy are older than what the card holds, and logs it. | off | 1 = on; unset/other = off |
 | `VICTORY_UPLOAD_AHEAD` | Does first uploads of index-picked textures on a separate copy queue, read and detiled by threads of ours ahead of time. *Set by `scripts\play.ps1`.* | off | any value except 0 = on; 0/unset = off |
@@ -470,7 +482,8 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_VRAM_BUDGET_MB` | Caps what is taken as the card's memory budget, whatever the system gives; the texture line, card copies of title buffers and the render-target reserve are all sized from it. | not set (the system's budget) | &lt;MiB, integer>; at least 2048 |
 | `VICTORY_WAIT_ASK` | Asks Windows whether a fence value's memory is committed before reading it. | off | 1 = on; unset/other = off |
 | `VICTORY_WAIT_FORCE` | Makes a present run work queues still hold, so a wait is not held across frames. | on | 0 = off; anything else = on |
-| `VICTORY_WAIT_RESIDENT` | Makes new memory resident and waits for it before anything can name it, avoiding page faults on the card. | on | 0 = off; anything else = on |
+| `VICTORY_WAIT_RESIDENT` | Makes new memory resident and waits for it before anything can name it, avoiding page faults on the card. | on | 0 = off; textures = texture blocks and textures only, buffers are made without the wait; anything else = on |
+| `VICTORY_WAIT_SPIN` | Sets how long the thread that spread work over helper threads waits awake for the last of it before it sleeps. | 0 (not at all) | &lt;microseconds, 0 to 2000> |
 | `VICTORY_WALLS_TRACE` | Logs what the title's CPU was given while it decided whether the camera is in a room. | off | 1 = trace; 2 = trace every request too; other = off |
 | `VICTORY_WARM_SECONDS` | Stops the shader warm-up from taking new shaders after this many seconds. | no limit | &lt;seconds, integer> |
 | `VICTORY_WARP` | Runs shader tests and host creation on the software WARP adapter instead of the hardware one. | off | 1 = on; unset/other = off |
@@ -486,6 +499,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_WC_NO_BACK` | Leaves what shaders write in card copies of write-combined title memory on the card (no compare, fetch or merge back). *Set by `scripts\play.ps1`.* | off | 1 = on; unset/other = off |
 | `VICTORY_WC_NO_BACK_MIN_KB` | The smallest copy `VICTORY_WC_NO_BACK` and `VICTORY_WC_BAR` apply to (smaller ones went near black in cutscenes). | 1024 | &lt;KiB, integer>; 0 = every copy |
 | `VICTORY_WIDE_BACK` | Takes snapshots of shader-written ranges and compares them across several threads, one range per thread. *Set by `scripts\play.ps1`.* | on | 0 = off; anything else = on |
+| `VICTORY_WIDE_CHUNK` | Sends a submission's refreshes of copies to the kept threads this many at a time (textures still one at a time) and wakes no more threads than there are such shares. | 1 (as before) | &lt;number, 1 to 256> |
 | `VICTORY_WIDE_FILLS` | Does a submission's upload memory fills together on several threads. | on (needs WIDE_REFRESH on) | 0 = off; anything else = on |
 | `VICTORY_WIDE_MERGE` | Merges shader writes to card copies into title memory on several threads. | off | 1 = on; unset/other = off |
 | `VICTORY_WIDE_REFRESH` | Runs a submission's refreshes of host copies on several threads, one copy per thread. | automatic from the core count | 0 = off; 1 = force on; unset/other = automatic |

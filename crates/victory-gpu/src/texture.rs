@@ -1607,6 +1607,46 @@ impl Staging {
         // stays mapped (see `crate::watch::title_memory_reading`; without
         // it a page went between the asking and the read in runs 71 and
         // 74).
+        //
+        // `VICTORY_REFRESH_LOCKLESS=1` (off by default): first without it.
+        // The texture is read through the kernel, which fails where a page
+        // is not there instead of faulting, and the read counts only if the
+        // runtime changed no mapping from before it to after
+        // (`crate::watch::changes`: even, and the same after). A read that
+        // fails or met a change, and a changed texture whose levels are
+        // made on demand (picking those still needs the mapping held), go
+        // the way below as before. There, on a Series X profile: 2.25 to
+        // 2.58 frames a second, the median wait for this lock 974 to
+        // 438 ms; not measured on this PC.
+        // (From VIctory-NVIDIA e179a701, Codex.)
+        static LOCKLESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *LOCKLESS.get_or_init(|| std::env::var_os("VICTORY_REFRESH_LOCKLESS").is_some_and(|v| v == "1")) {
+            let epoch = crate::watch::changes();
+            let read = epoch.is_multiple_of(2)
+                && with_read(size, |bytes| {
+                    if !crate::host::read_into(self.memory, bytes) || epoch != crate::watch::changes() {
+                        return false;
+                    }
+                    let hash = digest(bytes);
+                    #[cfg(feature = "diagnostics")]
+                    crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
+                    if last.hash != Some(hash) {
+                        if self.on_demand {
+                            return false;
+                        }
+                        last.hash = Some(hash);
+                        found_blind(last);
+                        self.detile(bytes);
+                        self.keep_whole(bytes);
+                        #[cfg(feature = "diagnostics")]
+                        crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
+                    }
+                    true
+                });
+            if read {
+                return size;
+            }
+        }
         let _mapped = if no_wait() {
             // Not waited for: while the runtime remaps title memory the
             // texture is read through the kernel instead, whole or not at

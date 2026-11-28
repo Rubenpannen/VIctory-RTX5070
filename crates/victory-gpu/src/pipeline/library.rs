@@ -648,15 +648,67 @@ pub(crate) fn pipeline(
     Ok(pso)
 }
 
+/// As [`save`], from a worker while more pipelines are still queued.
+///
+/// Every save serialises the whole library (over a gigabyte once it is warm)
+/// and, while it does, holds off every store; in the middle of a burst of new
+/// pipelines (a new area, a cutscene) that is exactly when the title is
+/// waiting on them, and the write competes with texture streaming for the
+/// disk. `VICTORY_LIBRARY_SAVE_BUSY_S=<seconds>` keeps the saves in a burst to
+/// one every that many seconds, the first a whole interval after the burst's
+/// first pipeline. Unset, or 20 or less: [`save`]'s own 20 s, the first save
+/// at once, as before (VIctory-NVIDIA's default is 180). The save when the
+/// queue runs dry and the one at exit are as they were either way. (From
+/// VIctory-NVIDIA a162ae7f, harrisotiropoulos-jpg; not measured here.)
+pub(crate) fn save_while_busy() {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    static EVERY: OnceLock<Option<std::time::Duration>> = OnceLock::new();
+    let every = *EVERY.get_or_init(|| {
+        std::env::var("VICTORY_LIBRARY_SAVE_BUSY_S")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&secs| secs > 20)
+            .map(std::time::Duration::from_secs)
+    });
+    let Some(every) = every else {
+        save(false);
+        return;
+    };
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match *last {
+            // The first busy save of the run waits a full interval too.
+            None => {
+                *last = Some(std::time::Instant::now());
+                return;
+            }
+            Some(t) if t.elapsed() < every => return,
+            _ => *last = Some(std::time::Instant::now()),
+        }
+    }
+    save(false);
+}
+
 /// Writes the library and the early list if pipelines were added since the
 /// last save and `SAVE_EVERY` has passed (or `now`).
+///
+/// Under host memory pressure ([`crate::residency::pressured`]) the interval
+/// is `SAVE_EVERY_PRESSURED` instead: the serialised library is written
+/// through the PC's memory, and on a 32 GB PC that ran pressured for a whole
+/// session those pages pushed the title's own out, and its threads stalled
+/// on page faults. Pressure is only ever noted with `VICTORY_RESIDENCY=1`
+/// (off by default here), so without that switch the interval is
+/// `SAVE_EVERY`, as before. The save at exit (`now`) is unchanged. (From
+/// VIctory-NVIDIA a162ae7f, harrisotiropoulos-jpg.)
 pub(crate) fn save(now: bool) {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+    const SAVE_EVERY_PRESSURED: std::time::Duration = std::time::Duration::from_secs(600);
     let (Some(dir), Some(library)) = (DIR.get(), library()) else { return };
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if !now && last.is_some_and(|t| t.elapsed() < SAVE_EVERY) {
+        let every = if crate::residency::pressured() { SAVE_EVERY_PRESSURED } else { SAVE_EVERY };
+        if !now && last.is_some_and(|t| t.elapsed() < every) {
             return;
         }
         *last = Some(std::time::Instant::now());

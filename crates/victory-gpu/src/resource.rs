@@ -1630,6 +1630,62 @@ pub(crate) fn title_fills(this: This) -> bool {
     !this.is_null() && fills(&resource(this).desc)
 }
 
+/// Whether a texture described by `desc` gets its host copy when a view of
+/// it is written into a view heap, instead of on its first use: one the
+/// host writes through unordered access alone (no target or depth flag)
+/// whose texels take `most` bytes or fewer.
+///
+/// A host copy is made when a list names its texture. A target or a depth
+/// texture is always named, by the list that binds it. A texture written
+/// through unordered access may never be: a title's programs can take both
+/// the view they write and the view they read from the view heap by an
+/// index they read from a buffer, and then no list names it. A small table
+/// that one compute program writes and a pixel program looks places up in
+/// (there: 256x256 of 16-bit numbers, six levels) is such a one: its slot
+/// waited for a whole run and read as nothing, so every lookup gave place
+/// 0, and one tile was repeated over the ground in strips.
+///
+/// The size keeps this to tables: counted there on an RTX 5080, of about
+/// 400 such textures 32 to 34 that nothing else makes are under 1 MiB,
+/// 1.9 MiB together; without the limit 41 to 43, 112 MiB.
+/// (From VIctory-NVIDIA cfa18bfb, seabed-dev.)
+#[cfg(any(windows, test))]
+fn made_with_view(desc: &ResourceDesc, most: u64) -> bool {
+    const TARGET_DEPTH_UNORDERED: u32 = 0x7;
+    const UNORDERED: u32 = 0x4;
+    if desc.dimension == BUFFER || desc.flags & TARGET_DEPTH_UNORDERED != UNORDERED {
+        return false;
+    }
+    let Some((bytes, block)) = element(desc.format) else {
+        return false;
+    };
+    let first = desc.width.div_ceil(block)
+        * u64::from(desc.height).div_ceil(block)
+        * bytes
+        * u64::from(desc.depth_or_array_size.max(1))
+        * u64::from(desc.sample_count.max(1));
+    // shortcut: all levels are taken as a third more than the first.
+    let all = if desc.mip_levels == 1 { first } else { first + first / 3 };
+    all <= most
+}
+
+/// Whether texture `this` gets its host copy when a view of it is written
+/// into a view heap ([`made_with_view`]). `VICTORY_UNORDERED_NOW_KB` is the
+/// most its texels take, in KiB: 0 unless set (none does, as before);
+/// VIctory-NVIDIA's default is 1024.
+#[cfg(windows)]
+pub(crate) fn made_with_its_view(this: This) -> bool {
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let most = *MOST.get_or_init(|| {
+        std::env::var("VICTORY_UNORDERED_NOW_KB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            .saturating_mul(1 << 10)
+    });
+    !this.is_null() && most > 0 && made_with_view(&resource(this).desc, most)
+}
+
 /// Whether `this` is a texture whose host copy is not made yet (and may
 /// still be): a descriptor slot written with a view of it waits
 /// (`crate::descriptor::make_waiting`).
@@ -1929,6 +1985,15 @@ pub(crate) fn targets_room_kept() -> u64 {
     let (last, since) = targets_seen(last, since, targets, now);
     GREW[0].store(last, Relaxed);
     GREW[1].store(since, Relaxed);
+    // `VICTORY_CARD_ROOM_FOR_TARGETS_BY_PEAK=1` (off by default): sized by
+    // the most the targets have held this run instead
+    // ([`targets_kept_from_peak`]).
+    static BY_PEAK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *BY_PEAK.get_or_init(|| std::env::var_os("VICTORY_CARD_ROOM_FOR_TARGETS_BY_PEAK").is_some_and(|v| v == "1")) {
+        static PEAK: AtomicU64 = AtomicU64::new(0);
+        let peak = PEAK.fetch_max(targets, Relaxed).max(targets);
+        return targets_kept_from_peak(most, targets, peak);
+    }
     targets_kept(most, targets, now.saturating_sub(since), settle)
 }
 
@@ -1958,6 +2023,31 @@ fn targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
     } else {
         most.saturating_sub(targets)
     }
+}
+
+/// What [`targets_room_kept`] keeps of `most` with
+/// `VICTORY_CARD_ROOM_FOR_TARGETS_BY_PEAK=1` (off by default): half as much
+/// again as the targets have held at their most this run (`peak`), at least
+/// 256 MiB and never more than `most` (`VICTORY_CARD_ROOM_FOR_TARGETS_MB`),
+/// less what they hold now. The settling rule
+/// (`VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS`) is not asked then.
+///
+/// The flat 3,072 MB is only given back once the targets hold half of it,
+/// which the targets of a 720p world (the Series S profile) never do:
+/// measured there on an 8 GB card (RTX 4060 Laptop, 2026-11-27) the targets
+/// held 390 MB, so 2,675 MB stayed reserved for them for the whole run, the
+/// texture queue was refused with the card 41 % used, and textures of
+/// people were never uploaded (black faces). Sized by the peak, the same
+/// run keeps 195 MB, and the targets of a 1440p world (peak 2.9 GB) still
+/// get what they had. Not measured on this PC, whose 1440p targets pass
+/// half of the reserve.
+/// (From VIctory-NVIDIA 05a269d8, victory-4060, where it is the rule unless
+/// `VICTORY_CARD_ROOM_FOR_TARGETS_MB` is set.)
+#[cfg(any(windows, test))]
+fn targets_kept_from_peak(most: u64, targets: u64, peak: u64) -> u64 {
+    /// Room for targets to grow into while they are still being made.
+    const LEAST: u64 = 256 << 20;
+    peak.saturating_add(peak / 2).max(LEAST).min(most).saturating_sub(targets)
 }
 
 /// What [`room`] weighs now, in MB, for the log: the card's budget, its
@@ -4015,6 +4105,35 @@ mod tests {
         }
     }
 
+    /// `VICTORY_UNORDERED_NOW_KB`: a small table written through unordered
+    /// access alone (175 KiB with its levels) is made with its view; a
+    /// target, a depth texture, a texture the title fills, a buffer and a
+    /// big unordered-access texture wait for their first use, and a limit
+    /// of 0 leaves all to wait.
+    #[test]
+    fn small_unordered_textures_are_made_with_their_views() {
+        const MIB: u64 = 1 << 20;
+        let with = |d: ResourceDesc, flags: u32| ResourceDesc { flags, ..d };
+        let table = with(texture(256, 256, 57, 6), 0x4);
+        assert!(made_with_view(&table, MIB));
+        assert!(!made_with_view(&table, 0));
+        // 256 x 256 x 2 bytes and a third: over 170 KiB, under 175.
+        assert!(!made_with_view(&table, 170 << 10));
+        assert!(made_with_view(&table, 175 << 10));
+        // Named by the lists that bind them: target, depth, target with unordered access.
+        for flags in [0x1, 0x2, 0x5] {
+            assert!(!made_with_view(&with(texture(256, 256, 57, 6), flags), MIB), "flags {flags:#x}");
+        }
+        // Filled by the title: the texture pass makes it.
+        assert!(!made_with_view(&texture(256, 256, 57, 6), MIB));
+        assert!(!made_with_view(&with(buffer(4096), 0x4), MIB));
+        // A full-screen half-float texture (28.8 MiB at 2560x1440) waits.
+        assert!(!made_with_view(&with(texture(2560, 1440, 10, 1), 0x4), MIB));
+        // Block-compressed: by blocks (1024x1024 BC1 is 512 KiB).
+        assert!(made_with_view(&with(texture(1024, 1024, 71, 1), 0x4), 512 << 10));
+        assert!(!made_with_view(&with(texture(1024, 1024, 71, 1), 0x4), (512 << 10) - 1));
+    }
+
     fn texture(width: u64, height: u32, format: u32, mips: u16) -> ResourceDesc {
         ResourceDesc {
             dimension: 3,
@@ -5363,6 +5482,25 @@ float4 lit() : SV_Target { return 1.0; }
         let (last, since) = targets_seen(2400 * MIB, 1_000, 1000 * MIB, 9_000);
         assert_eq!((last, since), (1000 * MIB, 1_000));
         assert_eq!(targets_seen(last, since, 2400 * MIB, 30_000), (2400 * MIB, 30_000));
+    }
+
+    /// `VICTORY_CARD_ROOM_FOR_TARGETS_BY_PEAK=1`: the room kept for render
+    /// targets follows the most they have held, not a flat 3,072 MB.
+    #[test]
+    fn room_for_targets_follows_their_peak() {
+        const MIB: u64 = 1 << 20;
+        let most = 3072 * MIB;
+        // A 720p world on an 8 GB card: the targets stay at 390 MB, and
+        // 195 MB is kept where the flat reserve kept 2,682 MB.
+        assert_eq!(targets_kept_from_peak(most, 390 * MIB, 390 * MIB), 195 * MIB);
+        // A world's first frames: half as much again as their peak so far.
+        assert_eq!(targets_kept_from_peak(most, 650 * MIB, 650 * MIB), 325 * MIB);
+        // 1440p: the peak passes what the switch allows; never more than it.
+        assert_eq!(targets_kept_from_peak(most, 2900 * MIB, 2900 * MIB), 172 * MIB);
+        // A scene's targets given back: the peak still holds what they may want.
+        assert_eq!(targets_kept_from_peak(most, 0, 2900 * MIB), most);
+        // Nothing made yet: at least 256 MiB.
+        assert_eq!(targets_kept_from_peak(most, 0, 0), 256 * MIB);
     }
 
     /// A placed texture viewed from a later level has a host copy of that

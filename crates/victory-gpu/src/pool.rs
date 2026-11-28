@@ -263,15 +263,31 @@ struct Pool<B> {
     /// No new block is asked for before this time after one was refused
     /// ([`Pool::grow`]).
     retry_growth_at: u64,
+    /// Blocks being made ahead by a thread outside the lock ([`take_from`],
+    /// `VICTORY_POOL_GROW_UNLOCKED=1`), counted as empty ones so that no two
+    /// threads make the same one.
+    making_ahead: usize,
 }
 
 impl<B: Clone> Pool<B> {
     const fn new(most: usize) -> Pool<B> {
-        Pool { blocks: Vec::new(), resting: VecDeque::new(), unavailable: 0, spare: 0, most, retry_growth_at: 0 }
+        Pool {
+            blocks: Vec::new(),
+            resting: VecDeque::new(),
+            unavailable: 0,
+            spare: 0,
+            most,
+            retry_growth_at: 0,
+            making_ahead: 0,
+        }
     }
 
     /// A piece of `len` bytes and the memory it lies in, and whether that
     /// part was ever used before; `make` makes a block when none has room.
+    /// (`make` runs with the pool borrowed, so under its lock; with
+    /// `VICTORY_POOL_GROW_UNLOCKED=1` the pools of the process are taken
+    /// from with [`take_from`] instead, which makes blocks with the lock
+    /// let go.)
     fn take(&mut self, len: u64, align: u64, now: u64, make: impl FnMut() -> Option<B>) -> Option<(Piece, B, bool)> {
         self.take_ripe(len, align, now, Ripe::ALL, make)
     }
@@ -286,29 +302,7 @@ impl<B: Clone> Pool<B> {
         ripe: Ripe,
         mut make: impl FnMut() -> Option<B>,
     ) -> Option<(Piece, B, bool)> {
-        // With blocks made ahead, what would be an allocation of its own (and
-        // new when the card first reads it) lies in one of those too.
-        if len == 0 || len > if ripe.ahead > 0 { BLOCK } else { BLOCK / 2 } {
-            return None;
-        }
-        self.rested(now);
-        let mut found = None;
-        for (i, block) in self.blocks.iter_mut().enumerate() {
-            if let Some(block) = block
-                && ripe.is(block)
-                && let Some(start) = block.free.take(len, align)
-            {
-                found = Some((i, start));
-                break;
-            }
-        }
-        if found.is_none() && ripe.ahead > 0 {
-            // The one that has been there the longest.
-            let mut unripe: Vec<(u64, usize)> =
-                self.blocks.iter().enumerate().filter_map(|(i, b)| Some((b.as_ref()?.made, i))).collect();
-            unripe.sort_unstable();
-            found = unripe.into_iter().find_map(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
-        }
+        let found = self.cut(len, align, now, ripe)?;
         let (i, start) = match found {
             Some(found) => found,
             None => {
@@ -333,6 +327,76 @@ impl<B: Clone> Pool<B> {
             }
         }
         let block = self.blocks[i].as_mut()?;
+        let again = start < block.used_to;
+        block.used_to = block.used_to.max(start + len);
+        Some((Piece { block: i, start, len }, block.memory.clone(), again))
+    }
+
+    /// Where a piece of `len` bytes was cut from a block there is: `None`
+    /// if it is never pooled, `Some(None)` if no block has room.
+    fn cut(&mut self, len: u64, align: u64, now: u64, ripe: Ripe) -> Option<Option<(usize, u64)>> {
+        // With blocks made ahead, what would be an allocation of its own (and
+        // new when the card first reads it) lies in one of those too.
+        if len == 0 || len > if ripe.ahead > 0 { BLOCK } else { BLOCK / 2 } {
+            return None;
+        }
+        self.rested(now);
+        let mut found = None;
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            if let Some(block) = block
+                && ripe.is(block)
+                && let Some(start) = block.free.take(len, align)
+            {
+                found = Some((i, start));
+                break;
+            }
+        }
+        if found.is_none() && ripe.ahead > 0 {
+            // The one that has been there the longest.
+            let mut unripe: Vec<(u64, usize)> =
+                self.blocks.iter().enumerate().filter_map(|(i, b)| Some((b.as_ref()?.made, i))).collect();
+            unripe.sort_unstable();
+            found = unripe.into_iter().find_map(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
+        }
+        Some(found)
+    }
+
+    /// For [`take_from`]: whether a block may be asked for now (none was
+    /// refused in the last 500 ms, as [`Pool::grow`]).
+    fn may_grow(&self, now: u64) -> bool {
+        now >= self.retry_growth_at
+    }
+
+    /// For [`take_from`]: a block was refused (as [`Pool::grow`]).
+    fn failed_growth(&mut self, now: u64) {
+        self.retry_growth_at = now.saturating_add(500);
+    }
+
+    /// For [`take_from`]: adds a block just made and cuts the piece from it.
+    fn add_and_cut(&mut self, memory: B, made: u64, len: u64, align: u64) -> Option<(usize, u64)> {
+        let i = self.add(memory, made);
+        Some((i, self.blocks[i].as_mut()?.free.take(len, align)?))
+    }
+
+    /// For [`take_from`]: whether a block is to be made ahead: fewer are
+    /// empty (or being made) than are wanted.
+    fn short_ahead(&self, now: u64, ripe: Ripe) -> bool {
+        ripe.ahead > 0
+            && self.may_grow(now)
+            && self.blocks.iter().flatten().filter(|b| b.free.whole(BLOCK)).count() + self.making_ahead < ripe.ahead
+    }
+
+    /// For [`take_from`]: the piece cut at `start` of block `i`, its memory,
+    /// and whether it was used before.
+    fn taken(&mut self, i: usize, start: u64, len: u64, ripe: Ripe) -> Option<(Piece, B, bool)> {
+        self.unavailable += len;
+        let block = self.blocks[i].as_mut()?;
+        if ripe.ahead > 0 && !ripe.is(block) {
+            let n = UNRIPE.fetch_add(1, Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                tracing::info!("textures cut from blocks made while lists ran that still run: {n}");
+            }
+        }
         let again = start < block.used_to;
         block.used_to = block.used_to.max(start + len);
         Some((Piece { block: i, start, len }, block.memory.clone(), again))
@@ -469,6 +533,90 @@ fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether new blocks of the pools are made with the pool's lock let go
+/// ([`take_from`]): `VICTORY_POOL_GROW_UNLOCKED=1`; off by default, where
+/// they are made under it, as before.
+fn grow_unlocked() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_POOL_GROW_UNLOCKED"))
+}
+
+/// [`Pool::take_ripe`] of a pool behind a lock, with blocks made while the
+/// lock is let go (`VICTORY_POOL_GROW_UNLOCKED=1`, [`grow_unlocked`]).
+/// Making one is a 64 MiB heap or upload buffer, made resident and waited
+/// for until it is mapped (`crate::host::resident`, `crate::host::mapped`):
+/// a tenth of a millisecond to some, but over a second near the card's
+/// budget (`MakeResident` waits for the system to evict first; there the
+/// longest such wait in a play log was 1,128 ms, with 13.3 of 14.0 GB in
+/// use). Under the lock every thread that took a texture piece, or gave
+/// one back, waited for that, and for the blocks made ahead too. Not
+/// measured on this PC.
+///
+/// `ripe` is asked again once a block is made: a block is ripe once the
+/// submissions begun before it was made have finished, so its mark is
+/// taken after the making (a mark taken before would be too low).
+///
+/// Two threads that both find no room may each make a block; the second
+/// is a block made ahead, or a spare that [`Pool::reclaim`] lets go.
+/// (From VIctory-NVIDIA 7392f582, 0xkn0wh3r3, where it is the only way.)
+fn take_from<B: Clone + 'static>(
+    pool: &'static Mutex<Pool<B>>,
+    len: u64,
+    align: u64,
+    ripe: impl Fn() -> Ripe,
+    mut make: impl FnMut() -> Option<B>,
+) -> Option<(Piece, B, bool)> {
+    let first = ripe();
+    let mut p = lock(pool);
+    let (i, start) = match p.cut(len, align, now(), first)? {
+        Some(found) => found,
+        None => {
+            if !p.may_grow(now()) {
+                return None;
+            }
+            drop(p);
+            let made = make();
+            let mark = ripe().started;
+            p = lock(pool);
+            let Some(memory) = made else {
+                p.failed_growth(now());
+                return None;
+            };
+            p.add_and_cut(memory, mark, len, align)?
+        }
+    };
+    let ahead = p.short_ahead(now(), first);
+    if ahead {
+        p.making_ahead += 1;
+    }
+    let taken = p.taken(i, start, len, first);
+    drop(p);
+    if ahead {
+        /// Counts the block as made (or not) even if `make` unwinds.
+        struct Making<B: Clone + 'static>(&'static Mutex<Pool<B>>);
+        impl<B: Clone + 'static> Drop for Making<B> {
+            fn drop(&mut self) {
+                let mut p = lock(self.0);
+                p.making_ahead = p.making_ahead.saturating_sub(1);
+            }
+        }
+        let making = Making(pool);
+        let made = make();
+        let mark = ripe().started;
+        let mut p = lock(pool);
+        // Counted off under the same lock the block is added under.
+        std::mem::forget(making);
+        p.making_ahead = p.making_ahead.saturating_sub(1);
+        match made {
+            Some(memory) => {
+                p.add(memory, mark);
+            }
+            None => p.failed_growth(now()),
+        }
+    }
+    taken
+}
+
 /// Free bytes in existing texture blocks, excluding reservations and pieces
 /// still resting after release. Aggregate space, not a guarantee that one
 /// contiguous allocation of that size fits.
@@ -597,7 +745,7 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
     }
     // Copies from a buffer begin at multiples of 512.
     let bytes = bytes.next_multiple_of(512);
-    let (piece, memory, again) = lock(&STAGING).take(bytes, 512, now(), || {
+    let make = || {
         // (`VICTORY_RESIDENCY=1`: no new block for a texture picked by index
         // while commit is short; those a draw samples now still get one.)
         let speculative = crate::texture::PICKING.get().is_some() && !crate::texture::BAKING.get();
@@ -607,7 +755,14 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
         let (buffer, data) = host.upload_buffer(BLOCK)?;
         crate::host::name(&buffer, || "staging of textures (a block)".into());
         Some(Upload(buffer, data))
-    })?;
+    };
+    // (`VICTORY_POOL_GROW_UNLOCKED=1`: blocks are made with the lock let go.)
+    let taken = if grow_unlocked() {
+        take_from(&STAGING, bytes, 512, || Ripe::ALL, make)
+    } else {
+        lock(&STAGING).take(bytes, 512, now(), make)
+    };
+    let (piece, memory, again) = taken?;
     let owned = StagingPiece(piece);
     // SAFETY: the piece lies in the block's mapping.
     let data = unsafe { memory.1.add(piece.start as usize) };
@@ -884,8 +1039,7 @@ pub(crate) unsafe fn texture(
     } else {
         0
     };
-    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
-    let (piece, heap, again) = lock(&TEXTURES).take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), || {
+    let make = || {
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: BLOCK,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
@@ -905,7 +1059,15 @@ pub(crate) unsafe fn texture(
             return None;
         }
         heap
-    })?;
+    };
+    // (`VICTORY_POOL_GROW_UNLOCKED=1`: blocks are made with the lock let go.)
+    let taken = if grow_unlocked() {
+        take_from(&TEXTURES, info.SizeInBytes, info.Alignment.max(1), Ripe::now, make)
+    } else {
+        lock(&TEXTURES).take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), make)
+    };
+    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
+    let (piece, heap, again) = taken?;
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: the piece is no one else's; the heap lives while a piece of
     // it is taken.
@@ -1141,6 +1303,130 @@ mod tests {
         assert!(pool.take(BLOCK, 65536, 30, make).is_none());
         let mut none: Pool<u32> = Pool::new(SPARE);
         assert!(none.take(65536, 65536, 0, || None).is_none());
+    }
+
+    /// `VICTORY_POOL_GROW_UNLOCKED=1` ([`take_from`]): a block is made with
+    /// the pool's lock let go (making one waits for residency, up to a
+    /// second near the card's budget), it is marked with the submissions
+    /// begun after its making, a block made ahead is counted off again
+    /// whether it was made or not, and the bytes taken are counted once.
+    #[test]
+    fn blocks_are_made_with_the_pool_let_go() {
+        static POOL: Mutex<Pool<u64>> = Mutex::new(Pool::new(SPARE_KEPT));
+        let made = std::cell::Cell::new(0u64);
+        let make = || {
+            assert!(POOL.try_lock().is_ok(), "a block was made with the pool's lock held");
+            made.set(made.get() + 1);
+            Some(made.get())
+        };
+        // Ten more submissions begun for every block made: a mark taken
+        // before a making would be ten lower.
+        let ripe = || Ripe { started: made.get() * 10, finished: 0, ahead: 2 };
+        let (piece, memory, again) = take_from(&POOL, BLOCK / 2, 65536, ripe, make).unwrap();
+        assert_eq!((piece.start, memory, again), (0, 1, false));
+        assert_eq!(made.get(), 2, "one more made ahead");
+        {
+            let p = lock(&POOL);
+            let marks: Vec<u64> = p.blocks.iter().flatten().map(|b| b.made).collect();
+            assert_eq!(marks, [10, 20]);
+            assert_eq!(p.making_ahead, 0);
+            assert_eq!(p.unavailable, BLOCK / 2);
+        }
+        // Block 2 is empty, so one more is made ahead; then that one fails.
+        assert_eq!(take_from(&POOL, BLOCK / 2, 65536, ripe, make).unwrap().1, 1);
+        assert_eq!(made.get(), 3);
+        let refuse = || {
+            assert!(POOL.try_lock().is_ok(), "a block was made with the pool's lock held");
+            None
+        };
+        let full = || Ripe { started: 100, finished: 100, ahead: 4 };
+        assert!(take_from(&POOL, BLOCK / 2, 65536, full, refuse).is_some(), "cut from a block there is");
+        let mut p = lock(&POOL);
+        assert_eq!(p.making_ahead, 0, "a block not made is counted off");
+        assert!(!p.may_grow(now()), "and blocks are not asked for again at once");
+        assert_eq!(p.reusable_bytes(now()), 3 * BLOCK - 3 * (BLOCK / 2));
+    }
+
+    /// Threads that place textures at once, some of them making new blocks
+    /// (outside the pool's lock with `VICTORY_POOL_GROW_UNLOCKED=1`,
+    /// [`take_from`]; under it otherwise), get every texture, each in a
+    /// piece of its own. (From VIctory-NVIDIA feb15383, 0xkn0wh3r3.)
+    #[test]
+    fn threads_that_place_textures_at_once_make_blocks_and_keep_their_pieces_apart() {
+        let Some(host) = crate::host::host() else { return };
+        // 4 MiB each: 16 to a block, so 8 threads of 24 need new blocks
+        // while others place theirs.
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 1024,
+            Height: 1024,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        let made: Vec<ID3D12Resource> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        (0..24)
+                            // SAFETY: a valid description.
+                            .filter_map(|_| unsafe { texture(&host.device, &desc, D3D12_RESOURCE_STATE_COMMON) })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(made.len(), 8 * 24, "every texture was placed");
+        // Each texture's piece is its own: what is taken of the blocks
+        // covers them all.
+        let pool = lock(&TEXTURES);
+        let mut held = 0;
+        for block in pool.blocks.iter().flatten() {
+            let free: u64 = block.free.0.values().sum();
+            held += BLOCK - free;
+        }
+        drop(pool);
+        assert!(held >= 8 * 24 * (4 << 20), "the pieces held cover every texture");
+        drop(made);
+        // SAFETY: plain query.
+        assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
+        assert_eq!(host.log_messages(), None, "the debug layer found an error");
+    }
+
+    /// Threads that stage at once, some making new staging blocks (outside
+    /// the pool's lock with `VICTORY_POOL_GROW_UNLOCKED=1`), each get pieces
+    /// of their own that begin as zeros.
+    /// (From VIctory-NVIDIA feb15383, 0xkn0wh3r3.)
+    #[test]
+    fn threads_that_stage_at_once_get_zeroed_pieces_of_their_own() {
+        let Some(host) = crate::host::host() else { return };
+        const BYTES: usize = 8 << 20;
+        // Bytes looked at: upload memory is write-combined, and the CPU
+        // reads it slowly. One in every 4 KiB, and the last.
+        // SAFETY (of the read): `data` is a piece's mapping of `BYTES` bytes.
+        let looked = |data: *mut u8| (0..BYTES).step_by(4096).chain([BYTES - 1]).map(move |i| unsafe { *data.add(i) });
+        std::thread::scope(|s| {
+            for t in 0..8u8 {
+                s.spawn(move || {
+                    // 8 of 8 MiB a thread: 64 MiB each, so new blocks are made.
+                    let pieces: Vec<_> = (0..8).filter_map(|_| staging(host, BYTES as u64)).collect();
+                    assert_eq!(pieces.len(), 8);
+                    for (_, _, _, data) in &pieces {
+                        // SAFETY: the piece's mapping, ours alone.
+                        unsafe {
+                            assert!(looked(*data).all(|b| b == 0), "a piece is not zeros");
+                            std::ptr::write_bytes(*data, t + 1, BYTES);
+                        }
+                    }
+                    for (_, _, _, data) in &pieces {
+                        assert!(looked(*data).all(|b| b == t + 1), "another thread wrote this piece");
+                    }
+                });
+            }
+        });
     }
 
     #[test]

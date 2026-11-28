@@ -57,6 +57,9 @@ pub(crate) struct Pending {
     /// How long draws and dispatches have waited for it so far, in
     /// microseconds ([`wait_once`]).
     waited_us: AtomicU64,
+    /// The last title frame a draw or dispatch asked for it and found it not
+    /// made ([`newest`], `VICTORY_PIPELINE_NOW_FIRST=1`).
+    asked_frame: AtomicU64,
 }
 
 /// Whether one of `shaders` is a compute program whose container names
@@ -129,6 +132,7 @@ impl Pending {
             screen: graphics.as_ref().is_some_and(|g| g.screen_pass()),
             left_out: left_out(&shaders),
             waited_us: AtomicU64::new(0),
+            asked_frame: AtomicU64::new(0),
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
@@ -277,8 +281,10 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         super::library::note_used(&p.key);
     }
     if p.made.get().is_none() {
+        let frame = crate::frame::current();
+        p.asked_frame.store(frame, Ordering::Relaxed);
         start(p, REQUESTED);
-        wait(p, crate::frame::current());
+        wait(p, frame);
     }
     p.made.get()?.as_ref()
 }
@@ -598,7 +604,7 @@ impl Queue {
         };
         let mut p = self.screen.pop_front();
         if p.is_none() && !screens_only {
-            p = self.requested.pop_front().or_else(|| unclaimed(&mut self.early));
+            p = newest(&mut self.requested).or_else(|| unclaimed(&mut self.early));
             if p.is_none() && self.slow_now < slow_limit {
                 p = unclaimed(&mut self.slow);
                 if let Some(p) = &p {
@@ -610,6 +616,31 @@ impl Queue {
         let p = p?;
         p.queue_state.store(MAKING, Ordering::Relaxed);
         Some(p)
+    }
+}
+
+/// `VICTORY_PIPELINE_NOW_FIRST=1` (off by default here: in the order asked,
+/// as before): of the requested pipelines, the first one a draw or dispatch
+/// of this frame or the one before asked for, else the oldest. In the order
+/// asked alone, a cold library had the world's requests waiting 10 to 175 s
+/// behind requests of scenes the title had already left, and the frame on
+/// screen got none of its own until those were made. (From VIctory-NVIDIA
+/// 1389a41f, 101Leafy; not measured here.)
+fn now_first() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_NOW_FIRST").is_some_and(|v| v == "1"))
+}
+
+/// The next of the requested pipelines `list` ([`now_first`]).
+fn newest(list: &mut VecDeque<Arc<Pending>>) -> Option<Arc<Pending>> {
+    if !now_first() {
+        return list.pop_front();
+    }
+    let since = crate::frame::current().saturating_sub(1);
+    let at = list.iter().position(|p| p.asked_frame.load(Ordering::Relaxed) >= since);
+    match at {
+        Some(at) => list.remove(at),
+        None => list.pop_front(),
     }
 }
 
@@ -701,7 +732,7 @@ fn workers() -> bool {
                         if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
                             drained();
                         } else {
-                            super::library::save(false);
+                            super::library::save_while_busy();
                         }
                     }
                 });

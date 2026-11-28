@@ -475,6 +475,17 @@ pub(crate) fn release_held(all: bool) {
     }
 }
 
+/// What a present does with what queues still hold ([`forces`]), for a
+/// thread of the title's that blocks on a fence and so cannot present
+/// (`crate::fence`'s blocking wait, after two seconds). (From VIctory-NVIDIA
+/// ce149902, 0xkn0wh3r3.)
+#[cfg(windows)]
+pub(crate) fn release_forced() {
+    if !behind::on() {
+        release_held(forces());
+    }
+}
+
 /// Before a submission of ours that is waited for, or a wait for flights by
 /// a thread of the title's: what the title gave its queues before goes to the
 /// card first ([`behind`]).
@@ -887,6 +898,10 @@ impl Written {
             } else {
                 at.cast::<u64>().write_unaligned(value);
             }
+            // A thread of the title's may block on a fence whose value this
+            // is (`crate::fence`'s blocking wait): it looks again now.
+            #[cfg(windows)]
+            windows_sys::Win32::System::Threading::WakeByAddressAll(at.cast());
         }
     }
 }
@@ -1207,7 +1222,10 @@ const PAGE: u64 = 64 << 10;
 /// batches' addresses. The title streams textures into pool pages
 /// and maps them into its tiled heap this way (title+0xf2c470, ranges of
 /// one constant page or of unmapped pages). Done at once: every earlier
-/// submission has run.
+/// submission has run, but for the flights sent ahead, which land after
+/// their submission returned; with `VICTORY_LAND_BEFORE_REMAP=1` those whose
+/// shaders may write the pages land first
+/// (`crate::host::land_before_remap`).
 extern "system" fn copy_page_mappings(
     _: This,
     count: u32,
@@ -1227,6 +1245,20 @@ extern "system" fn copy_page_mappings(
         // SAFETY: the title passes `count` batches.
         unsafe { std::slice::from_raw_parts(batches, count as usize) }
     });
+    // What the work sent before wrote must land in the pages mapped now,
+    // not in those mapped next (`VICTORY_LAND_BEFORE_REMAP=1`; nothing is
+    // done without it). No lock of ours is held here. (From VIctory-NVIDIA
+    // e80187fd, kp.)
+    #[cfg(windows)]
+    for b in batches.into_iter().flatten() {
+        if b.ranges.is_null() {
+            continue;
+        }
+        // SAFETY: each batch holds `count` ranges.
+        let ranges = unsafe { std::slice::from_raw_parts(b.ranges, b.count as usize) };
+        let len: u64 = ranges.iter().map(|r| u64::from(r.count) * PAGE).sum();
+        crate::host::land_before_remap(b.destination, len);
+    }
     let mut ok = true;
     let many = crate::resource::many_page_mapper();
     let mut gathered: Vec<(u64, u64, u64)> = Vec::new();
