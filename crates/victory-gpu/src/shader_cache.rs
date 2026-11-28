@@ -101,6 +101,11 @@ const KEYED: &[&str] = &[
     "VICTORY_PAIR_LDS_ORDER",
     "VICTORY_PAIR_CHEAP",
     "VICTORY_WAVE_WIDE_VOLUMETRIC",
+    // (the four from VIctory-NVIDIA 64d4931, trustno1-coder: off unless asked for here)
+    "VICTORY_LOOPS_WAVE",
+    "VICTORY_LDS_FIRST_INIT",
+    "VICTORY_LDS_LOOP_ATOMICS",
+    "VICTORY_LDS_BOUNDS",
 ];
 
 /// Since the start: entries of an earlier build of the translator met,

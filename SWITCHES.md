@@ -219,8 +219,11 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_LATE_WAIT_WRITES` | Lets a submission with bottom-of-pipe writes fly, telling the title later rather than at once. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LAZY_PRELUDE` | Makes a host list's prelude of texture transitions and copies only when the list first needs one. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LAZY_TEXTURES` | Makes a texture's host copy on first use rather than when the title creates it. | on | 0 = off; anything else or unset = on |
+| `VICTORY_LDS_BOUNDS` | Treats a local data share address outside the program's share as outside: reads give 0 and writes are dropped. *Changes translations.* | off | 1 = on; unset/other = off |
+| `VICTORY_LDS_FIRST_INIT` | Has the first thread always set up the local data share where a program leaves that to its first thread. *Changes translations.* | off | 1 = on; unset/other = off |
 | `VICTORY_LDS_FLAGS` | Lets the translator handle shared-memory regions that only raise flags without full synchronisation. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LDS_INIT_HOIST` | Also stores accumulator initialisations at the start of a shader program. | on | 0 = off; anything else or unset = on |
+| `VICTORY_LDS_LOOP_ATOMICS` | Keeps host waves from meeting at local data share atomics inside loops. *Changes translations.* | off | 1 = on; unset/other = off |
 | `VICTORY_LENT_HEAP` | Lends the title's biggest view heap to dispatches of lists that bound none, instead of dropping them. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LEVELS_MIN_KB` | Sets the smallest texture size from which texture levels are made on demand. | 1024 | &lt;kilobytes, integer>; minimum 64 |
 | `VICTORY_LEVELS_ON_DEMAND` | Makes mip levels of large placed textures only when needed, using tiled resources memory. | off | 1 = on; unset or anything else = off |
@@ -238,6 +241,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_LIST_VIEWS` | Makes a view that a list's tables hold once per list instead of once per table. | on | 0 = off; anything else or unset = on |
 | `VICTORY_LOG` | Sets the log filter for every binary, falling back to RUST_LOG. | info (debug builds of tools may differ) | &lt;tracing filter>, e.g. victory_loader=trace,info; falls back to RUST_LOG |
 | `VICTORY_LOG_FILE` | Writes the log to this file too, without colours; a path inside this repository is refused (the log holds the title's data). *Cleared by `scripts\play.ps1` unless given with `-More` (its `-Log` writes a file of its own).* | not set (no file) | &lt;file path>; empty = no file |
+| `VICTORY_LOOPS_WAVE` | Translates a compute program that comes out depending on the host's waves once more with the branches that close or leave its loops taken by each host wave together, so cross-lane code behind a loop sees the whole wave (the dark tiles of open water). *Changes translations.* | off | 1 = console wave64 compute programs on a host of 32-lane waves; 2 = every compute program; unset/other = off |
 | `VICTORY_LOW_EARLY_MB` | Reserves this much address space in [4 GiB, 2^37) at host creation, in 64 MiB pieces, for the ray-tracing builder's memory arenas. | 3200 with `VICTORY_BVH_BUILDER=1`, else 0 | &lt;megabytes, integer>; 0 = none reserved |
 | `VICTORY_MAPPED_BY_PAGE` | Measures how much title memory is mapped one 4 KiB page at a time, without walking ranges. | off | 1 = on; unset or anything else = off |
 | `VICTORY_MAPPED_BY_VIEWS` | Asks the runtime's own views of physical pages how much title memory is mapped before asking Windows. | on | 0 = off; anything else or unset = on |

@@ -457,8 +457,46 @@ pub fn emit_with_retries(
     }
 }
 
-/// Emits a program whose earlier stages already ran.
+/// Emits a program whose earlier stages already ran ([`emit_once`]). With
+/// `VICTORY_LOOPS_WAVE` ([`loops_wave`]), a compute program that does not translate with the
+/// branches that close or leave its loops taken by each host wave together is tried once
+/// more without them, as with the switch unset: in VIctory-NVIDIA the underwater picture's
+/// program translated before that step and no longer did, so its dispatch was dropped and
+/// diving showed a field of white flares. Unset, this is [`emit_once`] and nothing else.
+/// (From VIctory-NVIDIA 8fc2254, trustno1-coder.)
 pub fn emit(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+    st: &structure::Structured,
+    io: &io::Io,
+    res: &resource::Resources,
+) -> Result<HostShader, ShaderError> {
+    let first = emit_once(c, native, p, st, io, res);
+    if !matches!(first, Err(ShaderError::Unsupported { .. })) || !loops_wave(native) {
+        return first;
+    }
+    let was = LOOPS_OFF.replace(true);
+    let again = emit_once(c, native, p, st, io, res);
+    LOOPS_OFF.set(was);
+    match again {
+        Ok(shader) => {
+            if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                eprintln!("WAVE-LOOPS left out: the program translates without them");
+            }
+            Ok(shader)
+        }
+        Err(_) => first,
+    }
+}
+
+thread_local! {
+    /// [`emit`]'s second try: [`loops_wave`] off.
+    static LOOPS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// One try of [`emit`].
+fn emit_once(
     c: &Container,
     native: &NativeProgram,
     p: &ir::Program,
@@ -842,8 +880,98 @@ fn widen(
     }
 }
 
-/// The translated program, and the wave size it requires of the host.
+/// `VICTORY_LOOPS_WAVE`: which programs get the branches that close or leave their loops
+/// taken by each host wave together where cross-lane code depends on the wave
+/// ([`emit_program`]):
+/// - `1`: console wave64 compute programs on a host of 32-lane waves;
+/// - `2`: every compute program;
+/// - unset, `0` or anything else: none, as before.
+///
+/// In the shader cache key.
+/// (From VIctory-NVIDIA 64d4931, trustno1-coder, after foxhound 0.2.0-pre.3; on by default
+/// there.)
+fn loops_wave(native: &NativeProgram) -> bool {
+    if native.stage != HwStage::Cs || LOOPS_OFF.get() {
+        return false;
+    }
+    match std::env::var("VICTORY_LOOPS_WAVE").ok().as_deref().map(str::trim) {
+        Some("1") => native.wave64 && lower::host_max_wave() == 32,
+        Some("2") => true,
+        _ => false,
+    }
+}
+
+/// The translated program, and the wave size it requires of the host
+/// ([`emit_program_plain`]). With `VICTORY_LOOPS_WAVE` ([`loops_wave`]), a program that
+/// comes out depending on the host's waves is translated once more with the per-lane
+/// branches that close or leave its loops taken by each host wave together
+/// ([`structure::structure_wide_host`]), and that translation is the one given if it needs
+/// no wider waves.
+///
+/// Why: the lowering turns the console's wave loops into loops each lane leaves on its own,
+/// and takes the code behind a loop as code the whole wave runs together. On NVIDIA the lanes
+/// that left a loop early run on as a wave of their own, so a ballot, a first-lane read or an
+/// exchange between the halves of a console wave behind the loop saw a part of the wave.
+/// Seen by VIctory-NVIDIA in `water_shading:CS_TransmissionVolumetrics_GenerateTiles`: the
+/// tiles with local lights never counted themselves in (the lanes without one arrived later
+/// and wrote "no lane" over their ballot), their list stayed empty and those tiles of the
+/// water kept no light: dark rectangles beside lit objects.
+/// (From VIctory-NVIDIA 64d4931, trustno1-coder, after foxhound 0.2.0-pre.3; on by default
+/// there.)
 fn emit_program(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+    st: &structure::Structured,
+    io: &io::Io,
+    res: &resource::Resources,
+) -> Result<(HostShader, Option<u32>), ShaderError> {
+    let first = emit_program_plain(c, native, p, st, io, res);
+    if !loops_wave(native) || !st.host_wide.is_empty() {
+        return first;
+    }
+    let Some(wave) = first.as_ref().ok().and_then(|f| f.1) else {
+        return first;
+    };
+    let loops = lower::loops::loop_branches(p, st);
+    if loops.is_empty() {
+        return first;
+    }
+    let needs = lower::take_needs();
+    let again = structure::structure_wide_host(p, &st.wide, &loops).and_then(|st| {
+        let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
+        emit_program_plain(c, native, p, &st, io, &res)
+    });
+    let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
+    // (Not in VIctory-NVIDIA: a second translation that still wants 64 lanes of a host of
+    // 32-lane waves is not taken. No such host makes its pipeline, and taking it would
+    // forget the blocks the first one named (`lower::take_needs`), by which [`widen`] goes
+    // on to the branches it takes wave-wide.)
+    let refused = |w: u32| w == 64 && lower::host_max_wave() == 32;
+    match again {
+        Ok((shader, Some(w))) if w <= wave && !refused(w) => {
+            if why {
+                eprintln!("WAVE-LOOPS {} loop branches taken by each host wave together", loops.len());
+            }
+            lower::take_needs();
+            Ok((shader, Some(w)))
+        }
+        other => {
+            if why {
+                let what = match &other {
+                    Ok((_, w)) => format!("wave {w:?}"),
+                    Err(e) => e.to_string(),
+                };
+                eprintln!("WAVE-LOOPS not taken ({} loop branches): {what}", loops.len());
+            }
+            lower::loops::set_needs(needs);
+            first
+        }
+    }
+}
+
+/// [`emit_program`] without the loop branches' second translation.
+fn emit_program_plain(
     c: &Container,
     native: &NativeProgram,
     p: &ir::Program,

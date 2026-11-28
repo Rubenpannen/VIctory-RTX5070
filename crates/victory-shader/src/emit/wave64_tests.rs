@@ -1031,6 +1031,83 @@ fn lds_accesses_after_the_last_plain_write_need_no_meeting() {
     assert!(unordered[0].1 > 0x10, "the read after the barrier");
 }
 
+/// 128 threads whose lanes go round a per-lane loop (t >> 4) + 1 times, `before` standing
+/// ahead of the loop and `body` in it; the loop's back edge is an `s_cbranch_execnz` on the
+/// lanes with rounds left. Words of our own, as the tests above have them.
+fn per_lane_loop(before: &[u32], body: &[u32]) -> ir::Program {
+    let mut words = vec![
+        0x3402_0082, // v_lshlrev_b32 v1, 2, v0: this lane's LDS dword
+        0x2C0E_0084, // v_lshrrev_b32 v7, 4, v0
+        0x4A0E_0E81, // v_add_nc_u32 v7, 1, v7: rounds (t >> 4) + 1
+        0x7E0A_0280, // v_mov_b32 v5, 0
+        0xBE8E_047E, // s_mov_b64 s[14:15], exec
+    ];
+    words.extend_from_slice(before);
+    words.extend_from_slice(body);
+    words.extend_from_slice(&[
+        0x4A0A_0A81, // v_add_nc_u32 v5, 1, v5
+        0x7DA8_0B07, // v_cmpx_gt_u32 exec, v7, v5: the lanes with rounds left
+        0xBF89_0000 | (0x1_0000 - (body.len() as u32 + 3)), // s_cbranch_execnz loop
+        0xBEFE_040E, // s_mov_b64 exec, s[14:15]
+    ]);
+    let mut native = native_of(&words, true, 128);
+    if let StageIo::Cs(cs) = &mut native.io {
+        cs.rsrc2 |= 1 << 15; // 512 bytes of LDS
+    }
+    ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build")
+}
+
+/// The branches `VICTORY_LOOPS_WAVE` has each host wave take together
+/// (`lower::loops::loop_branches`): a per-lane loop's back edge, which
+/// [`structure::structure_wide_host`] then keeps as such a branch
+/// ([`structure::Structured::host_wide`]); not one the console wave takes together already.
+/// (The switch is not read here: these are the analyses it asks.)
+#[test]
+fn a_per_lane_loops_back_edge_is_a_branch_each_host_wave_takes_for_itself() {
+    const DS_ADD: [u32; 2] = [0xD800_0000, 0x0000_0001]; // ds_add_u32 v1, v0
+    let p = per_lane_loop(&[], &DS_ADD);
+    let back = (0..p.blocks.len())
+        .find(|&b| p.blocks[b].insts.last().is_some_and(|i| i.name() == "s_cbranch_execnz"))
+        .expect("the back edge");
+    let st = structure::structure(&p).expect("structure");
+    assert!(st.host_wide.is_empty());
+    let loops = lower::loops::loop_branches(&p, &st);
+    assert_eq!(loops, HashSet::from([back]));
+    let host = structure::structure_wide_host(&p, &st.wide, &loops).expect("structure");
+    assert_eq!(host.host_wide, loops);
+    assert!(host.wide.contains(&back));
+    assert_eq!(host.wave_any[back], Some(true), "taken when some lane has rounds left");
+    // (once it is one, it is not asked for again)
+    assert!(lower::loops::loop_branches(&p, &host).is_empty());
+    // taken by the console wave as a whole: not a host wave's own
+    let wide = structure::structure_wide(&p, &loops).expect("structure");
+    assert!(wide.host_wide.is_empty());
+    assert!(lower::loops::loop_branches(&p, &wide).is_empty());
+    let both = structure::structure_wide_host(&p, &loops, &loops).expect("structure");
+    assert!(both.host_wide.is_empty());
+}
+
+/// The LDS atomics `VICTORY_LDS_LOOP_ATOMICS` gives a fence and no meeting
+/// ([`lower::LdsOrder`]'s `looped`): those in a loop that nothing but atomics stands in or
+/// leads into, back to a barrier. (The switch is not read here.)
+#[test]
+fn lds_atomics_in_a_loop_of_their_own_are_told_apart() {
+    const DS_ADD: [u32; 2] = [0xD800_0000, 0x0000_0001]; // ds_add_u32 v1, v0
+    const DS_WRITE: [u32; 2] = [0xD834_0000, 0x0000_0001]; // ds_write_b32 v1, v0
+    const S_BARRIER: u32 = 0xBF8A_0000;
+    let looped = |p: &ir::Program| -> Vec<String> {
+        let st = structure::structure(p).expect("structure");
+        lower::lds_order(p, &st).looped.iter().map(|&(b, i)| p.blocks[b].insts[i].name().to_string()).collect()
+    };
+    assert_eq!(looped(&per_lane_loop(&[], &DS_ADD)), ["ds_add_u32"]);
+    // a plain write in the loop, or leading into it
+    assert!(looped(&per_lane_loop(&[], &[DS_ADD, DS_WRITE].concat())).is_empty());
+    assert!(looped(&per_lane_loop(&DS_WRITE, &DS_ADD)).is_empty());
+    // ... but not one a barrier stands behind
+    let before = [DS_WRITE[0], DS_WRITE[1], S_BARRIER];
+    assert_eq!(looped(&per_lane_loop(&before, &DS_ADD)), ["ds_add_u32"]);
+}
+
 /// Runs `shader` on the hardware device with the root constants `s0`, `s1` and gives dword 0
 /// of the UAV; None (and a line) without a device that takes it.
 fn on_the_card(shader: &HostShader, constants: [u32; 2]) -> Option<u32> {
