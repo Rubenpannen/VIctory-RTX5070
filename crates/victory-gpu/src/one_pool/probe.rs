@@ -122,7 +122,7 @@ unsafe fn give(queue: &ID3D12CommandQueue, arena: &ID3D12Resource, heap: &ID3D12
     }
 }
 
-fn reserve(device: &ID3D12Device) -> windows::core::Result<ID3D12Resource> {
+pub(super) fn reserve(device: &ID3D12Device) -> windows::core::Result<ID3D12Resource> {
     let desc = buffer_desc(ARENA, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: plain creation; a reserved resource takes no memory.
@@ -313,8 +313,6 @@ pub(crate) fn probe(device: &ID3D12Device) -> Probe {
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
-
     use super::*;
 
     /// The probe on the software adapter, or on the card with
@@ -327,36 +325,7 @@ mod tests {
     #[test]
     #[ignore = "makes a device of its own; run by name"]
     fn the_one_pool_probe_says_what_reserved_buffers_do() {
-        let card = std::env::var_os("VICTORY_ONE_POOL_TEST_CARD").is_some_and(|v| v == "1");
-        // The debug layer, before the device is made (as the card test of
-        // `tiles.rs`): a call that is not well formed is then refused and
-        // named by the runtime, not handed to the driver. Not on the card
-        // without it.
-        let mut layer: Option<ID3D12Debug> = None;
-        // SAFETY: plain queries before any device of the test's is made.
-        let layered = unsafe {
-            let layered = D3D12GetDebugInterface(&mut layer).is_ok() && layer.is_some();
-            layer.iter().for_each(|l| l.EnableDebugLayer());
-            layered
-        };
-        if card && !layered {
-            eprintln!("the one pool probe: not run on the card without the D3D12 debug layer (Windows optional feature \"Graphics Tools\")");
-            return;
-        }
-        let mut device: Option<ID3D12Device> = None;
-        // SAFETY: plain creation of a device of the test's own.
-        let made = unsafe {
-            if card {
-                D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)
-            } else {
-                match crate::host::warp_adapter() {
-                    Ok(adapter) => D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device),
-                    Err(e) => Err(e),
-                }
-            }
-        };
-        let (Ok(()), Some(device)) = (made, device) else {
-            eprintln!("the one pool probe: not run (no device)");
+        let Some((device, card)) = crate::one_pool::test_device("the one pool probe") else {
             return;
         };
         let found = probe(&device);

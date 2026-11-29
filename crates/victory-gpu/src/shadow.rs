@@ -114,6 +114,14 @@ pub(crate) struct Shadow {
     /// and the bytes from the buffer's first byte to `start` (the heap
     /// begins on a 64 KiB line; a title buffer need not).
     place: Option<(windows::Win32::Graphics::Direct3D12::ID3D12Heap, u64)>,
+    /// With the one pool (`crate::one_pool::arena`, `VICTORY_ONE_POOL=1`): a
+    /// window whose card side is its title memory's place in a buffer of
+    /// the pool, not a buffer of its own. `buffer` is that buffer, which
+    /// every window in the same GiB of title memory shares, and the copy's
+    /// first byte lies `bias` bytes into it ([`Shadow::offset`],
+    /// [`Shadow::card_at`]); `gpu` is that byte's address, as for any copy.
+    /// Held here so that the pages keep their memory while the copy lives.
+    pooled: Option<crate::one_pool::arena::Held>,
 }
 
 /// What a copy in the card's memory ([`cards`]) has beside the buffer
@@ -2383,8 +2391,7 @@ static MERGED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 ///
 /// fxceless/victory-fork 3221ac42 and 0e006f00 send such a page as a
 /// "masked patch", one dispatch storing the title's changed bytes of each
-/// dword after the flights, uncapped; there the settles "for more changed
-/// runs than VICTORY_MERGE_RUNS leaves" were most of the submitting thread's
+/// dword after the flights, uncapped; there the settles were most of the submitting thread's
 /// wait for the card (21 -> 2 ms, the usual frame 10-15 ms shorter). Here
 /// the short runs went as pairs of one dispatch already (`VICTORY_UNDER_WORDS`)
 /// and are not counted; what still met the cap is runs of more than 256
@@ -3235,7 +3242,9 @@ impl Drop for Shadow {
             CARD_BYTES[0].fetch_sub(self.width(), Ordering::Relaxed);
         }
         if let Some(card) = &mut self.card {
-            if window {
+            if self.pooled.is_some() {
+                // Counted by the pool, in pages; they go back with `pooled`.
+            } else if window {
                 WINDOW_CARD_BYTES.fetch_sub(card.size, Ordering::Relaxed);
             } else {
                 CARD_BYTES[0].fetch_sub(card.size, Ordering::Relaxed);
@@ -3622,7 +3631,12 @@ pub(crate) fn let_go_idle() {
         let mut eligible: Vec<(u64, (u64, u64), usize, u64)> = map
             .iter()
             .filter(|(_, s)| {
+                // shortcut: a window in the one pool is never let go. Its
+                // buffer is every window's in that GiB of title memory, so
+                // the count of what holds it says nothing of this window's
+                // slots; the pool's pages go back only with their windows.
                 Arc::strong_count(s) == 1
+                    && !s.in_pool()
                     && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
                     && crate::host::references(&s.buffer) == 1
             })
@@ -3740,7 +3754,27 @@ impl Shadow {
 
     /// Offset of a title address from the buffer's start.
     pub(crate) fn offset(&self, address: u64) -> u64 {
-        address - self.start + self.place.as_ref().map_or(0, |place| place.1)
+        address - self.start + self.place.as_ref().map_or(0, |place| place.1) + self.pooled.as_ref().map_or(0, |held| held.bias)
+    }
+
+    /// Where the byte at offset `at` of the copy lies in `buffer`, the side
+    /// shaders see: `at` itself, but for a window in the one pool
+    /// (`pooled`), whose buffer is its whole GiB of title memory. The CPU's
+    /// side of a copy always begins with the copy.
+    pub(crate) fn card_at(&self, at: usize) -> u64 {
+        at as u64 + self.pooled.as_ref().map_or(0, |held| held.bias)
+    }
+
+    /// The host GPU address of the copy's first byte on the side shaders
+    /// see: the root view our own passes read and write a copy through
+    /// (they count their offsets from the copy's start).
+    pub(crate) fn card_gpu(&self) -> u64 {
+        self.gpu
+    }
+
+    /// Whether the copy is a window in the one pool (`pooled`).
+    pub(crate) fn in_pool(&self) -> bool {
+        self.pooled.is_some()
     }
 
     /// Title memory `[start, start + len)` in place: `placed` is a buffer
@@ -3809,6 +3843,7 @@ impl Shadow {
             wc: AtomicU8::new(0),
             mapped: false,
             place: None,
+            pooled: None,
         }
     }
 
@@ -3830,6 +3865,16 @@ impl Shadow {
     /// a GPU-side dirty mask would save that if big ranges make it slow.
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         crate::one_pool::census::written(address, len);
+        // shortcut: a window in the one pool shares its pages' bytes on the
+        // card with every other window over them, and only this copy knows
+        // of the write: another window's refresh of a part the title wrote
+        // sends that whole part up, over what shaders wrote in it meanwhile
+        // (this copy would put in only the dwords the title changed). Before
+        // the pool the other window had a copy of its own that never saw
+        // the shader's bytes at all. Counted, to tell whether it happens.
+        if self.pooled.is_some() {
+            crate::one_pool::arena::window_written(len);
+        }
         // In place the shaders write title memory itself: no snapshot, no
         // compare, nothing to copy back, and no wait on its account.
         // shortcut: another host copy of the same bytes (a title buffer
@@ -6373,32 +6418,52 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
     // With room for windows on the card (`window_card_most`): shaders get a
     // buffer there, and the one just made is the CPU's side.
-    let (buffer, card) = match window_card_for(len) {
-        Some(on_card) => {
-            crate::host::name(&on_card, || format!("title memory {start:#x}+{len:#x} on the card"));
-            let card = Card {
-                staging: buffer,
-                before: Mutex::default(),
-                dirty: Mutex::default(),
-                sent: Mutex::default(),
-                touched: Default::default(),
-                me: std::sync::OnceLock::new(),
-                size: len,
-            };
-            (on_card, Some(card))
-        }
-        None => (buffer, None),
+    let card_of = |staging: ID3D12Resource| Card {
+        staging,
+        before: Mutex::default(),
+        dirty: Mutex::default(),
+        sent: Mutex::default(),
+        touched: Default::default(),
+        me: std::sync::OnceLock::new(),
+        size: len,
     };
-    // SAFETY: a live buffer.
-    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    // With the one pool (`VICTORY_ONE_POOL=1`): the card side is the
+    // window's title memory's own place in a buffer of the pool, which every
+    // window over the same pages shares, and the buffer just made is the
+    // CPU's side, as for a window on the card. Only a window that begins on
+    // a page: our passes' root views begin where the copy does, and a view
+    // made on it is cut on the same lines as in a buffer of its own. One
+    // the pool has no room for goes on as before.
+    let pooled = if cards() && start.is_multiple_of(crate::one_pool::PAGE) {
+        crate::one_pool::arena::window(start, len)
+    } else {
+        None
+    };
+    let (buffer, card, gpu, pooled) = match pooled {
+        Some(held) => (held.buffer.clone(), Some(card_of(buffer)), held.gpu, Some(held)),
+        None => {
+            let (buffer, card) = match window_card_for(len) {
+                Some(on_card) => {
+                    crate::host::name(&on_card, || format!("title memory {start:#x}+{len:#x} on the card"));
+                    (on_card, Some(card_of(buffer)))
+                }
+                None => (buffer, None),
+            };
+            // SAFETY: a live buffer.
+            let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+            (buffer, card, gpu, None)
+        }
+    };
     tracing::debug!(
         start = format_args!("{start:#x}"),
         len,
+        pooled = pooled.is_some(),
         "loose memory copied to the host"
     );
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
     shadow.card = card;
+    shadow.pooled = pooled;
     let shadow = Arc::new(shadow);
     if shadow.card.is_some() {
         carded(&shadow);

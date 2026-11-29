@@ -2014,7 +2014,6 @@ pub(super) fn host_max_wave() -> u32 {
 }
 
 /// Experimental portable split for the 32-lane GPUs on which the native
-/// AMD over-limit dispatch is unavailable.
 fn split_group_base() -> bool {
     if host_max_wave() != 32 {
         return false;
@@ -12751,7 +12750,7 @@ impl<'a> Lower<'a> {
             // out reads 1 (UAVs: one level). A level past the view's last
             // reads sizes of 0, as on the console; D3D12 leaves them
             // undefined there, and a shader looping down to a size of 0 could
-            // run on forever (after Kelvaroq's VICTORY_RESINFO_MIP_BOUNDS).
+            // run on forever.
             let h = self.handle(site, src, false, props)?;
             let mip = if uav {
                 self.s.m.undef(self.s.t.i32)

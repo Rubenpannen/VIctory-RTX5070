@@ -192,7 +192,7 @@ if ($Safe) {
     # are there since a page fault lost the device in runs n08 and n11, so they stay: 12),
     # VICTORY_TEXTURE_ROOM_PERCENT with frame generation (VICTORY_FRAMEGEN_ROOM_MB keeps that room
     # here), its memory switches (VICTORY_SLOT_EVICT, VICTORY_ALLOCATOR_TRIM, VICTORY_BUDGET_PACK:
-    # unplayed here, give them with -More) and VICTORY_LEAVE_OUT.
+    # unplayed here, give them with -More)
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # The title takes its output size from its own settings (3840x2160 in a Series X dump), not from
