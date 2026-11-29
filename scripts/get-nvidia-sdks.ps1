@@ -41,7 +41,7 @@ if ($To) {
 if (-not [System.IO.Path]::IsPathRooted($sdk)) { $sdk = Join-Path (Get-Location).Path $sdk }
 $sdk = [System.IO.Path]::GetFullPath($sdk)
 if ($sdk.StartsWith($root.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-    Write-Host "NVIDIA's files may not be inside this repository (docs/asset-policy.md): not $sdk."
+    Write-Host "NVIDIA's files may not be inside this repository : not $sdk."
     exit 1
 }
 $sl = Join-Path $sdk 'Streamline'

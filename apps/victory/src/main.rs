@@ -209,7 +209,7 @@ fn main() -> Result<()> {
     // `VICTORY_LOG_FILE=<path>`: the log is also written to that file
     // (victory_core::logging; from VIctory-NVIDIA 48ad785, trustno1-coder).
     // It holds the title's data, so a path inside this repository is refused
-    // here, before anything is logged (docs/asset-policy.md). Unset or empty:
+    // here, before anything is logged . Unset or empty:
     // no file.
     if let Some(path) = std::env::var_os("VICTORY_LOG_FILE").filter(|p| !p.is_empty()) {
         victory_core::ensure_outside_repo(std::path::Path::new(&path))?;

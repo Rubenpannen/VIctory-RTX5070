@@ -92,7 +92,14 @@ mod timed {
     pub(crate) const USER_DATA: u8 = 17;
     pub(crate) const ROOT_VIEWS: u8 = 18;
     pub(crate) const TWINS: u8 = 19;
-    const PARTS: usize = 20;
+    /// Of the fresh tables made: an entry that is a constant buffer (its
+    /// place in list memory and the copy noted), and one that is another
+    /// view the list has not made before (the view made, its copy found
+    /// and brought up to date). What is left under "fresh tables made" is
+    /// the slots taken and the views a list made before.
+    pub(crate) const TABLES_CONSTANTS: u8 = 20;
+    pub(crate) const TABLES_VIEWS: u8 = 21;
+    const PARTS: usize = 22;
     const PART_NAMES: [&str; PARTS] = [
         "the rest",
         "the host pipeline",
@@ -114,6 +121,8 @@ mod timed {
         "user data",
         "root views",
         "twins written",
+        "fresh tables' constant buffers",
+        "fresh tables' views made anew",
     ];
 
     /// The locks counted ([`locked`]): the command signatures made

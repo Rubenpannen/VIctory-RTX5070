@@ -33,7 +33,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 /// Whether it is on now (`VICTORY_UP_QUEUE=1`, or its phase of `VICTORY_AB`).
 pub(super) fn on() -> bool {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_UP_QUEUE") {
         return on;
     }

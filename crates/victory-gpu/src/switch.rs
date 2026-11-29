@@ -11,7 +11,13 @@ fn value_is_on(value: Option<&OsStr>) -> bool {
 }
 
 /// Whether the environment variable `name` switches something on.
+///
+/// A file named by `VICTORY_HOT_AB` (`crate::hot`) goes before the environment, so a switch read here at its use
+/// can be flipped while the title runs; one read once into a cache keeps what it was first.
 pub(crate) fn on(name: &str) -> bool {
+    if let Some(v) = crate::hot::over(name) {
+        return v != "0";
+    }
     value_is_on(std::env::var_os(name).as_deref())
 }
 
@@ -23,7 +29,7 @@ pub(crate) fn on(name: &str) -> bool {
 #[doc(hidden)]
 macro_rules! toggled {
     ($name:literal) => {{
-        #[cfg(feature = "diagnostics")]
+        #[cfg(any(feature = "diagnostics", feature = "ab"))]
         {
             static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
             match BIT.get_or_init(|| match $crate::ab::bit($name) {
@@ -34,7 +40,7 @@ macro_rules! toggled {
                 Err(bit) => $crate::ab::on(*bit),
             }
         }
-        #[cfg(not(feature = "diagnostics"))]
+        #[cfg(not(any(feature = "diagnostics", feature = "ab")))]
         {
             static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             *ON.get_or_init(|| std::env::var_os($name).is_none_or(|v| v != "0"))

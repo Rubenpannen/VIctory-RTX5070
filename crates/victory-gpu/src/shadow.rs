@@ -524,6 +524,10 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
 /// fork has not measured window room yet. (From VIctory-NVIDIA 2203538,
 /// readmet3xt-lab, where the budget's share is the default.)
 fn window_card_most() -> u64 {
+    // `VICTORY_HOT_AB` file: read at each placement; windows already placed stay where they are.
+    if let Some(mb) = crate::hot::over("VICTORY_CARD_WINDOWS_MB").and_then(|v| v.trim().parse::<u64>().ok()) {
+        return mb << 20;
+    }
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *MOST.get_or_init(|| {
         let asked = std::env::var("VICTORY_CARD_WINDOWS_MB").ok();
@@ -2387,7 +2391,7 @@ static MERGED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// bytes, which this lets through as copies. The pairs store whole words, as
 /// before (where the patch stores bytes under a mask).
 fn masked_patch() -> bool {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_MASKED_PATCH") {
         return on;
     }
@@ -3825,6 +3829,7 @@ impl Shadow {
     /// before the submission (a copy per declared range and submission);
     /// a GPU-side dirty mask would save that if big ranges make it slow.
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        crate::one_pool::census::written(address, len);
         // In place the shaders write title memory itself: no snapshot, no
         // compare, nothing to copy back, and no wait on its account.
         // shortcut: another host copy of the same bytes (a title buffer
@@ -5853,6 +5858,7 @@ pub(crate) fn peek(address: u64, len: u64) -> Option<Arc<Shadow>> {
 }
 
 fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
+    crate::one_pool::census::asked(address, len);
     let quick = quick_find();
     if quick && let Some(shadow) = found(address, len) {
         return Some(shadow);
@@ -6429,6 +6435,7 @@ static EXACT_STATS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 pub(crate) fn exact(address: u64, len: u64) -> Option<Arc<Shadow>> {
     /// The largest, and no view the title made on purpose: off its dwords.
     const MOST: u64 = 64 << 20;
+    crate::one_pool::census::exact(address);
     if len == 0 || len > MOST || !address.is_multiple_of(4) {
         return None;
     }

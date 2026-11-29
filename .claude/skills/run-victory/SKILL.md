@@ -18,7 +18,7 @@ relative to the repo root. Commands are PowerShell on Windows (the project is
 - MSVC build tools; the Rust toolchain comes from `rust-toolchain.toml`.
 - A copy of the title, if `inspect` should run: set `VICTORY_GAME_DIR` (or `game_dir` in a
   git-ignored `victory.toml`, copied from `victory.example.toml`). It must be **outside** the
-  repo (`docs/asset-policy.md`). Without it the smoke script skips `inspect`.
+  repo. Without it the smoke script skips `inspect`.
 
 ## Build
 

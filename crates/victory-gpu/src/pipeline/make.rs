@@ -85,9 +85,6 @@ fn rays_left_out() -> bool {
 /// queued, never made, and every draw or dispatch with it dropped (counted
 /// as such, [`take_left_out`], not as "being made").
 ///
-/// - A shader named in `VICTORY_SKIP_PIPELINES` (16-digit hashes; in every
-///   build: before, the diagnostics build only dropped its draws and still
-///   made its pipeline).
 /// - shortcut: without the structure builder, the ray-tracing passes:
 ///   `CS_RaytracingResolve` (some 1,000 programs, one indirect dispatch per
 ///   material, about 630 a frame in gameplay) and
@@ -97,10 +94,6 @@ fn rays_left_out() -> bool {
 ///   (from VIctory-NVIDIA 3bcc96f, codec_d; 672442b and f149e26,
 ///   readmet3xt-lab). `VICTORY_RT_LEAVE_OUT=0` makes them as before.
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
-    let skipped = super::skip_hashes();
-    if !skipped.is_empty() && shaders.iter().any(|s| skipped.contains(&s.hash)) {
-        return Some("named in VICTORY_SKIP_PIPELINES");
-    }
     if rays_left_out() {
         if named(shaders, b"CS_RaytracingResolve") {
             return Some("a ray-tracing resolve without the structure builder (VICTORY_RT_LEAVE_OUT=0 makes it)");
@@ -257,8 +250,7 @@ static LEFT_OUT: AtomicU64 = AtomicU64::new(0);
 /// Counts a draw or dispatch dropped on purpose where [`ready`] is not
 /// reached: a stage of the ray-tracing structure builder while it is off,
 /// and in diagnostics builds one of a shader named in
-/// `VICTORY_SKIP_PIPELINES` (dropped by name before its pipeline is asked
-/// for). They were in the frame line's drops but not in its "on purpose".
+/// They were in the frame line's drops but not in its "on purpose".
 pub(crate) fn note_left_out() {
     LEFT_OUT.fetch_add(1, Ordering::Relaxed);
 }

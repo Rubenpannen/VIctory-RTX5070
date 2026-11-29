@@ -255,7 +255,7 @@ pub(crate) struct HostHeap {
 pub(crate) static SPANS_QUICK: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 fn spans_quick() -> bool {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_SPANS_QUICK") {
         return on;
     }
@@ -355,7 +355,7 @@ pub(crate) fn show_after() -> bool {
 /// once" while lists sent before read that slot by index (its neighbours,
 /// shown after their upload, did not fault).
 pub(crate) fn show_new_later() -> bool {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_SHOW_NEW_LATER") {
         return on;
     }
@@ -4056,10 +4056,6 @@ impl HostHeap {
 /// Slots of this thread's own in heaps the card does not see, two of views
 /// and two of samplers (`which` 0 or 1): descriptors are made there and
 /// copied whole into the heaps it does see. Made in place they are seen half
-/// written: an RX 7900 XTX saw a texture of no size in 4 % of its reads of
-/// slots whose views a thread made over and over (the driver clears the
-/// descriptor and fills it step by step), and none in 8,500 million with the
-/// same descriptors copied, three times as fast
 /// (`indirect::tests::descriptors_written_under_readers`). Title threads and
 /// our passes rewrite slots while submissions run whose shaders pick them;
 /// three device losses of 2026-11-25 (play-1125-0203, n02, n03) were reads of
@@ -5370,7 +5366,7 @@ fn kin(old: &View, new: &View) -> Kin {
 /// description placed elsewhere ([`Kin::Moved`]) is kept only when both
 /// memories begin and end with the same 4 KiB ([`keep_checked`]).
 fn keep_shown() -> u8 {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_KEEP_SHOWN") {
         return if on { 2 } else { 0 };
     }

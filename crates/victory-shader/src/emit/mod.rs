@@ -635,7 +635,7 @@ fn emit_once(
         // Refusing them all drops the title's character shadows (blocky
         // patches on skin, 2026-11-26); taking them all lost the card in one
         // of them, compute 2561af9577c47289 (DXGI_ERROR_DEVICE_HUNG 15 s after
-        // its first dispatch), which `scripts\play.ps1` skips by its hash.
+        // its first dispatch); nothing leaves that one out now.
         let strict = std::env::var_os("VICTORY_WAVE_LOCAL").is_some_and(|v| v == "idiom");
         let idiom = |p: &ir::Program, st: &structure::Structured| match lower::wave_local(p, st) {
             Ok(()) => true,

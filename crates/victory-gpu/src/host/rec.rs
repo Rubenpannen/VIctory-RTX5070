@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 /// Whether barriers are held now (`VICTORY_JOIN_BARRIERS=1`, or its phase
 /// of `VICTORY_AB`).
 pub(crate) fn on() -> bool {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_JOIN_BARRIERS") {
         return on;
     }

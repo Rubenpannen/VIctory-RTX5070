@@ -84,7 +84,6 @@ flowchart LR
 |:-:|---|---|
 | **1** | **[VIctory](https://github.com/Marvisak/VIctory)** | The original, by Marvisak and its contributors |
 | **2** | **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)** | A fork of VIctory, with the pull requests it carries |
-| **3** | **avatarmanz/VIctory-7900XTX** | A fork of that one, tuned for speed on an AMD Radeon RX 7900 XTX. This repository started from it; it is no longer on GitHub |
 | **+** | **[trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)** | Another fork for NVIDIA cards, and the main source of the fixes and speed work ported here by hand |
 
 Work taken from other forks is credited where it lands: each such commit names
@@ -187,9 +186,6 @@ scripts\play.ps1 -Exe <path of your copy's executable>
 | <kbd>F1</kbd> | The settings menu, in the title |
 | <kbd>F3</kbd> | The stats panel, in the title |
 
-More commands are in [docs/README-fxceless.md](docs/README-fxceless.md).
-
-<br/>
 
 ## 🔀 Switches
 

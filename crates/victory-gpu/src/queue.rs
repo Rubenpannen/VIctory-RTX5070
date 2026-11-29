@@ -989,6 +989,8 @@ extern "system" fn present(
         release_held(forces());
     }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    #[cfg(windows)]
+    crate::world_frame(crate::draw::drawn());
     if frame.is_power_of_two() {
         let (draws, dispatches) = crate::list::take_counts();
         #[cfg(windows)]
@@ -1063,7 +1065,7 @@ extern "system" fn present(
             Shown { frame, resource },
         );
         called.end();
-        #[cfg(feature = "diagnostics")]
+        #[cfg(any(feature = "diagnostics", feature = "ab"))]
         frame_ends();
         return S_OK;
     }
@@ -1107,16 +1109,21 @@ extern "system" fn present(
     #[cfg(not(windows))]
     let _ = (planes, plane_parameters);
     called.end();
-    #[cfg(all(windows, feature = "diagnostics"))]
+    #[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]
     frame_ends();
     S_OK
 }
 
-/// Diagnostics: the title's present is over.
-#[cfg(all(windows, feature = "diagnostics"))]
+/// Diagnostics: the title's present is over. With the `ab` feature alone
+/// (A/B in a release build; from VIctory-NVIDIA 30576a42, Sadounet01) only
+/// the phases of `VICTORY_AB` move on.
+#[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]
 fn frame_ends() {
-    crate::timeline::presented();
-    crate::faultbook::frame();
+    #[cfg(feature = "diagnostics")]
+    {
+        crate::timeline::presented();
+        crate::faultbook::frame();
+    }
     crate::ab::presented(|switch, was, will| {
         if switch == "VICTORY_ASYNC_SUBMIT" && was && !will {
             behind::leave();

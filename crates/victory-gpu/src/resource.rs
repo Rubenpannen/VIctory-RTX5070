@@ -3865,7 +3865,7 @@ extern "system" fn resource_desc(this: This, out: *mut ResourceDesc) {
 }
 /// Device method `GetCustomHeapProperties`, returning its struct through a
 /// hidden first argument: what a standard heap type is as a custom heap.
-/// Memory is unified and cache-coherent (as the architecture query says),
+/// Memory is unified and cache-coherent
 /// so every type is in pool L0, default heaps are not CPU-visible and the
 /// others are write-back.
 pub(crate) extern "system" fn custom_heap_properties(

@@ -2,17 +2,6 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## What this is
-
-A fork of VIctory (via avatarmanz/VIctory-7900XTX, gone from GitHub since 2026-11, and fxceless/victory-fork): a compatibility
-layer that runs an Xbox Series title's x86-64 code unchanged inside our process on Windows,
-supplying the console platform underneath it. This fork's goal is speed on an **NVIDIA RTX 5070
-(12 GB) in a 64 GB PC** (Ryzen 9 5900X; 32 GB of RAM until 2026-11-26, so 12 GB of VRAM and the CPU
-are the limits, not host memory), which `README.md` puts as a stable 30 fps at 2560x1440; the parent
-fork was tuned on an AMD RX 7900 XTX (24 GB, 64 GB RAM), so its measurements in `docs/findings.md`
-are of that card. Much of the newer work is ported by hand from the VIctory-NVIDIA fork, nearly all
-of it behind switches that are off by default here. Windows-only (`x86_64-pc-windows-msvc`).
-
 ## Rule #1: the asset policy
 
 **Nothing from the game is ever committed to this repository** (no assets, shader dumps,
@@ -20,8 +9,7 @@ disassembly, extracted tables, screenshots, logs with game data). The one place 
 may hold such material is the git-ignored `assets\` folder in the repo root: by the owner's decision
 of 2026-11-29, whatever of the game the work needs may be put there, without asking. Nothing in it
 is ever added to git (no `git add -f`), and `cargo xtask policy` does not look at ignored files.
-Everywhere else the rule is as before; read `docs/asset-policy.md` before adding any tracked file
-or test data. Consequences for code:
+Everywhere else the rule is as before. Consequences for code:
 
 - `.victory-root` marks the tree; anything writing derived data must call
   `victory_core::ensure_outside_repo`. Game, cache and data paths come from `victory.toml`
@@ -80,7 +68,7 @@ the title's output size (`VICTORY_OUTPUT`, 2560x1440 by default), `-RenderScale`
 write the log to a file (under the data folder by default; it holds the title's data, so the script
 refuses a path inside the repo). It exits with what the title returned (1 where it refused a log
 path). `-Dlss <mode>`, `-FrameGen` and `-FrameGenX 2..6` turn on DLSS and
-frame generation (`docs/dlss.md`; NVIDIA's files come from `scripts\get-nvidia-sdks.ps1`, which
+frame generation (NVIDIA's files come from `scripts\get-nvidia-sdks.ps1`, which
 puts them under the data folder, and `victory upscaler-check` says whether they load). In the title, F3 shows the stats panel and F1 the settings menu,
 which saves to `<data_dir>\victory-settings.txt`; `play.ps1` applies that file over its defaults
 and under its command line (`-NoSaved`, and `-Safe`, leave it out). Ahead of a run: `victory shaders <archives>`
@@ -91,7 +79,7 @@ driver's cache). Other subcommands (`inspect`, `census`, `translate`, `replay`, 
 
 ## Architecture
 
-See `docs/architecture.md` for the diagram. The data flow:
+The data flow:
 
 - **`victory-loader`** prepares, maps and binds the title's PE image and its DLLs, sets up TLS
   (an exe's static TLS is slot 0; loads are redirected when mapped as a DLL) and installs the
@@ -103,20 +91,20 @@ See `docs/architecture.md` for the diagram. The data flow:
   `modules::files` rewrites console virtual-drive paths to host folders; `QueryApiImpl` hands out
   runtime objects (`modules::xgameruntime`). Online areas answer as an offline console.
 - **`victory-gpu`** (by far the largest crate) maps D3D12.X objects, command lists and GPU memory
-  onto host D3D12. The core problem (see `docs/findings.md`, "The one idea behind most of it"): the
+  onto host D3D12. The core problem: the
   console shares memory between CPU and GPU, the host does not, so every cost is *noticing* title
   writes (write watch, page guards), *noticing* shader writes (hashes on the card, CPU compares),
   *moving* them, and *waiting* until order is safe. `host/` holds the submission side (preparing
   thread, card steps, landing, traffic, and the F1 menu and F3 panel in `menu.rs` and `panel.rs`),
   `list/thin.rs` the recorded-not-executed list calls,
-  `replay/` the frame recorder and replayer (`docs/replay.md`), `ambient.rs` the stand-in for
+  `replay/` the frame recorder and replayer, `ambient.rs` the stand-in for
   ray-traced light, `streamline.rs` DLSS and frame generation, and `port_descriptors.rs` the
   descriptor heap synced from the slots the title's patched stores mark
   (`VICTORY_PORT_DESCRIPTORS=1`; the patch is `victory-game`'s `descriptor_sites.rs`).
 - **`victory-shader`** recompiles console GPU code (GFX10, `gfx10/`) to DXIL: `ir::build` makes SSA
   one instruction per machine instruction, `structure` removes EXEC masks, `resource` traces
   descriptors back to root parameters, `emit/` writes DXIL (including emulated ray/box and
-  ray/triangle tests; see `docs/fork-ray-tracing.md`). Shaders are translated when the title creates
+  ray/triangle tests). Shaders are translated when the title creates
   a pipeline, from the bytes it passes; ahead-of-time translation is only a warm-up. The shader cache
   is keyed on `victory_shader::TRANSLATOR_VERSION` (**bump it with any change that changes a
   translation**: cached ones are otherwise served as they are; `victory shaders` reports those that
@@ -138,7 +126,7 @@ See `docs/architecture.md` for the diagram. The data flow:
 - **Runtime switches are `VICTORY_*` environment variables, documented in a comment where each is
   read.** New speed work usually lands behind a switch, off by default or with `=0` restoring the
   old way, so it can be A/B'd. Debugging switches are compiled in only with the `diagnostics`
-  feature. Upstream's list of debugging switches is in `docs/README-fxceless.md`. In `victory-gpu`,
+  feature. In `victory-gpu`,
   on/off switches go through `switch::on`, and diagnostics builds can flip switches mid-run with
   `VICTORY_AB=<seconds>,<switch>,..` (`ab::pick`) to measure both sides in one scene.
   `SWITCHES.md` is the table of every switch (description, default, values, whether `play.ps1` sets

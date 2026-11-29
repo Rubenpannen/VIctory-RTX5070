@@ -81,7 +81,7 @@ pub(crate) fn on() -> bool {
 /// always, unless `VICTORY_AB` names `VICTORY_MESH_LAUNCH` (diagnostics
 /// builds), whose phases without run the plain pipelines behind the clamp.
 pub(crate) fn now() -> bool {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_MESH_LAUNCH") {
         return on;
     }

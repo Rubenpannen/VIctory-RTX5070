@@ -514,9 +514,9 @@ pub(crate) fn making() -> u64 {
 static DROPS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
 /// Draws and dispatches asked of pipelines left out on purpose since the
-/// last call (`make::left_out`: `VICTORY_SKIP_PIPELINES`, the ray-tracing
-/// passes without the structure builder; [`note_left_out`]: the structure
-/// builder's own stages while it is off).
+/// last call (`make::left_out`: the ray-tracing passes without the
+/// structure builder; [`note_left_out`]: the structure builder's own stages
+/// while it is off).
 #[cfg(windows)]
 pub(crate) fn take_left_out() -> u64 {
     make::take_left_out()
@@ -529,67 +529,14 @@ pub(crate) fn note_left_out() {
     make::note_left_out();
 }
 
-/// Shader hashes as printed in the pipeline diagnostics.
-#[cfg(windows)]
-fn parse_skip_hashes(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|hash| !hash.is_empty())
-        .filter_map(|hash| {
-            if hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                Some(hash.to_ascii_lowercase())
-            } else {
-                tracing::warn!(
-                    hash,
-                    "VICTORY_SKIP_PIPELINES expects 16-digit shader hashes"
-                );
-                None
-            }
-        })
-        .collect()
-}
-
-/// The shader hashes of `VICTORY_SKIP_PIPELINES`: their pipelines are left
-/// out in every build (`make::left_out`), and the diagnostics build names
-/// their dropped draws as skipped.
-#[cfg(windows)]
-fn skip_hashes() -> &'static [String] {
-    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
-    HASHES.get_or_init(|| {
-        let value = std::env::var("VICTORY_SKIP_PIPELINES").unwrap_or_default();
-        parse_skip_hashes(&value)
-    })
-}
-
-#[cfg(all(windows, feature = "diagnostics"))]
-fn skipped_shader(p: &Pipeline) -> Option<&str> {
-    let hashes = skip_hashes();
-    if hashes.is_empty() {
-        return None;
-    }
-    p.shaders
-        .iter()
-        .find(|shader| hashes.contains(&shader.hash))
-        .map(|shader| shader.hash.as_str())
-}
-
-#[cfg(all(windows, feature = "diagnostics"))]
-pub(crate) fn is_skipped(this: This) -> bool {
-    !this.is_null() && skipped_shader(pipeline(this)).is_some()
-}
-
-/// Counts a draw or dispatch of `this` intentionally skipped or dropped
-/// for want of a host pipeline (diagnostics).
+/// Counts a draw or dispatch of `this` dropped for want of a host pipeline
+/// (diagnostics).
 #[cfg(all(windows, feature = "diagnostics"))]
 pub(crate) fn note_drop(this: This) {
     let why = if this.is_null() {
         Some("no pipeline set".to_owned())
     } else {
-        let p = pipeline(this);
-        skipped_shader(p)
-            .map(|hash| format!("skipped shader {hash}"))
-            .or_else(|| make::missing(&p.host))
+        make::missing(&pipeline(this).host)
     };
     if let Some(why) = why {
         note_why(why);
@@ -863,16 +810,6 @@ pub fn save_pipeline_cache() {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(all(windows, feature = "diagnostics"))]
-    #[test]
-    fn skip_hashes_accepts_full_hashes_only() {
-        assert!(super::parse_skip_hashes(" , ").is_empty());
-        assert_eq!(
-            super::parse_skip_hashes(" 0123456789ABCDEF, 0123456789abcde, xyz, 0011223344556677,"),
-            ["0123456789abcdef", "0011223344556677"]
-        );
-    }
-
     use super::*;
     use crate::object::{S_OK, slot};
 

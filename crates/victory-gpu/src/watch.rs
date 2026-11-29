@@ -577,7 +577,7 @@ thread_local! {
 /// before the caller copies it, so a write after the walk is in the copy or
 /// seen by the next asking; a page not found is not reset.
 fn no_reset() -> bool {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_ASK_NORESET") {
         return on;
     }
@@ -606,7 +606,7 @@ fn reset_found(found: &[usize]) {
 /// (`VICTORY_ASK_SPREAD=1`; off by default): the same askings of the same
 /// ranges, all held by the asking thread meanwhile.
 fn spread() -> bool {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_ASK_SPREAD") {
         return on;
     }

@@ -2,14 +2,7 @@
 //! buffers, cut from blocks made once.
 //!
 //! Each such texture had an allocation of its own and its staging buffer
-//! another. On an RX 7900 XTX an allocation takes about 310 microseconds
-//! whatever its size, on one thread (`texture::allocation_costs`), and a
-//! texture cut from a block 6: the pass that makes the textures shaders
-//! pick by index (`draw.rs` `heap_textures`) got through 350-500 of the
-//! 24,000 queued when the world loads in each of its 250 ms turns, some
-//! forty seconds of a world without its textures.
-//! `VICTORY_TEXTURE_POOL=0` makes every one an allocation of its own again.
-//!
+//! another.
 //! A piece given back is used again only two seconds later (nothing the card
 //! was told before that is still running: Windows resets a card that takes
 //! that long over one submission), and by then no list names it (the owners' rule, as for allocations of their own): a
@@ -42,7 +35,7 @@ static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 /// reaches 85 % of budget (even without `VICTORY_RESIDENCY=1`; `0`: as before;
 /// on by default).
 pub(crate) fn reclaim_on() -> bool {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_POOL_RECLAIM") {
         return on;
     }
@@ -841,7 +834,11 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
 /// faulted there is not proven; textures at 64 KiB multiples have none of
 /// that, for some memory (at most 60 KiB a small texture).
 fn small_placement() -> bool {
-    #[cfg(feature = "diagnostics")]
+    // `VICTORY_HOT_AB` file: new placements only (each piece keeps the alignment it was made with).
+    if let Some(v) = crate::hot::over("VICTORY_POOL_SMALL") {
+        return v != "0";
+    }
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_POOL_SMALL") {
         return on;
     }

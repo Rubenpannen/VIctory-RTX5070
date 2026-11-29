@@ -680,7 +680,6 @@ mod tests {
     use super::*;
 
     /// The two descriptors of the card that were read (a texture of 64x64 and
-    /// one of 2048x2048, RX 7900 XTX) and a raw buffer's.
     #[test]
     fn descriptors_are_read_as_the_card_has_them() {
         let mut d = [0u8; 32];

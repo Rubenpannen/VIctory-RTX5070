@@ -1355,7 +1355,7 @@ const GROUP: usize = 64;
 /// protections) one thread mapped 1,500 pages a second, eight 30,000.
 fn side_by_side() -> usize {
     // Diagnostics: 1 and 8 by turns.
-    #[cfg(all(windows, feature = "diagnostics"))]
+    #[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]
     if let Some(on) = victory_gpu::switched("VICTORY_MAP_THREADS") {
         return if on { 8 } else { 1 };
     }

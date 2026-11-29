@@ -1072,6 +1072,9 @@ fn root_view(list: &HostList, address: u64, srv: bool) -> Option<u64> {
         .left(address)
         .min(if srv { limit } else { 1 << 16 });
     let gpu = shadow.gpu(address);
+    if !srv {
+        crate::one_pool::census::root_constant(address);
+    }
     if srv || gpu % 256 == 0 {
         shadow.refresh(list, address, len);
         #[cfg(feature = "diagnostics")]
@@ -1702,11 +1705,6 @@ impl State {
 
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
-        #[cfg(feature = "diagnostics")]
-        if crate::pipeline::is_skipped(self.pipeline as This) {
-            crate::pipeline::note_left_out();
-            return false;
-        }
         crate::lap!(PIPELINE);
         let Some(p) = crate::pipeline::host_pipeline_for(self.pipeline as This, &self.target_formats) else {
             return false;
@@ -2359,6 +2357,7 @@ impl State {
         HEAP_SPLIT[2].fetch_add(refreshed.elapsed().as_nanos() as u64, Ordering::Relaxed);
         HEAP_BUFFER_PASSES.fetch_add(1, Ordering::Relaxed);
         HEAP_BUFFER_MICROS.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        crate::cores::log::note(crate::cores::log::HEAP, started.elapsed().as_micros() as u64);
         Some(gpu)
     }
 
@@ -3178,13 +3177,6 @@ impl State {
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, flags: u32) {
         // It may write the arguments a window holds clamped.
         self.window = None;
-        #[cfg(feature = "diagnostics")]
-        if crate::pipeline::is_skipped(self.pipeline as This) {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
-            crate::pipeline::note_left_out();
-            crate::pipeline::note_drop(self.pipeline as This);
-            return;
-        }
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -4088,6 +4080,7 @@ impl State {
             // The whole range: a shader may index past the entries its
             // used-resource list names (descriptor arrays).
             for k in 0..n {
+                crate::lap!(TABLES_MADE);
                 let index = first + k;
                 // A view this list has made before: its descriptor copied,
                 // and nothing more if nothing changed in the list since.
@@ -4142,6 +4135,8 @@ impl State {
                 let used = group.entry(k);
                 match crate::descriptor::view(table + u64::from(k) * 32) {
                     Some(View::Constant(address, size)) => {
+                        crate::lap!(TABLES_CONSTANTS);
+                        crate::one_pool::census::constant(address, size);
                         // Written by a copy at its place earlier in the
                         // list: filled on the card here, behind it.
                         if let Some((buffer, gpu)) = list.placed_constants(address, size) {
@@ -4157,6 +4152,7 @@ impl State {
                         host.constant_at(index, &buffer, gpu, size);
                     }
                     Some(view) => {
+                        crate::lap!(TABLES_VIEWS);
                         // Where the shader moves halves: the unsigned twin
                         // of a 16-bit float or signed buffer view.
                         match is_half(slot, k).then(|| crate::descriptor::host::half_view(&view)).flatten() {
@@ -4191,6 +4187,7 @@ impl State {
                     }
                 }
             }
+            crate::lap!(TABLES_MADE);
             made.push((slot, first * 32));
         }
         made
@@ -4499,13 +4496,7 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> bool {
-        // Skip before the argument clamp can mutate the indirect buffer.
-        #[cfg(feature = "diagnostics")]
-        if crate::pipeline::is_skipped(self.pipeline as This) {
-            crate::pipeline::note_left_out();
-            crate::pipeline::note_drop(self.pipeline as This);
-            return false;
-        }
+        // Dropped before the argument clamp can mutate the indirect buffer.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             crate::pipeline::note_builder_drop();
             return false;
