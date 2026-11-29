@@ -4921,6 +4921,15 @@ fn continues(last: (usize, usize, usize), next: (usize, usize, usize)) -> bool {
         && (d.checked_add(all).is_some_and(|end| end <= s) || s.checked_add(all).is_some_and(|end| end <= d))
 }
 
+/// Whether a copy on the card may have title memory for its CPU's side
+/// (`Shadow::sends_title`, the one pool's windows with `VICTORY_ONE_POOL=2`):
+/// what such a copy sends up is taken out of title memory into the
+/// submission's own memory, so that must be on (`VICTORY_SEND_OWN`) and its
+/// pass made. There is no buffer the card itself could copy from.
+pub(crate) fn sends_title() -> bool {
+    send::own() && host().is_some_and(send::ready)
+}
+
 /// See [`HostList::defer_gpu_write`].
 fn declare_once() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -4938,7 +4947,10 @@ fn declared_writes(runs: &[&HostList]) -> Vec<Declared> {
     for list in runs {
         for step in &list.deferred().copies {
             if let Step::GpuWrite(shadow, address, len) = step {
-                let key = std::sync::Arc::as_ptr(shadow) as usize;
+                // (Of the copy that holds the state: a view of the one
+                // pool's copy declares for that copy, `Shadow::state`.)
+                let shadow = shadow.state();
+                let key = std::sync::Arc::as_ptr(&shadow) as usize;
                 if !seen.insert((key, *address, *len)) {
                     continue;
                 }
@@ -5483,7 +5495,7 @@ impl Host {
                         // not at its buffer's first byte in the one pool.)
                         let mut begins: Vec<u64> = Vec::new();
                         for ((shadow, rs), side) in dirty.iter().zip(&sides) {
-                            if let Some((staging, _, _)) = side {
+                            if let Some((Some(staging), _, _)) = side {
                                 ranges.extend(rs.iter().map(|&(a, b)| (&shadow.buffer, a as u64, *staging, (b - a) as u64)));
                                 begins.resize(ranges.len(), shadow.card_at(0));
                             }
@@ -5504,8 +5516,29 @@ impl Host {
                             continue;
                         };
                         if own.is_none() && up.is_none() {
-                            for &(a, b) in ranges {
-                                list.CopyBufferRegion(&shadow.buffer, shadow.card_at(a), staging, a as u64, (b - a) as u64);
+                            match staging {
+                                Some(staging) => {
+                                    for &(a, b) in ranges {
+                                        list.CopyBufferRegion(&shadow.buffer, shadow.card_at(a), staging, a as u64, (b - a) as u64);
+                                    }
+                                }
+                                // Title memory for its CPU's side, and no
+                                // memory of the submission's own to take its
+                                // bytes to: they go up with the next one.
+                                None => {
+                                    for &(a, b) in ranges {
+                                        shadow.resend(a, b);
+                                    }
+                                    if !ranges.is_empty() {
+                                        static ONCE: std::sync::Once = std::sync::Once::new();
+                                        ONCE.call_once(|| {
+                                            tracing::warn!(
+                                                "the one pool: a submission had no memory of its own for what windows send up; \
+                                                 their bytes wait for the next one"
+                                            )
+                                        });
+                                    }
+                                }
                             }
                         }
                         let bytes: u64 = ranges.iter().map(|&(a, b)| (b - a) as u64).sum();
@@ -10882,6 +10915,7 @@ impl Meter {
             crate::shadow::exact_line(frames);
             crate::one_pool::census::line(frames);
             crate::one_pool::arena::line(frames);
+            crate::one_pool::constants_line(frames);
             upload_pool_line();
             place::between_line();
             batch_pool_line();

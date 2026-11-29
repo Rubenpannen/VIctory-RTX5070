@@ -116,6 +116,8 @@ const KEYED: &[&str] = &[
     "VICTORY_NAN_SCRUB",
     // (pixel colour outputs held to +-65024: VIctory-NVIDIA 2e855b0f, Wiktorxd-1)
     "VICTORY_HDR_CLAMP",
+    // (constant buffers of tables read as raw bytes through their slots' twins)
+    "VICTORY_ONE_POOL_CONSTANTS",
 ];
 
 /// Since the start: entries of an earlier build of the translator met,

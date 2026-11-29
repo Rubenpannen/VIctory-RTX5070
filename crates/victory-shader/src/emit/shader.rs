@@ -227,6 +227,17 @@ pub fn raw_views() -> u32 {
     RAW_VIEWS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `VICTORY_ONE_POOL_CONSTANTS=1` (off by default; in the shader cache key): constant buffers
+/// that come out of a table or the view heap are read as raw bytes through the raw twins of
+/// their slots ([`raw_views`]; `lower/constants.rs`), so that the host can show the card a
+/// constant buffer where its bytes are in a host copy of the title's buffer (on 16 bytes,
+/// which a constant buffer view cannot take) and need not copy it at every submission. The
+/// host's views follow: the twin of every constant buffer's slot is a raw view of its bytes.
+pub fn constants_raw() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !cfg!(test) && std::env::var_os("VICTORY_ONE_POOL_CONSTANTS").is_some_and(|v| v == "1"))
+}
+
 pub(crate) struct Shader {
     pub m: Module,
     pub t: Types,

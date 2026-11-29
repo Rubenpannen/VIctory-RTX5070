@@ -3715,6 +3715,42 @@ impl HostHeap {
     }
 
 
+    /// With `VICTORY_ONE_POOL_CONSTANTS=1`: makes slot `index` (a dynamic one) show the
+    /// constant buffer of `size` bytes at `gpu` of `buffer` (a host copy of the title's
+    /// buffer, on the card) with nothing copied: its raw twin a raw view of those bytes,
+    /// which translated shaders read; the slot itself a constant buffer view of them where
+    /// that can be (on 256 bytes), else a null one. Whether it was made (`false`: there is no
+    /// twin or the bytes are not on 16 bytes, and the caller copies them as before).
+    ///
+    /// shortcut: a program that still reads the slot as a constant buffer (its descriptor
+    /// is not out of a table in every way it takes, `lower/constants.rs`) reads zeros where
+    /// the bytes are not on 256.
+    pub(crate) fn constant_raw_at(&self, index: u32, buffer: &ID3D12Resource, gpu: u64, size: u32) -> bool {
+        let Some(host) = host() else { return false };
+        let Some(twin) = self.twin(index) else { return false };
+        if size == 0 || !raw_constant_twin(buffer, gpu, size, twin) {
+            return false;
+        }
+        // SAFETY: a live buffer.
+        let (base, width) = unsafe { (buffer.GetGPUVirtualAddress(), buffer.GetDesc().Width) };
+        let room = (width - (gpu - base)) & !255;
+        let desc = if gpu.is_multiple_of(256) && room > 0 {
+            D3D12_CONSTANT_BUFFER_VIEW_DESC {
+                BufferLocation: gpu,
+                SizeInBytes: constant_bytes(size).min(room.min(u64::from(u32::MAX & !255)) as u32),
+            }
+        } else {
+            D3D12_CONSTANT_BUFFER_VIEW_DESC::default()
+        };
+        // SAFETY: a slot of our heap; the range lies in the live buffer (no
+        // location makes a null constant buffer view).
+        unsafe { host.device.CreateConstantBufferView(Some(&desc), self.at(index)) };
+        self.put(index);
+        self.twin_made(index, true);
+        self.keep(index, Some(buffer.clone()));
+        true
+    }
+
     /// Where a descriptor for slot `index` is made, then [`HostHeap::put`]:
     /// a slot of this thread's in a heap the card does not see
     /// ([`staged`]), or the slot itself.
@@ -4998,6 +5034,43 @@ fn twin_uav(
 /// whole 256s, and at most the 64 KiB a shader can index. The host removes
 /// the device for a larger view, and the title's heap holds such sizes in
 /// slots it does not use.
+/// A raw view at `twin` of the constant buffer of `size` bytes at `gpu` of `buffer`: what
+/// shaders translated with `VICTORY_ONE_POOL_CONSTANTS=1` read it through. A null view, and
+/// `false`, where the bytes do not begin on the 16 bytes a raw view begins on, or lie outside
+/// the buffer.
+fn raw_constant_twin(buffer: &ID3D12Resource, gpu: u64, size: u32, twin: D3D12_CPU_DESCRIPTOR_HANDLE) -> bool {
+    let Some(host) = host() else { return false };
+    // SAFETY: a live buffer.
+    let (base, width) = unsafe { (buffer.GetGPUVirtualAddress(), buffer.GetDesc().Width) };
+    let bytes = gpu
+        .checked_sub(base)
+        .filter(|&offset| offset < width && offset.is_multiple_of(16))
+        // (The size rounded up to 256 bytes, as the constant buffer view's, may reach past
+        // the buffer's end: the raw view stops there.)
+        .map(|offset| (offset, u64::from(constant_bytes(size)).min(width - offset) & !3))
+        .filter(|&(_, bytes)| bytes > 0);
+    let Some((offset, bytes)) = bytes else {
+        null_buffer_view(twin);
+        return false;
+    };
+    let raw = D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: DXGI_FORMAT_R32_TYPELESS,
+        ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Buffer: D3D12_BUFFER_SRV {
+                FirstElement: offset / 4,
+                NumElements: (bytes / 4) as u32,
+                StructureByteStride: 0,
+                Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+            },
+        },
+    };
+    // SAFETY: a slot of our heaps; the range lies in the live buffer.
+    unsafe { host.device.CreateShaderResourceView(buffer, Some(&raw), twin) };
+    true
+}
+
 fn constant_bytes(size: u32) -> u32 {
     const LARGEST: u32 = 64 << 10;
     size.min(LARGEST).next_multiple_of(256)
@@ -5040,7 +5113,13 @@ fn make_twinned(
             unsafe {
                 device.CreateConstantBufferView(Some(&desc), at);
                 if let Some(twin) = twin {
-                    device.CreateConstantBufferView(Some(&desc), twin);
+                    // With `VICTORY_ONE_POOL_CONSTANTS=1` translated shaders
+                    // read a constant buffer as raw bytes through its twin.
+                    if victory_shader::emit::constants_raw() {
+                        raw_constant_twin(&shadow.buffer, gpu, size, twin);
+                    } else {
+                        device.CreateConstantBufferView(Some(&desc), twin);
+                    }
                 }
             }
             Some(Some(shadow.buffer.clone()))

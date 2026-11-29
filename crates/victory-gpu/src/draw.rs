@@ -4137,6 +4137,21 @@ impl State {
                     Some(View::Constant(address, size)) => {
                         crate::lap!(TABLES_CONSTANTS);
                         crate::one_pool::census::constant(address, size);
+                        // With `VICTORY_ONE_POOL_CONSTANTS=1`: read where it
+                        // lies in the copy its title buffer has on the card,
+                        // as raw bytes through the slot's twin. Nothing is
+                        // copied; the copy is brought up to date like any
+                        // range a draw reads, and holds what a copy at its
+                        // place wrote there. (A copy the card would read over
+                        // the bus is not taken: it is slower than the fill.)
+                        if victory_shader::emit::constants_raw()
+                            && let Some(shadow) = crate::one_pool::constants_copy(address, size)
+                            && host.constant_raw_at(index, &shadow.buffer, shadow.gpu(address), size)
+                        {
+                            shadow.refresh(list, address, u64::from(size));
+                            crate::one_pool::constant_read(size);
+                            continue;
+                        }
                         // Written by a copy at its place earlier in the
                         // list: filled on the card here, behind it.
                         if let Some((buffer, gpu)) = list.placed_constants(address, size) {

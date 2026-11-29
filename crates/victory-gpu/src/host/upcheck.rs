@@ -557,7 +557,7 @@ fn look(host: &Host) -> Option<u64> {
             list.SetComputeRootUnorderedAccessView(3, found.GetGPUVirtualAddress());
             let mut bound = 0;
             for (i, (shadow, at, n)) in pieces.iter().enumerate() {
-                let Some((staging, ..)) = shadow.card_sides() else {
+                let Some((Some(staging), ..)) = shadow.card_sides() else {
                     continue;
                 };
                 if bound != shadow.id() {
@@ -731,6 +731,15 @@ mod tests {
                 let section = CreateFileMappingW(-1isize as _, std::ptr::null(), PAGE_READWRITE, 0, len as u32, std::ptr::null());
                 assert!(!section.is_null());
                 MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, len).Value.cast::<u8>()
+            } else if crate::one_pool::arena::on() {
+                // With the one pool: below 2^40 and on a page, as the title's
+                // memory is, so that the buffer may lie in it.
+                static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x31);
+                (0..64)
+                    .map(|_| (NEXT.fetch_add(1, Ordering::Relaxed) << 30) + (32 << 20))
+                    .map(|want| VirtualAlloc(want as *const _, len, MEM_RESERVE | MEM_COMMIT | WRITE_WATCH, PAGE_READWRITE).cast::<u8>())
+                    .find(|base| !base.is_null())
+                    .unwrap_or(std::ptr::null_mut())
             } else {
                 VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_COMMIT | WRITE_WATCH, PAGE_READWRITE).cast::<u8>()
             }
@@ -739,6 +748,7 @@ mod tests {
         crate::shadow::register(resource, base as u64, len as u64);
         let shadow = crate::shadow::find(base as u64, 64).expect("a copy");
         assert!(super::super::relay_exact() && super::super::relay_copy(), "set VICTORY_RELAY=2 VICTORY_RELAY_COPY=1");
+        eprintln!("title buffer {base:p}+{len:#x}: a view of the one pool's copy: {}", shadow.in_pool());
         // SAFETY: `len` bytes just committed.
         (unsafe { std::slice::from_raw_parts_mut(base, len) }, base as usize, shadow)
     }
@@ -770,7 +780,7 @@ mod tests {
         // SAFETY: the mapping; an open list and live buffers.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
-            list.list.CopyBufferRegion(&shadow.buffer, at as u64, &upload, 0, bytes.len() as u64);
+            list.list.CopyBufferRegion(&shadow.buffer, shadow.card_at(at), &upload, 0, bytes.len() as u64);
             list.list
                 .ResourceBarrier(&[transition(&shadow.buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]);
         }
@@ -781,7 +791,7 @@ mod tests {
     fn card(host: &Host, shadow: &Shadow) -> Vec<u8> {
         let (held, data) = host.shared_buffer(LEN as u64).unwrap();
         // SAFETY: an open list; live buffers.
-        run(host, |list| unsafe { list.CopyBufferRegion(&held, 0, &shadow.buffer, 0, LEN as u64) }).unwrap();
+        run(host, |list| unsafe { list.CopyBufferRegion(&held, 0, &shadow.buffer, shadow.card_at(0), LEN as u64) }).unwrap();
         // SAFETY: the mapping; the copy has run.
         unsafe { std::slice::from_raw_parts(data, LEN) }.to_vec()
     }
@@ -971,8 +981,8 @@ mod tests {
                 }
                 // SAFETY: an open list; live buffers.
                 unsafe {
-                    list.list.CopyBufferRegion(&out, (v * 256) as u64, &shadow.buffer, AT as u64, 256);
-                    list.list.CopyBufferRegion(&out, (768 + v * 256) as u64, &shadow.buffer, (AT + n - 256) as u64, 256);
+                    list.list.CopyBufferRegion(&out, (v * 256) as u64, &shadow.buffer, shadow.card_at(AT), 256);
+                    list.list.CopyBufferRegion(&out, (768 + v * 256) as u64, &shadow.buffer, shadow.card_at(AT + n - 256), 256);
                 }
                 list.close();
                 host.execute_own(&list);
@@ -1430,7 +1440,10 @@ mod tests {
         // The title writes; only the second window is brought up to date,
         // and the first one's place is read as it stands.
         title[AT..AT + 256].fill(0xa7);
+        let page = (start + AT) as u64 & !0xffff;
         let list = host.new_list().unwrap();
+        // (The whole page: only a page taken whole is noted as up to date.)
+        second.refresh(&list, page, 1 << 16);
         read_out(&list, &second, AT, 256, (&out, 256));
         // SAFETY: an open list; live buffers, the ranges in them.
         unsafe {
@@ -1444,6 +1457,46 @@ mod tests {
         lists.push(list);
         assert_eq!(read(256), [0xa7; 256], "the second window shows what the title wrote");
         assert_eq!(read(512), [0xa7; 256], "and so does the first one's place: the bytes are there once");
+        // With `VICTORY_ONE_POOL=2`: no CPU's side of their own, and what the
+        // second window sent of the page the first one does not send again.
+        // With `VICTORY_ONE_POOL=3` the two are views of one copy.
+        if !std::sync::Arc::ptr_eq(&first.state(), &first) {
+            assert!(std::sync::Arc::ptr_eq(&first.state(), &second.state()), "one copy for the GiB");
+            assert_eq!(first.state().span().0, start as u64 & !((1 << 30) - 1));
+        }
+        assert_eq!(first.sends_title(), crate::one_pool::arena::direct());
+        assert_eq!(second.sends_title(), crate::one_pool::arena::direct());
+        if crate::one_pool::arena::direct() && !std::sync::Arc::ptr_eq(&first, &second) {
+            let spared = crate::one_pool::arena::spared_now();
+            let list = host.new_list().unwrap();
+            first.refresh(&list, page, 1 << 16);
+            read_out(&list, &first, AT, 256, (&out, 1024));
+            list.close();
+            host.execute_own(&list);
+            settle_now(WHY_SYNC);
+            lists.push(list);
+            assert_eq!(read(1024), [0xa7; 256]);
+            assert!(
+                crate::one_pool::arena::spared_now() > spared,
+                "the page went up through the second window: the first one has nothing to send of it"
+            );
+            // The title writes again: the first window sends, and the
+            // second one's place has it.
+            title[AT..AT + 256].fill(0x3c);
+            let list = host.new_list().unwrap();
+            first.refresh(&list, page, 1 << 16);
+            // SAFETY: an open list; live buffers, the ranges in them.
+            unsafe {
+                list.list.CopyBufferRegion(&out, 1280, &second.buffer, second.card_at(AT), 256);
+                list.list
+                    .ResourceBarrier(&[transition(&second.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
+            }
+            list.close();
+            host.execute_own(&list);
+            settle_now(WHY_SYNC);
+            lists.push(list);
+            assert_eq!(read(1280), [0x3c; 256], "what the title wrote went up from title memory itself");
+        }
         // A window in the next cell lies in the same buffer, one cell on.
         let third = crate::shadow::find((start + CELL + 64) as u64, 64).expect("a window");
         assert!(third.in_pool());

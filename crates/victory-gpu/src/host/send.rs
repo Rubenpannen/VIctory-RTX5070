@@ -27,6 +27,12 @@ pub(super) fn own() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_SEND_OWN").is_none_or(|v| v != "0"))
 }
 
+/// Whether the pass that stores pairs is made: without it nothing is taken
+/// to a submission's own memory ([`take`]).
+pub(super) fn ready(host: &Host) -> bool {
+    pass(host).is_some()
+}
+
 /// Runs up to this many bytes go as pairs.
 const SHORT: usize = 256;
 
@@ -200,13 +206,17 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     let short = |&(a, b): &(usize, usize)| short(a, b - a);
     let mut at = 0u64;
     let mut copies = Vec::with_capacity(dirty.len());
-    for (_, ranges) in dirty {
+    for (shadow, ranges) in dirty {
+        // (Out of title memory itself, `Shadow::sends_title`: every range a
+        // run, taken below with the copy that knows of pages that are gone.
+        // Such a copy's ranges are parts of pages, not words.)
+        let title = shadow.sends_title();
         let mut runs = Vec::new();
-        for &(a, b) in ranges.iter().filter(|r| !short(r)) {
+        for &(a, b) in ranges.iter().filter(|r| title || !short(r)) {
             runs.push((a, at, b - a));
             at += ((b - a) as u64).next_multiple_of(16);
         }
-        let words: usize = ranges.iter().filter(|r| short(r)).map(|r| (r.1 - r.0) / 4).sum();
+        let words: usize = if title { 0 } else { ranges.iter().filter(|r| short(r)).map(|r| (r.1 - r.0) / 4).sum() };
         copies.push(Copy { runs, pairs: (at, words as u32) });
         at += (words as u64 * 8).next_multiple_of(16);
     }
@@ -215,9 +225,15 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     }
     let memory = memory(host, at)?;
     let mut moves: Vec<(usize, usize, usize)> = Vec::new();
+    // Out of title memory (from, to, bytes).
+    let mut titles: Vec<(usize, usize, usize)> = Vec::new();
     let mut work: Vec<(usize, &[(usize, usize)], usize)> = Vec::new();
     for ((shadow, ranges), copy) in dirty.iter().zip(&copies) {
         let from = shadow.card_data() as usize;
+        if shadow.sends_title() {
+            titles.extend(copy.runs.iter().map(|&(a, to, n)| (from + a, memory.data + to as usize, n)));
+            continue;
+        }
         moves.extend(copy.runs.iter().map(|&(a, to, n)| (from + a, memory.data + to as usize, n)));
         // (80,000 runs of some words a frame: in pieces of work.)
         let mut to = memory.data + copy.pairs.0 as usize;
@@ -251,8 +267,35 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     STATS[1].fetch_add(moves.len() as u64, Ordering::Relaxed);
     STATS[2].fetch_add(copies.iter().map(|c| u64::from(c.pairs.1)).sum(), Ordering::Relaxed);
     crate::shadow::copy_all(moves);
+    STATS[0].fetch_add(titles.iter().map(|m| m.2 as u64).sum(), Ordering::Relaxed);
+    STATS[1].fetch_add(titles.len() as u64, Ordering::Relaxed);
+    for (from, to, n) in titles {
+        take_title(from, to, n);
+    }
     STATS[3].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
     Some(Own { memory, copies, used: at })
+}
+
+/// Takes `n` bytes of title memory at `from` to a submission's own memory at
+/// `to`. The title may have freed or remapped what a window lies over since
+/// the window was made: a page that is not there goes up as zeros, as a
+/// refresh would have copied it.
+fn take_title(from: usize, to: usize, n: usize) {
+    const KERNEL_PAGE: usize = 4096;
+    if crate::host::copy_mapped(to as *mut u8, from as *const u8, n, false) {
+        return;
+    }
+    // Not in one piece, and some of it may not have been written (the
+    // memory is used again from one submission to the next): zeros first,
+    // then page by page what is there.
+    // SAFETY: the submission's own memory, `n` bytes at `to`.
+    unsafe { std::ptr::write_bytes(to as *mut u8, 0, n) };
+    let mut at = 0;
+    while at < n {
+        let next = (((from + at) / KERNEL_PAGE + 1) * KERNEL_PAGE - from).min(n);
+        crate::host::copy_mapped((to + at) as *mut u8, (from + at) as *const u8, next - at, false);
+        at = next;
+    }
 }
 
 impl Own {

@@ -28,6 +28,41 @@ pub(crate) mod arena;
 pub(crate) mod census;
 pub(crate) mod probe;
 
+/// With `VICTORY_ONE_POOL_CONSTANTS=1`: the host copy on the card that holds the constant
+/// buffer of `size` bytes at `address`, if there is one: a title buffer's copy that is made
+/// already, or, with the pool on, whatever the pool has of that memory (a window is made
+/// for memory that is no buffer's). `None` for a copy in the PC's memory alone, which the
+/// card would read over the bus, and for memory in place.
+pub(crate) fn constants_copy(address: u64, size: u32) -> Option<std::sync::Arc<crate::shadow::Shadow>> {
+    let len = u64::from(size);
+    let found = crate::shadow::peek(address, len).or_else(|| arena::on().then(|| crate::shadow::find(address, len)).flatten())?;
+    (found.carded() && !found.in_place()).then_some(found)
+}
+
+/// Constant buffers of tables read where they lie, and their bytes, since the last line.
+static CONSTANTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// A table's constant buffer of `size` bytes was shown where it lies, with no copy.
+pub(crate) fn constant_read(size: u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    CONSTANTS[0].fetch_add(1, Relaxed);
+    CONSTANTS[1].fetch_add(u64::from(size), Relaxed);
+}
+
+/// For the frame-rate line.
+pub(crate) fn constants_line(frames: f64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let [read, bytes] = [0, 1].map(|i| CONSTANTS[i].swap(0, Relaxed));
+    if read > 0 {
+        tracing::info!(
+            "constant buffers of tables read where they lie on the card, with no copy (VICTORY_ONE_POOL_CONSTANTS=1): \
+             {:.0} a frame, {:.2} MB",
+            read as f64 / frames,
+            bytes as f64 / 1e6 / frames
+        );
+    }
+}
+
 /// A page of the one pool: the console's page and the card's tile.
 pub(crate) const PAGE: u64 = 64 << 10;
 
