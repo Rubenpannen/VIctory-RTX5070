@@ -76,8 +76,7 @@ enum Command {
     /// translator and report what it cannot handle yet.
     ///
     /// VICTORY_HOST_WAVE overrides the host wave width, including with --warm.
-    /// VICTORY_HOST_MAX_WAVE is a compatibility alias. When both values are
-    /// valid, VICTORY_HOST_WAVE takes precedence. Zero means unknown width.
+    /// Zero means unknown width.
     Translate {
         paths: Vec<PathBuf>,
         /// Check emitted DXIL with dxil.dll's validator (`VICTORY_DXIL`,
@@ -253,11 +252,8 @@ fn main() -> Result<()> {
             // As for this PC's card, or `VICTORY_HOST_WAVE`.
             translate::host_waves();
             // The width asked for, if any, set again on each worker thread.
-            let wave = translate::host_wave::select(
-                std::env::var("VICTORY_HOST_WAVE").ok().as_deref(),
-                std::env::var("VICTORY_HOST_MAX_WAVE").ok().as_deref(),
-                |message| eprintln!("{message}"),
-            );
+            let wave =
+                translate::host_wave::select(std::env::var("VICTORY_HOST_WAVE").ok().as_deref());
             if let Some(file) = warm {
                 return translate::warm(paths, &file, jobs, wave);
             }

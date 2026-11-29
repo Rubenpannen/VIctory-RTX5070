@@ -236,18 +236,17 @@ pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>, wave: Option<
 }
 
 /// Sets the host wave size that offline translation is done for, as the
-/// runtime would on this PC: `VICTORY_HOST_WAVE=<lanes>` (older name
-/// `VICTORY_HOST_MAX_WAVE`), e.g. 32 for a card whose waves have at most 32
-/// lanes.
+/// runtime would on this PC: `VICTORY_HOST_WAVE=<lanes>`, e.g. 32 for a card
+/// whose waves have at most 32 lanes.
 ///
 /// Unset, it is taken from this PC's card. Without a card the wave size
 /// stays unknown (wave64 programs keep their form). (`replay --retranslate`
 /// had 64 fixed, and `translate` an unknown wave size: wave64 forms that
 /// NVIDIA refuses.)
 pub(crate) fn host_waves() {
-    let lanes = ["VICTORY_HOST_WAVE", "VICTORY_HOST_MAX_WAVE"]
-        .iter()
-        .find_map(|name| std::env::var(name).ok()?.trim().parse::<u32>().ok())
+    let lanes = std::env::var("VICTORY_HOST_WAVE")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
         .or_else(|| Host::new(false).ok()?.waves());
     if let Some(lanes) = lanes {
         emit::set_host_max_wave(lanes);
