@@ -168,11 +168,6 @@ flowchart LR
 
 </details>
 
-The diagram and the reasons: [docs/architecture.md](docs/architecture.md) and
-[docs/findings.md](docs/findings.md).
-
-<br/>
-
 ## 🚀 How to run it
 
 **You need:** Rust (the toolchain is pinned), the MSVC build tools, and your own

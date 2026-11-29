@@ -15,16 +15,21 @@ of it behind switches that are off by default here. Windows-only (`x86_64-pc-win
 
 ## Rule #1: the asset policy
 
-**Nothing from the game is ever stored in this repository** (no assets, shader dumps, disassembly,
-extracted tables, screenshots, logs with game data). Read `docs/asset-policy.md` before adding any
-file or test data. Consequences for code:
+**Nothing from the game is ever committed to this repository** (no assets, shader dumps,
+disassembly, extracted tables, screenshots, logs with game data). The one place in the tree that
+may hold such material is the git-ignored `assets\` folder in the repo root: by the owner's decision
+of 2026-11-29, whatever of the game the work needs may be put there, without asking. Nothing in it
+is ever added to git (no `git add -f`), and `cargo xtask policy` does not look at ignored files.
+Everywhere else the rule is as before; read `docs/asset-policy.md` before adding any tracked file
+or test data. Consequences for code:
 
 - `.victory-root` marks the tree; anything writing derived data must call
   `victory_core::ensure_outside_repo`. Game, cache and data paths come from `victory.toml`
   (git-ignored, copied from `victory.example.toml`) or `VICTORY_GAME_DIR` / `VICTORY_CACHE_DIR` /
   `VICTORY_DATA_DIR` / `VICTORY_TEST_TITLES`, and must lie outside the repo. The data folder may
   not be the cache folder or lie inside it (`victory_core::Config` refuses it: the cache may be
-  deleted at any time).
+  deleted at any time). `assets\` is no exception to this: it holds files put there by hand or by
+  a script of ours, and none of these paths may point at it.
 - `cargo xtask policy` is an allowlist: allowed file types only, each under 640 KiB, no binary data,
   no long hex/base64 runs. Exceptions need an entry with a reason in `xtask/src/policy.rs`
   (the only one is `crates/victory-formats/src/bcpack-tables.bin`). The size limit binds source
