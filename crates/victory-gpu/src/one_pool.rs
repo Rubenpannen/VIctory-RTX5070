@@ -27,6 +27,7 @@
 pub(crate) mod arena;
 pub(crate) mod census;
 pub(crate) mod probe;
+pub(crate) mod reads;
 
 /// With `VICTORY_ONE_POOL_CONSTANTS=1`: the host copy on the card that holds the constant
 /// buffer of `size` bytes at `address`, if there is one: a title buffer's copy that is made

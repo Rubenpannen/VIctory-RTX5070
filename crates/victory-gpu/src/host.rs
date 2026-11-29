@@ -10916,6 +10916,7 @@ impl Meter {
             crate::one_pool::census::line(frames);
             crate::one_pool::arena::line(frames);
             crate::one_pool::constants_line(frames);
+            crate::one_pool::reads::line(frames);
             upload_pool_line();
             place::between_line();
             batch_pool_line();

@@ -146,6 +146,9 @@ pub(crate) struct Shadow {
     /// the views (`whole`) are views of. Its CPU's side is address space
     /// reserved for all of it, with memory only under the pages held.
     arena: bool,
+    /// Of the pool's copy: a bit per 64 KiB page of it whose CPU's side has
+    /// memory ([`Shadow::arena_commit`]). Empty for every other copy.
+    committed: Vec<AtomicU64>,
 }
 
 /// What a copy in the card's memory ([`cards`]) has beside the buffer
@@ -3842,6 +3845,7 @@ impl Shadow {
         LIVE[0].fetch_sub(1, Ordering::Relaxed);
         LIVE[1].fetch_sub(len, Ordering::Relaxed);
         shadow.arena = true;
+        shadow.committed = (0..(len as usize).div_ceil(PAGE).div_ceil(64)).map(|_| AtomicU64::new(0)).collect();
         shadow.card = Some(Card {
             staging: None,
             before: Mutex::default(),
@@ -3865,7 +3869,36 @@ impl Shadow {
             return false;
         }
         // SAFETY: inside the address space `arena` reserved.
-        !unsafe { VirtualAlloc(self.data.add(at as usize).cast(), bytes as usize, MEM_COMMIT, PAGE_READWRITE) }.is_null()
+        if unsafe { VirtualAlloc(self.data.add(at as usize).cast(), bytes as usize, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
+            return false;
+        }
+        for page in at as usize / PAGE..(at + bytes) as usize / PAGE {
+            self.committed[page / 64].fetch_or(1 << (page % 64), Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Of the pool's copy: the parts of title memory `[from, to)` (inside
+    /// the copy) whose pages are held, so that its CPU's side has memory
+    /// there. The copy is every copy on the card that holds any address of
+    /// its GiB to those that go through them all (`send_copied`), and what
+    /// is not held is another copy's or nobody's.
+    fn held_runs(&self, from: usize, to: usize) -> Vec<(usize, usize)> {
+        let start = self.start as usize;
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut at = from;
+        while at < to {
+            let page = (at - start) / PAGE;
+            let next = (start + (page + 1) * PAGE).min(to);
+            if self.committed.get(page / 64).is_some_and(|word| word.load(Ordering::Relaxed) >> (page % 64) & 1 != 0) {
+                match runs.last_mut() {
+                    Some(last) if last.1 == at => last.1 = next,
+                    _ => runs.push((at, next)),
+                }
+            }
+            at = next;
+        }
+        runs
     }
 
     /// Title memory `[start, start + len)` in place: `placed` is a buffer
@@ -3938,6 +3971,7 @@ impl Shadow {
             direct: false,
             whole: None,
             arena: false,
+            committed: Vec::new(),
         }
     }
 
@@ -5210,6 +5244,21 @@ impl Shadow {
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (from.max(start), to.min(end));
+        // The pool's copy: only where its pages are held. (A title buffer
+        // copy done on the CPU is told to every copy on the card that holds
+        // its address, and this one holds its whole GiB by its bounds: what
+        // it took of pages it does not hold was sent up out of a CPU's side
+        // with no memory, the crash of 2026-11-30.)
+        if self.arena {
+            return if from < to { self.held_runs(from, to).into_iter().map(|(a, b)| self.copy_held(a, b)).sum() } else { 0 };
+        }
+        self.copy_held(from, to)
+    }
+
+    /// [`Shadow::copy`] of a range that lies in the copy and, for the pool's
+    /// copy, in pages that are held.
+    fn copy_held(&self, from: usize, to: usize) -> usize {
+        let start = self.start as usize;
         if self.direct {
             // The CPU's side is title memory: it holds its bytes already.
             // They go up from there before the next submission.
@@ -5670,8 +5719,10 @@ impl Shadow {
             // title's bytes are kept out by the lock; the caller's.
             // Where title memory is not mapped the CPU's side keeps what
             // the card wrote, as before.
+            crate::one_pool::reads::before(self.start as usize + lo, hi - lo);
             let merged =
                 unsafe { crate::land::piece(self.start as usize + lo, now as *const u8, self.data.add(lo), &parts, true, notes, self) };
+            crate::one_pool::reads::after(self.start as usize + lo, hi - lo);
             self.walls_merged(hi - lo, merged as usize);
             if merged > 0 {
                 self.note_landing(lo, hi);
