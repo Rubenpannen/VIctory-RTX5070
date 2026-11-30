@@ -578,8 +578,10 @@ fn translate(
 }
 
 fn translate_programs(container: &Container, programs: Vec<NativeProgram>, example: &dyn Fn() -> String, t: &mut Tally, checks: &mut Checks) {
-    for p in programs {
+    for mut p in programs {
         t.programs += 1;
+        // (As `emit::translate` does: the title's programs that are changed first.)
+        emit::rewrite_program(container, &mut p);
         match victory_shader::spill::build(&p) {
             Ok(program) => {
                 t.translated += 1;

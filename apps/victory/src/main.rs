@@ -214,6 +214,10 @@ fn main() -> Result<()> {
         victory_core::ensure_outside_repo(std::path::Path::new(&path))?;
     }
     victory_core::logging::init("info");
+    // The title's programs that are changed before they are translated
+    // (`VICTORY_WATER_*`, off by default): registered here, so a run,
+    // `shaders`, `translate` and `replay` translate them alike.
+    victory_shader::emit::set_program_rewrite(victory_game::water_programs::rewrite);
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if victory_hle::modules::audio::capture::child() {

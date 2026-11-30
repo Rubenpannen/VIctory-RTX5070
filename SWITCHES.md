@@ -69,6 +69,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_CAPTURE_FRAMES` | Also saves these frame numbers as PNG and traces their draws at debug level. *Diagnostics build only.* | none | &lt;frame numbers, comma-separated> |
 | `VICTORY_CAPTURE_WORLD` | Also captures the 2nd and 6th frames after the first frame with 500 or more draws. *Diagnostics build only.* | off | any value = on; unset = off |
 | `VICTORY_CAPTURE_WORLD_ALSO` | Captures more frames counted from the first world frame, besides the default ones. *Diagnostics build only.* | none | &lt;frame offsets, comma-separated> |
+| `VICTORY_CARD_BATCH` | Our compare and hash passes over copies in the card's memory take several spans of one copy in one dispatch over a list of their pieces, where each span was a dispatch of its own; same hashes and results. | off | 1 = on; unset/0 = off |
 | `VICTORY_CARD_ACCOUNTING` | Prints a line saying how the card's memory is used by texture slots when it has no room. | off | 1 = on; unset/other = off |
 | `VICTORY_CARD_ALL` | Gives every title buffer a copy in the card's memory as well, however small. | off | 1 = on; unset/other = off |
 | `VICTORY_CARD_AWAKE` | Keeps the card's clocks up between submissions so it does not idle during frames. *Set by `scripts\play.ps1`.* | off | 1 = on; turns = alternate on and off; other = off |
@@ -91,6 +92,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_CHECK_TEARDOWN` | Lets `victory upscaler-check` shut Streamline down at its end. *Diagnostics build only.* | on | 0 = not shut down; anything else = on |
 | `VICTORY_CLZERO_ASK` | Makes the console block-zero instruction ask Windows about memory every time instead of remembering answers per thread. | off (answers are remembered per thread) | 1 = ask Windows every time; other = remember |
 | `VICTORY_COMMITTED_QUERY` | Checks whether title pages are readable with VirtualQuery, as before, instead of the faster kernel page query. | off | 1 = on; unset/other = off |
+| `VICTORY_COMPOSER_ASIDE` | Makes the two-plane composer on a thread of its own and shows the first plane alone until it is made, so the present thread never waits in the driver for its pipeline. | on with `VICTORY_FRAMEGEN=1`, else off | 1 = on; 0 = off (made on the present thread, as before) |
 | `VICTORY_COMPOSE_NAN` | Keeps a NaN in the two-plane composer's clamp from coming out black (black specks, a black sun). | on | 0 = plain clamp, as before; anything else = on |
 | `VICTORY_CONFIG` | Names the configuration file to use instead of ./victory.toml. | ./victory.toml | &lt;file path>; empty = unset |
 | `VICTORY_CONSOLE_DXC` | Test only: path to the console's shader compiler, for comparing console-built and PC-built shaders drawn alike. | not set (test only) | &lt;path of the console's shader compiler> |
@@ -508,6 +510,9 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_WARP` | Runs shader tests and host creation on the software WARP adapter instead of the hardware one. | off | 1 = on; unset/other = off |
 | `VICTORY_WATCH` | Logs the 32-bit value at each listed title address whenever it changes, polled every 5 ms. *Diagnostics build only.* | off | &lt;hex RVAs of title addresses, comma-separated> |
 | `VICTORY_WATERFALL_SHAPE` | Proves the console compiler's waterfall loop over a first-lane table offset by its exact shape where the per-lane proof refuses it, so the loop runs one pass. *Changes translations.* | off | 1 = on; unset/other = off |
+| `VICTORY_WATER_ALL_WRITE` | On a host of 32-lane waves, every lane in the slab loop of the water's two tiled light programs stores the tile's column, where the one lane the program picks stored it and in many tiles was none of the lanes (tiles of open water left dark). *Changes translations; in the shader cache key.* | off | 1 = on; unset or anything else = off |
+| `VICTORY_WATER_LOCAL_PLAIN` | On a host of 32-lane waves, the water tiles with local lights go to the plain list, where they are lit without the local lights' glow in the water's volume; their own program does not end there and left them dark. *Changes translations; in the shader cache key.* | off | 1 = on; unset or anything else = off |
+| `VICTORY_WATER_TILE_APPEND` | On a host of 32-lane waves, the water's tile lists get a slot per lane with an atomic add of one, where a slot was reserved for the whole console wave at once and the hand-over across two host waves put two tiles in one slot and a tile in none. *Changes translations; in the shader cache key.* | off | 1 = on; unset or anything else = off |
 | `VICTORY_WAVE_DEEP_SKIPS` | Allows the exact translation forms that cost group barriers for console wave64 programs. | on | 0 = off; anything else = on |
 | `VICTORY_WAVE_DUMP` | Prints the LDS-flag analysis details of console wave64 programs while translating. | off | any value = on |
 | `VICTORY_WAVE_LOCAL` | Translates wave operations as per-host-wave where exact; idiom refuses the approximate cases instead. | on | 0 = off; idiom = refuse approximate cases; anything else = on |

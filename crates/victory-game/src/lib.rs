@@ -9,6 +9,7 @@ pub mod descriptor_sites;
 pub mod frame_rate;
 pub mod resolution;
 pub mod sgd5;
+pub mod water_programs;
 
 /// A specific build of the title executable we know how to run.
 #[derive(Debug, Clone, Copy)]

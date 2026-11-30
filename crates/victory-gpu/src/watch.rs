@@ -2472,6 +2472,94 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
     Some(written)
 }
 
+/// Whether a submission guards the view memory its lists refresh in one go on
+/// its thread, after its one asking ([`guard_ahead`]; `VICTORY_GUARD_BATCH=1`,
+/// off by default here and on there; needs the light refreshes,
+/// `VICTORY_LIGHT_REFRESH`). Not built, measured or played on this PC.
+/// (From foxhound dd8c48a, Grein.)
+pub(crate) fn guard_batch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_GUARD_BATCH"))
+}
+
+/// For the ranges `(start, end)` a submission refreshes of copies of view
+/// memory: what [`writes`] would guard range by range ([`guard`]) is guarded
+/// here, all of it on this thread, its written pages noted in the journal and
+/// its clean blocks published ([`publish`]), as each [`writes`] of it would
+/// do. The refreshes then find those ranges published ([`published`]) and
+/// read the journal; a block written after this (a fault, our own write, a
+/// remap) is not published, and its range is guarded by its own [`writes`]
+/// as before.
+///
+/// Why, there: the world's refreshes guarded some 156 view ranges a frame on
+/// the submitting thread and the threads beside it, each in rounds of the
+/// guards' lock and one more to publish, the threads mostly waiting for each
+/// other: 20 ms of guarding and 5 of publishing a frame, all threads summed,
+/// 7 and 1 with this (RTX 4070, Ryzen 5 5600X, Series S).
+///
+/// Nothing is seen later than before: each range is guarded as [`guard`]
+/// guards it, with the ranges held ([`Askings`]) until their pages are noted
+/// and published, as [`writes`] holds its one. Fitted to this tree: the lock
+/// of the guards is taken by [`guard`] for each range as before (there one
+/// holding of it is handed from range to range), and there are no lazy views
+/// to make real first. (From foxhound dd8c48a, Grein.)
+pub(crate) fn guard_ahead(ranges: &[(usize, usize)]) {
+    static ASK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !guard_batch() || !light() || *ASK.get_or_init(|| std::env::var_os("VICTORY_GUARD_ASK").is_some_and(|v| v == "1")) {
+        return;
+    }
+    guard_together(ranges);
+}
+
+/// [`guard_ahead`], whatever its switch says.
+fn guard_together(ranges: &[(usize, usize)]) {
+    let mut pieces: Vec<(usize, usize)> = ranges
+        .iter()
+        .filter(|r| r.0 < r.1 && !published(r.0, r.1))
+        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
+        .collect();
+    {
+        // What the kernel answered stands in the journal.
+        let j = journal();
+        pieces.retain(|&(first, last)| !j.ahead.holds(first, last));
+    }
+    if pieces.len() < 2 {
+        return;
+    }
+    install();
+    {
+        // View memory by the guards' own notes, as [`guard`] knows it; the
+        // rest is left to `writes`.
+        let g = guards_timed();
+        pieces.retain(|&(first, _)| PROTECTED.any(first, first + 1) || g.protected.contains(first) || g.absent.contains(first));
+    }
+    if pieces.len() < 2 {
+        return;
+    }
+    let blocks = merged(pieces);
+    let _held = Askings::hold(blocks.clone());
+    let mut written = Vec::new();
+    for &(first, last) in &blocks {
+        // (Its first block is a view by the notes just read; one that is a
+        // view no more is left to its own `writes`.)
+        if let Some(pages) = guard(first * PAGE, last * PAGE) {
+            written.extend(pages);
+        }
+    }
+    if !written.is_empty() {
+        {
+            let mut j = journal_mut();
+            let now = next_asking();
+            for &page in &written {
+                j.notes.note(page, WHOLE, now);
+            }
+        }
+        // (The ranges are still held: no other asking of any of them came
+        // between.)
+        publish(&written);
+    }
+}
+
 /// Whether `[start, end)` is view memory. The title's views lie in
 /// placeholders, mapped and unmapped block by block as it streams, so a
 /// range can begin in a block that is not mapped right now: the first
@@ -2568,94 +2656,6 @@ fn cover(g: &Guards, from: usize, to: usize) -> bool {
             all = false;
             g.clean.remove(block);
         }
-/// Whether a submission guards the view memory its lists refresh in one go on
-/// its thread, after its one asking ([`guard_ahead`]; `VICTORY_GUARD_BATCH=1`,
-/// off by default here and on there; needs the light refreshes,
-/// `VICTORY_LIGHT_REFRESH`). Not built, measured or played on this PC.
-/// (From foxhound dd8c48a, Grein.)
-pub(crate) fn guard_batch() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("VICTORY_GUARD_BATCH"))
-}
-
-/// For the ranges `(start, end)` a submission refreshes of copies of view
-/// memory: what [`writes`] would guard range by range ([`guard`]) is guarded
-/// here, all of it on this thread, its written pages noted in the journal and
-/// its clean blocks published ([`publish`]), as each [`writes`] of it would
-/// do. The refreshes then find those ranges published ([`published`]) and
-/// read the journal; a block written after this (a fault, our own write, a
-/// remap) is not published, and its range is guarded by its own [`writes`]
-/// as before.
-///
-/// Why, there: the world's refreshes guarded some 156 view ranges a frame on
-/// the submitting thread and the threads beside it, each in rounds of the
-/// guards' lock and one more to publish, the threads mostly waiting for each
-/// other: 20 ms of guarding and 5 of publishing a frame, all threads summed,
-/// 7 and 1 with this (RTX 4070, Ryzen 5 5600X, Series S).
-///
-/// Nothing is seen later than before: each range is guarded as [`guard`]
-/// guards it, with the ranges held ([`Askings`]) until their pages are noted
-/// and published, as [`writes`] holds its one. Fitted to this tree: the lock
-/// of the guards is taken by [`guard`] for each range as before (there one
-/// holding of it is handed from range to range), and there are no lazy views
-/// to make real first. (From foxhound dd8c48a, Grein.)
-pub(crate) fn guard_ahead(ranges: &[(usize, usize)]) {
-    static ASK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !guard_batch() || !light() || *ASK.get_or_init(|| std::env::var_os("VICTORY_GUARD_ASK").is_some_and(|v| v == "1")) {
-        return;
-    }
-    guard_together(ranges);
-}
-
-/// [`guard_ahead`], whatever its switch says.
-fn guard_together(ranges: &[(usize, usize)]) {
-    let mut pieces: Vec<(usize, usize)> = ranges
-        .iter()
-        .filter(|r| r.0 < r.1 && !published(r.0, r.1))
-        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
-        .collect();
-    {
-        // What the kernel answered stands in the journal.
-        let j = journal();
-        pieces.retain(|&(first, last)| !j.ahead.holds(first, last));
-    }
-    if pieces.len() < 2 {
-        return;
-    }
-    install();
-    {
-        // View memory by the guards' own notes, as [`guard`] knows it; the
-        // rest is left to `writes`.
-        let g = guards_timed();
-        pieces.retain(|&(first, _)| PROTECTED.any(first, first + 1) || g.protected.contains(first) || g.absent.contains(first));
-    }
-    if pieces.len() < 2 {
-        return;
-    }
-    let blocks = merged(pieces);
-    let _held = Askings::hold(blocks.clone());
-    let mut written = Vec::new();
-    for &(first, last) in &blocks {
-        // (Its first block is a view by the notes just read; one that is a
-        // view no more is left to its own `writes`.)
-        if let Some(pages) = guard(first * PAGE, last * PAGE) {
-            written.extend(pages);
-        }
-    }
-    if !written.is_empty() {
-        {
-            let mut j = journal_mut();
-            let now = next_asking();
-            for &page in &written {
-                j.notes.note(page, WHOLE, now);
-            }
-        }
-        // (The ranges are still held: no other asking of any of them came
-        // between.)
-        publish(&written);
-    }
-}
-
     }
     all
 }
@@ -4964,6 +4964,24 @@ mod many_askers_tests {
     }
 
     fn writes_to_views_are_not_lost<const VIEWS: usize>(rest: u64) {
+        writes_to_views_are_not_lost_with::<VIEWS>(rest, false);
+    }
+
+    /// The same with batched guards ([`super::guard_together`]) before half
+    /// the askings: one view and three, resting and not. (A batch that guards
+    /// without noting its written pages in the journal fails this within a
+    /// few rounds.) (From foxhound dd8c48a, Grein.)
+    #[test]
+    fn no_write_to_views_is_lost_with_batched_guards() {
+        writes_to_views_are_not_lost_with::<1>(0, true);
+        writes_to_views_are_not_lost_with::<3>(0, true);
+        writes_to_views_are_not_lost_with::<1>(50, true);
+    }
+
+    /// [`writes_to_views_are_not_lost`], and with `batched` half the askings
+    /// after a write are preceded by a batch of guards of the range asked
+    /// about and another.
+    fn writes_to_views_are_not_lost_with<const VIEWS: usize>(rest: u64, batched: bool) {
         let rest = std::time::Duration::from_micros(rest);
         const PAGES: usize = 12;
         const THREADS: usize = 8;
@@ -5088,6 +5106,18 @@ mod many_askers_tests {
                             }
                             continue;
                         }
+                        if batched && next(2) == 0 {
+                            // As a submission's one go would: the range asked
+                            // about, and another (of another view, or other
+                            // pages of this one).
+                            let other = if VIEWS > 1 {
+                                (all[(asked + 1) % VIEWS] + from * PAGE, all[(asked + 1) % VIEWS] + to * PAGE)
+                            } else {
+                                let o = (page + PAGES / 2) % PAGES;
+                                (at + o * PAGE, at + (o + 1) * PAGE)
+                            };
+                            super::guard_together(&[(at + from * PAGE, at + to * PAGE), other]);
+                        }
                         let (now, written) = writes(at + from * PAGE, at + to * PAGE, true).expect("a view");
                         let number = written.iter().find(|w| w.0 == at / PAGE + page).map_or(0, |w| w.1);
                         assert!(
@@ -5107,24 +5137,6 @@ mod many_askers_tests {
         assert!(by_bits.into_inner() > 0, "the bits answered none");
         assert!(past.into_inner() > 0, "nothing was put past the guards");
         assert!(title_beside.into_inner() > 0, "nothing of the title's was put in beside the guards");
-        writes_to_views_are_not_lost_with::<VIEWS>(rest, false);
-    }
-
-    /// The same with batched guards ([`super::guard_together`]) before half
-    /// the askings: one view and three, resting and not. (A batch that guards
-    /// without noting its written pages in the journal fails this within a
-    /// few rounds.) (From foxhound dd8c48a, Grein.)
-    #[test]
-    fn no_write_to_views_is_lost_with_batched_guards() {
-        writes_to_views_are_not_lost_with::<1>(0, true);
-        writes_to_views_are_not_lost_with::<3>(0, true);
-        writes_to_views_are_not_lost_with::<1>(50, true);
-    }
-
-    /// [`writes_to_views_are_not_lost`], and with `batched` half the askings
-    /// after a write are preceded by a batch of guards of the range asked
-    /// about and another.
-    fn writes_to_views_are_not_lost_with<const VIEWS: usize>(rest: u64, batched: bool) {
         // (The view stays: at its address other tests' memory would be told
         // of these writes.)
     }
@@ -5249,18 +5261,6 @@ mod many_askers_tests {
                     let number = &number;
                     s.spawn(move || {
                         for round in 0..120 {
-                        if batched && next(2) == 0 {
-                            // As a submission's one go would: the range asked
-                            // about, and another (of another view, or other
-                            // pages of this one).
-                            let other = if VIEWS > 1 {
-                                (all[(asked + 1) % VIEWS] + from * PAGE, all[(asked + 1) % VIEWS] + to * PAGE)
-                            } else {
-                                let o = (page + PAGES / 2) % PAGES;
-                                (at + o * PAGE, at + (o + 1) * PAGE)
-                            };
-                            super::guard_together(&[(at + from * PAGE, at + to * PAGE), other]);
-                        }
                             let block = t * 3 + round % 3;
                             let to = at + block * PAGE;
                             let (before, _) = writes(at, end, true).expect("a view");

@@ -118,6 +118,11 @@ const KEYED: &[&str] = &[
     "VICTORY_HDR_CLAMP",
     // (from foxhound 03ab739, readmet3xt-lab: off unless asked for here)
     "VICTORY_HOST_FLOAT",
+    // (from foxhound 85b56b9: read in `victory_game::water_programs`, which changes three
+    // of the title's programs before they are translated)
+    "VICTORY_WATER_TILE_APPEND",
+    "VICTORY_WATER_LOCAL_PLAIN",
+    "VICTORY_WATER_ALL_WRITE",
     // (constant buffers of tables read as raw bytes through their slots' twins)
     "VICTORY_ONE_POOL_CONSTANTS",
 ];

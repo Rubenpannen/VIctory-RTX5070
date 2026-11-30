@@ -409,13 +409,43 @@ fn translate_retried(container: &[u8]) -> Result<HostShader, ShaderError> {
     }
 }
 
+/// What [`set_program_rewrite`] registered.
+static PROGRAM_REWRITE: std::sync::OnceLock<ProgramRewrite> = std::sync::OnceLock::new();
+
+/// A change of a compute program's machine code before it is translated: the container's
+/// digest, whether the program was built for waves of 64 lanes, the host's widest wave, and
+/// the code, which keeps its length.
+pub type ProgramRewrite = fn(&[u8; 16], bool, u32, &mut [u8]);
+
+/// Registers the app's change of compute programs before they are translated (once; a
+/// second call is ignored). The translator is platform code and knows no title's
+/// programs: a title's own (`victory-game`) come in here, registered where the app
+/// starts, so that every path that translates changes them alike. What the change
+/// depends on must be in the shader cache's key (`KEYED` in `victory-gpu`).
+/// (For foxhound 85b56b9's water programs, which are patched inside the translator there.)
+pub fn set_program_rewrite(rewrite: ProgramRewrite) {
+    let _ = PROGRAM_REWRITE.set(rewrite);
+}
+
+/// `native`, a program of container `c`, as the app wants it changed before it is
+/// translated ([`set_program_rewrite`]): compute programs only. [`translate`] does this
+/// itself; a caller that builds a program's form on its own (`victory translate`) calls it
+/// before `crate::spill::build`.
+pub fn rewrite_program(c: &Container, native: &mut NativeProgram) {
+    if native.stage == HwStage::Cs
+        && let Some(rewrite) = PROGRAM_REWRITE.get()
+    {
+        rewrite(&c.digest, native.wave64, lower::host_max_wave(), &mut native.code);
+    }
+}
+
 fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
     let c = Container::parse(container)?;
     let dxil = c
         .part(FourCC::DXIL)
         .or(c.part(FourCC::ACCC))
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
-    let native = crate::native_programs(dxil.data)?
+    let mut native = crate::native_programs(dxil.data)?
         .into_iter()
         .find(|p| {
             matches!(
@@ -427,6 +457,7 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
             offset: 0,
             what: "a container without a vertex, pixel, compute or mesh program",
         })?;
+    rewrite_program(&c, &mut native);
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').
