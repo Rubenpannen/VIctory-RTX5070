@@ -26,6 +26,7 @@
 
 pub(crate) mod arena;
 pub(crate) mod census;
+pub(crate) mod need;
 pub(crate) mod probe;
 pub(crate) mod reads;
 

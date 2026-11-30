@@ -50,7 +50,7 @@ fn page_of(address: usize, len: usize) -> Option<usize> {
 }
 
 /// Whether the page at `page` is in the process's working set.
-fn present(page: usize) -> Option<bool> {
+pub(super) fn present(page: usize) -> Option<bool> {
     use windows_sys::Win32::System::ProcessStatus::K32QueryWorkingSetEx;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut asked = [[page, 0usize]];

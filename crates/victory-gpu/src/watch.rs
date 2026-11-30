@@ -2777,6 +2777,7 @@ fn unguard(g: &Guards, blocks: &[usize]) {
 /// The runtime calls it (as `kernel_will_write`) before the title's kernel
 /// reads into its own memory.
 pub fn writing(at: usize, len: usize) {
+    crate::one_pool::need::open(at, len);
     // The length is the title's (`fread`'s size times count, saturated).
     let last = at.saturating_add(len).div_ceil(BLOCK);
     if !light() || PROTECTED.any(at / BLOCK, last) {
@@ -2804,6 +2805,7 @@ pub struct KernelWrite(usize, usize);
 /// write fail (the kernel does not fault into our handler): a read cut
 /// short, which the title takes for what the file holds.
 pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
+    crate::one_pool::need::open(at, len);
     let (first, last) = (at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     {
         let mut g = guards_timed();
@@ -3213,6 +3215,8 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    // (No length: the whole allocation, whatever its size.)
+    crate::one_pool::need::open(at, if len == 0 { 1 << 40 } else { len });
     // Write-combined regions there (from VIctory-NVIDIA 50c15a1,
     // readmet3xt-lab) and texture read-backs still waiting to be written
     // there (`VICTORY_TEXBACK_ASYNC`: the title was told the card is done
@@ -3326,6 +3330,15 @@ pub(crate) fn install() {
         // A fault of our own copies (`crate::safecopy`): whatever it is, if
         // it is not a block we guard, the copy fails and goes on from there.
         let ours = crate::safecopy::failing_exit(r.ExceptionAddress as usize);
+        // A touch of title memory whose shader-written bytes were left on the
+        // card (`crate::one_pool::need`): it is open now, and the access is
+        // made again. A copy of ours does not wait for the bytes.
+        if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+            && r.NumberParameters >= 2
+            && crate::one_pool::need::fault(r.ExceptionInformation[1], ours.is_none())
+        {
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         // SAFETY: as above.
         let context = unsafe { (*info).ContextRecord };
         let fail = move |exit: usize| {

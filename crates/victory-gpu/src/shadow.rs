@@ -5720,9 +5720,15 @@ impl Shadow {
             // Where title memory is not mapped the CPU's side keeps what
             // the card wrote, as before.
             crate::one_pool::reads::before(self.start as usize + lo, hi - lo);
+            // (Of the pool's copy: whether the title touched the piece since
+            // its last landing; one it leaves alone cools, `one_pool::need`.)
+            let touched = if self.arena { crate::one_pool::need::before(self.start as usize + lo, hi - lo) } else { None };
             let merged =
                 unsafe { crate::land::piece(self.start as usize + lo, now as *const u8, self.data.add(lo), &parts, true, notes, self) };
             crate::one_pool::reads::after(self.start as usize + lo, hi - lo);
+            if self.arena {
+                crate::one_pool::need::after(|| card.me.get().cloned().unwrap_or_default(), self.start as usize + lo, hi - lo, touched);
+            }
             self.walls_merged(hi - lo, merged as usize);
             if merged > 0 {
                 self.note_landing(lo, hi);

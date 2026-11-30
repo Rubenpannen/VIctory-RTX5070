@@ -5864,6 +5864,11 @@ impl Host {
                             continue;
                         }
                         let (lo, hi) = r.shadow.card_piece(&r.span, p);
+                        // (A piece the title leaves alone stays on the card
+                        // until it is touched: `one_pool::need`.)
+                        if lo < hi && crate::one_pool::need::skips(&r.shadow, lo, hi) {
+                            continue;
+                        }
                         if lo < hi && !seen.contains(&(copy, lo, hi)) {
                             let key = (r.shadow.id(), r.shadow.span().0 as usize + lo, hi - lo);
                             if fetch.as_ref().is_some_and(|f| f.had.holds(behind, key)) {
@@ -5884,6 +5889,13 @@ impl Host {
                     crate::shadow::CARD_STATS[2].fetch_add(u64::from(r.span.pieces), Ordering::Relaxed);
                 }
             }
+        }
+        // Pieces that were left on the card and were touched since: they
+        // come down with this fetch (`one_pool::need`).
+        let needed = crate::one_pool::need::wanted();
+        for (shadow, lo, hi) in &needed {
+            pieces.push((shadow.clone(), *lo, *hi, total));
+            total += (*hi - *lo) as u64;
         }
         if land::on() {
             // In the order they are landed, each byte of a copy once.
@@ -6057,6 +6069,7 @@ impl Host {
                 pieces.iter().map(|(shadow, lo, hi, _)| (shadow.id(), shadow.span().0 as usize + lo, hi - lo)),
             );
         }
+        crate::one_pool::need::brought_back(&needed);
         // Sends up to `after` are of no use to any later merge.
         crate::shadow::relay_fetched(after);
     }
@@ -10917,6 +10930,7 @@ impl Meter {
             crate::one_pool::arena::line(frames);
             crate::one_pool::constants_line(frames);
             crate::one_pool::reads::line(frames);
+            crate::one_pool::need::line(frames);
             upload_pool_line();
             place::between_line();
             batch_pool_line();
