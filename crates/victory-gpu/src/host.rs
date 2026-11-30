@@ -5999,10 +5999,10 @@ impl Host {
         // have run, and their dwords are given to no other plan before these
         // are done with (`card_done`).
         let differs = differs.map(|(differs, dwords)| unsafe { std::slice::from_raw_parts(differs as *const u32, dwords) });
+        let mut seen = std::collections::HashSet::new();
         if let Some(differs) = differs {
             // Pieces caught while a later flight was at them (`torn`).
             let suspects = fetch.as_ref().map(|f| &f.suspects);
-            let mut seen = std::collections::HashSet::new();
             for &(plan, behind) in plans {
                 plan.picked_found(differs);
                 let flags: Vec<(usize, u32, bool)> = plan
@@ -6058,6 +6058,11 @@ impl Host {
         // come down with this fetch (`one_pool::need`).
         let needed = crate::one_pool::need::wanted();
         for (shadow, lo, hi) in &needed {
+            // (One a plan fetches already, written again since it was
+            // opened: once.)
+            if !seen.insert((std::sync::Arc::as_ptr(shadow) as usize, *lo, *hi)) {
+                continue;
+            }
             pieces.push((shadow.clone(), *lo, *hi, total));
             total += (*hi - *lo) as u64;
         }
@@ -11411,6 +11416,15 @@ impl Meter {
                         if mode & 1 != 0 { "opened, taken again" } else { "left as they were" },
                         if mode & 4 != 0 { "told as well" } else { "counted only" },
                         if mode & 2 != 0 { "made due again" } else { "left as they were" }
+                    );
+                }
+                if crate::watch::slot_guards() {
+                    let [guarded, not, blocks] = [0, 1, 2].map(|i| crate::watch::SLOT_GUARDS[i].load(Ordering::Relaxed));
+                    tracing::info!(
+                        "textures picked by index under the guards (VICTORY_SLOT_GUARD=1), since the start: {guarded} put under them \
+                         when their looks spaced out, {not} could not be (looked at again as before); {blocks} of their 64 KiB blocks \
+                         written by the title after that, which made {} slots due",
+                        crate::descriptor::host::SLOT_WRITES.load(Ordering::Relaxed)
                     );
                 }
                 #[cfg(feature = "diagnostics")]

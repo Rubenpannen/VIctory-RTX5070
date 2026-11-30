@@ -21,7 +21,8 @@ use windows_sys::Win32::System::Memory::{
     MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
     MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile3,
     MemExtendedParameterAddressRequirements, PAGE_NOACCESS, PAGE_READWRITE, SEC_COMMIT,
-    SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualQueryEx,
+    SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect,
+    VirtualQueryEx,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
@@ -136,6 +137,11 @@ pub extern "system" fn XMemVirtualAlloc(
         if kind & MEM_RESERVE_PLACEHOLDER == 0 {
             kind |= MEM_WRITE_WATCH;
         }
+    }
+    // A commit over memory that is committed already sets how it may be
+    // reached: the GPU side opens what it had closed there first.
+    if !base.is_null() && kind & MEM_COMMIT != 0 {
+        victory_gpu::title_memory_protecting(base as usize, size);
     }
     // SAFETY: the title's own arguments, cleaned of console bits; the
     // parameter points at `requirements`, which outlives the call.
@@ -1934,12 +1940,51 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
     unsafe { VirtualFree(address, size, kind) }
 }
 
+/// The title's own `VirtualProtect`, as the host's. The GPU side opens what
+/// it had closed of the memory first (`victory_gpu::title_memory_protecting`):
+/// the call would open it with nothing told, and the protection the title is
+/// told it had is then the one it gave it, not ours.
+extern "system" fn title_virtual_protect(
+    address: *mut c_void,
+    size: usize,
+    protect: u32,
+    old: *mut u32,
+) -> BOOL {
+    victory_gpu::title_memory_protecting(address as usize, size);
+    // SAFETY: the title's own arguments.
+    unsafe { VirtualProtect(address, size, protect, old) }
+}
+
+/// The title's own `VirtualAlloc`, as the host's. A commit at an address of
+/// the title's choice may lie over memory that is committed already, and then
+/// sets how it may be reached: the GPU side opens what it had closed there
+/// first, as for [`XMemVirtualAlloc`] and [`title_virtual_protect`].
+/// shortcut: `VirtualAlloc2`, `VirtualAllocEx` and `VirtualProtectEx` are the
+/// host's still, with nothing told.
+extern "system" fn title_virtual_alloc(
+    address: *mut c_void,
+    size: usize,
+    kind: u32,
+    protect: u32,
+) -> *mut c_void {
+    if !address.is_null() && kind & MEM_COMMIT != 0 {
+        victory_gpu::title_memory_protecting(address as usize, size);
+    }
+    // SAFETY: the title's own arguments.
+    unsafe { VirtualAlloc(address, size, kind, protect) }
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "xmem",
         dlls: &["xmem.dll", "kernel32.dll", "kernelbase.dll", "api-ms-win-core-memory-*"],
         exports: vec![
+            crate::HleExport { name: "VirtualAlloc", address: title_virtual_alloc as *const () as usize },
             crate::HleExport { name: "VirtualFree", address: title_virtual_free as *const () as usize },
+            crate::HleExport {
+                name: "VirtualProtect",
+                address: title_virtual_protect as *const () as usize,
+            },
             hle_export!(XMemAlloc),
             hle_export!(XMemFree),
             hle_export!(XMemAllocDefault),

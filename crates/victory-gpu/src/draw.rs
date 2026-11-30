@@ -785,6 +785,14 @@ pub(crate) static HEAP_TEXTURES_FULL: AtomicU64 = AtomicU64::new(0);
 /// memory is looked at again, each counted from the look before.
 const RECHECK_FRAMES: [u64; 5] = [4, 12, 40, 120, 400];
 
+/// The look ([`RECHECK_FRAMES`], counted from 0) from which a texture found
+/// as it was is put under the guards and looked at no more
+/// (`VICTORY_SLOT_GUARD=1`, `crate::watch::slot_guards`): the one 12 frames
+/// after the first. Sooner, the title is often still filling it (most
+/// changes are found a frame or a few after the upload), and each of its
+/// writes would open a guard.
+const SLOT_GUARD_FROM: u8 = 1;
+
 /// Looks at uploaded textures picked by index that found the memory as it
 /// was, and that found it changed (uploaded again), since the start.
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -950,6 +958,7 @@ impl Tells<'_> {
                 Told::Recheck(due, at, print, looks, uploaded, lively) => {
                     host.texture_slot_recheck(index, write, due, at, print, looks, uploaded, lively);
                 }
+                Told::Guarded(at, print, uploaded) => host.texture_slot_guarded(index, write, at, print, uploaded),
                 Told::Later(frame, most) => host.texture_slot_later(index, write, frame, most),
                 Told::Held(due) => host.texture_slot_held(index, write, due),
             });
@@ -2782,6 +2791,26 @@ impl State {
                     outcome(slot_outcome::UNCHANGED);
                     if still > 0 {
                         tells.tell(index, write, Told::Recheck(frame + 1, (at, len), print, looks, uploaded, still - 1));
+                        continue;
+                    }
+                    // Its looks would space out now: its memory is put under
+                    // the guards, and the title's next write there makes the
+                    // slot due (`VICTORY_SLOT_GUARD=1`,
+                    // `crate::watch::slot_guards`). Where it cannot be, the
+                    // looks go on as before. (What was written between the
+                    // look above and the guard is found by one more look, in
+                    // the next frame.)
+                    if looks >= SLOT_GUARD_FROM
+                        && crate::watch::slot_guards()
+                        && timed(0, || crate::watch::slot_guard(at as usize, len as usize))
+                    {
+                        let as_it_was = timed(0, || crate::texture::fingerprint(at, len)) == print;
+                        let told = if as_it_was {
+                            Told::Guarded((at, len), print, uploaded)
+                        } else {
+                            Told::Recheck(frame + 1, (at, len), print, looks, uploaded, 0)
+                        };
+                        tells.tell(index, write, told);
                         continue;
                     }
                     tells.tell(index, write, match RECHECK_FRAMES.get(usize::from(looks) + 1) {

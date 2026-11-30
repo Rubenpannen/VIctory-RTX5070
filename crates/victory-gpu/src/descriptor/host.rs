@@ -858,6 +858,25 @@ pub(crate) fn page_written(at: usize, len: usize) {
     }
 }
 
+/// Title memory under textures picked by index that were put under the
+/// guards (`crate::watch::slot_guard`, `VICTORY_SLOT_GUARD=1`) and that the
+/// title wrote, or can write from now on with no fault, since a texture pass
+/// last took the ranges ([`slot_written`]).
+static SLOT_WRITTEN: Mutex<Ranges> = Mutex::new(Ranges::new());
+
+/// Since the start: slots made due by such a write
+/// ([`HostHeap::texture_slots_guard_written`]).
+pub(crate) static SLOT_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A guard over title memory `[at, at + len)` that a texture picked by index
+/// lay under was opened, or bytes were put in beside it: kept for the next
+/// texture pass. Called with the guards' lock held, or from a write fault of
+/// the title's; locks one mutex and calls nothing.
+pub(crate) fn slot_written(at: usize, len: usize) {
+    let mut ranges = SLOT_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    ranges.insert(at as u64, at.saturating_add(len) as u64);
+}
+
 /// Title memory the runtime mapped, unmapped or is about to write since a
 /// texture pass last took the ranges ([`remapped`]).
 static REMAPPED: Mutex<Ranges> = Mutex::new(Ranges::new());
@@ -1127,6 +1146,11 @@ pub(crate) struct TextureQueue {
     /// Which slots are in `slots`, and the write of each entry, for those
     /// who only want one out or would change nothing ([`Queued`]).
     queued: std::sync::Arc<Queued>,
+    /// Slots out of the queue whose texture's memory is under the guards
+    /// ([`TextureQueue::guarded`]): where it is (address, bytes), the
+    /// fingerprint it had at the upload and the upload's frame, for the look
+    /// a write there asks for ([`TextureQueue::guard_written`]).
+    guarded: std::collections::HashMap<u32, (u64, u64, u64, u64)>,
 }
 
 /// For each slot of a heap's [`TextureQueue`], the write number of the
@@ -1269,6 +1293,10 @@ pub(crate) enum Told {
     /// from frame, memory (address, bytes), fingerprint, looks, upload
     /// frame, looks still due one frame apart.
     Recheck(u64, (u64, u64), u64, u8, u64, u8),
+    /// Up to date and its memory under the guards
+    /// ([`HostHeap::texture_slot_guarded`]): memory (address, bytes),
+    /// fingerprint, upload frame.
+    Guarded((u64, u64), u64, u64),
     /// Nothing to upload now ([`HostHeap::texture_slot_later`]): frame, most.
     Later(u64, u64),
     /// No room on the card ([`HostHeap::texture_slot_held`]): until frame.
@@ -1289,6 +1317,8 @@ impl TextureQueue {
         let write = waiting.write;
         self.slots.insert(index, waiting);
         self.queued.set(index, write);
+        // (What was kept of it while it was out is of an older write.)
+        self.guarded.remove(&index);
     }
 
     /// Slot `index` leaves the queue; whether it was there.
@@ -1330,6 +1360,7 @@ impl TextureQueue {
 
     fn remove(&mut self, index: u32) {
         self.take_out(index);
+        self.guarded.remove(&index);
     }
 
     /// Up to `max` slots due at `frame`, each with its write number, in
@@ -1461,6 +1492,38 @@ impl TextureQueue {
         if self.same(index, write).is_some() {
             self.take_out(index);
         }
+    }
+
+    /// Slot `index`, uploaded whole in frame `uploaded` from memory `at`
+    /// (address, bytes) with fingerprint `print`, is up to date and that
+    /// memory is under the guards (`crate::watch::slot_guard`): out of the
+    /// queue as by [`TextureQueue::done`], with what a look at it needs kept
+    /// for a write there ([`TextureQueue::guard_written`]).
+    fn guarded(&mut self, index: u32, write: u64, at: (u64, u64), print: u64, uploaded: u64) {
+        if self.same(index, write).is_some() {
+            self.take_out(index);
+            self.guarded.insert(index, (at.0, at.1, print, uploaded));
+        }
+    }
+
+    /// A guard over the block slot `index`'s texture lies in was opened in
+    /// `frame`. A slot that went out under the guards
+    /// ([`TextureQueue::guarded`]) is looked at from frame `due` by its
+    /// fingerprint, and uploaded only if that changed: the write may have
+    /// been of a neighbour in the block. Any other is as one written now
+    /// ([`TextureQueue::changed`]).
+    fn guard_written(&mut self, index: u32, frame: u64, due: u64) {
+        let kept = self.guarded.remove(&index).filter(|_| !self.slots.contains_key(&index));
+        let Some((at, len, print, uploaded)) = kept else {
+            return self.changed(index, frame, due);
+        };
+        self.writes += 1;
+        let write = self.writes;
+        let (since, waited, away) = self.kept(index);
+        // (One look behind it, as after the look it was guarded at: found as
+        // it was, it goes under the guards again.)
+        let checked = (at, len, print, 1, uploaded, 0);
+        self.insert(index, Waiting { due, written: frame, write, looks: 1, mapped: 0, checked, since, waited, away });
     }
 
     /// Nothing to upload at slot `index` now: looked at again after 1, 2,
@@ -2452,6 +2515,7 @@ impl HostHeap {
                 Told::Recheck(due, at, print, looks, uploaded, lively) => {
                     textures.recheck(index, write, due, at, print, looks, uploaded, lively);
                 }
+                Told::Guarded(at, print, uploaded) => textures.guarded(index, write, at, print, uploaded),
                 Told::Later(frame, most) => textures.later(index, write, frame, most),
                 Told::Held(due) => textures.hold(index, write, due),
             }
@@ -2515,6 +2579,12 @@ impl HostHeap {
         textures.recheck(index, write, due, at, print, looks, uploaded, lively);
     }
 
+    /// Title slot `index` is up to date and its memory under the guards: see
+    /// [`TextureQueue::guarded`].
+    pub(crate) fn texture_slot_guarded(&self, index: u32, write: u64, at: (u64, u64), print: u64, uploaded: u64) {
+        self.queue(super::queue_site::TELL).guarded(index, write, at, print, uploaded);
+    }
+
     /// See [`TextureQueue::checked`].
     pub(crate) fn texture_slot_checked(&self, index: u32) -> Option<Checked> {
         self.queue(super::queue_site::TELL).checked(index)
@@ -2557,6 +2627,7 @@ impl HostHeap {
     pub(crate) fn texture_slots_remapped(&self, frame: u64) -> usize {
         use std::sync::atomic::Ordering::Relaxed;
         self.texture_slots_page_written(frame);
+        self.texture_slots_guard_written(frame);
         let mut ranges = std::mem::take(&mut *REMAPPED.lock().unwrap_or_else(|e| e.into_inner())).into_vec();
         if ranges.is_empty() {
             return 0;
@@ -2619,6 +2690,40 @@ impl HostHeap {
             return 0;
         }
         self.slots_written_under(&ranges, frame, crate::watch::page_writes() & 2 != 0)[2]
+    }
+
+    /// Takes the ranges of title memory whose guards over textures picked by
+    /// index were opened since the last call ([`slot_written`]) and makes
+    /// the slots whose placed texture lies there due from the next frame, as
+    /// memory mapped under them would make them
+    /// ([`HostHeap::texture_slots_remapped`]). One still in the queue is
+    /// made due as well: what a pass at work on it tells of it afterwards
+    /// (that it is done, its texture under the guards) is of an older write
+    /// and is not taken ([`TextureQueue::changed`]). Slots tables read are
+    /// left to their draws. Returns how many slots it made due.
+    /// shortcut: the ranges are kept in one place for all heaps, as those of
+    /// [`HostHeap::texture_slots_remapped`].
+    fn texture_slots_guard_written(&self, frame: u64) -> usize {
+        if self.sampler {
+            return 0;
+        }
+        let ranges = std::mem::take(&mut *SLOT_WRITTEN.lock().unwrap_or_else(|e| e.into_inner())).into_vec();
+        if ranges.is_empty() {
+            return 0;
+        }
+        let mut slots: Vec<u32> = {
+            let placed = self.placed.lock().unwrap_or_else(|e| e.into_inner());
+            ranges.iter().flat_map(|&(start, end)| placed.slots_in(start, end)).collect()
+        };
+        slots.sort_unstable();
+        slots.dedup();
+        slots.retain(|&slot| !self.tabled_lately(slot, frame));
+        let mut textures = self.queue(super::queue_site::MADE_DUE);
+        for &slot in &slots {
+            textures.guard_written(slot, frame, frame + 1);
+        }
+        SLOT_WRITES.fetch_add(slots.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        slots.len()
     }
 
     /// [`HostHeap::texture_slots_page_written`] for `ranges` (start, end):

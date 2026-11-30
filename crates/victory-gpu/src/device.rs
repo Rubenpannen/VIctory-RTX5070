@@ -349,13 +349,29 @@ fn feature_levels(data: *mut c_void) -> HRESULT {
 /// Device methods 0x1c8 and 0x218 (`SLOT`). The title calls both
 /// (title+0x2477578 and title+0x24800d5) as `(this, description, interface
 /// id, out)`, asks for `ID3D12PipelineState`, and on success keeps the
-/// object `out` names and draws with it; on failure it goes without that
-/// pipeline, silently. What the descriptions hold is not known: the calls
-/// fail as they always did, with `out` null, and the first ones log the
-/// description's words and what its first word points at, so that the two
-/// methods can be written.
-/// shortcut: not implemented. Answering `S_OK` here without making the
-/// pipeline would hand the title whatever its stack held as an object.
+/// object `out` names and draws with it. Both make a pipeline from programs
+/// compiled ahead (the root signature, then pieces as address and size):
+/// - 0x218, compute, 0x60 bytes: the four pieces of an `FSPX` part
+///   (`victory_shader::native::fspx_program`): pipeline registers (0x1c
+///   bytes), pipeline metadata (0x14), the code, the program's metadata
+///   (0x18 + 32 a record); then two addresses and a hash. The title looks
+///   the description up by its shader's hash, and where this call fails it
+///   makes the same pipeline from the shader's container with method 0x1f0
+///   (`pipeline::create_compute_x`), so nothing is missing.
+/// - 0x1c8, graphics: pipeline registers (0x17c to 0x200 bytes), pipeline
+///   metadata, then code and metadata for each stage it has. The title
+///   calls it for every entry of a list when it starts and skips an entry
+///   that fails; it draws with the pipelines it makes from streams
+///   (`pipeline::create_stream`). The pieces of a stage are not decoded.
+///
+/// shortcut: not implemented, and for compute on purpose: a pipeline made
+/// here would be the same program under other bytes, so translated again
+/// and unknown to everything that knows a shader by its container
+/// (`ambient::role`, `lightprobe::role`, the digests in
+/// `victory_shader::emit`). The calls fail as they always did, with `out`
+/// null, and the first ones log the description's words and what its first
+/// word points at. Answering `S_OK` here without making the pipeline would
+/// hand the title whatever its stack held as an object.
 extern "system" fn unknown_pipeline<const SLOT: usize>(
     _: This,
     desc: *const u8,
@@ -393,7 +409,7 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
             calls,
             description = format_args!("{description:x?}"),
             first_points_at = format_args!("{first:x?}"),
-            "a pipeline creation method that is not implemented: the title goes without this pipeline"
+            "a pipeline from programs compiled ahead is refused (not implemented): the title makes its pipelines from shader containers instead"
         );
     }
     E_NOTIMPL

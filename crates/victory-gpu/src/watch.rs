@@ -1742,6 +1742,11 @@ pub(crate) fn put_beside(block: usize, weight: u32, put: impl FnOnce(usize)) -> 
     for view in shown.iter().filter(|&&view| view != 0) {
         PUBLISHED.clear(view / BLOCK);
     }
+    // A texture picked by index that lies there (at any of the views) is
+    // told: no guard was opened for these bytes.
+    for view in shown.iter().filter(|&&view| view != 0) {
+        slot_told(view / BLOCK);
+    }
     Beside::Done
 }
 
@@ -1848,6 +1853,16 @@ fn placeholder(block: usize) -> bool {
     status >= 0 && region.region_type & PLACEHOLDER_RESERVATION != 0
 }
 
+/// The title is about to commit memory of its own at `[at, at + len)` again,
+/// or to change how it may be reached (its `VirtualProtect`): what was left
+/// on the card there and closed (`crate::one_pool::need`) is opened first, as
+/// by a touch. The call would open it with nothing told, and the piece would
+/// be held for closed from then on: what shaders write of it never fetched,
+/// and no fault to ask for it.
+pub fn title_memory_protecting(at: usize, len: usize) {
+    crate::one_pool::need::open(at, len, crate::one_pool::need::Why::Changed);
+}
+
 /// The runtime gave the title memory at `[at, at + len)`, allocated or
 /// committed: what was known of holes there is asked again.
 pub fn title_memory_allocated(at: usize, len: usize) {
@@ -1905,6 +1920,87 @@ pub(crate) fn look_at_holes() {
 /// the kernel keeps no written pages of it and would refuse an asking.
 pub(crate) fn guarded(start: usize, end: usize) -> bool {
     PROTECTED.any(start / BLOCK, end.div_ceil(BLOCK))
+}
+
+/// Whether the memory of a texture picked by index is put under the guards
+/// once the looks at it space out (`VICTORY_SLOT_GUARD=1`; off by default,
+/// `0` or unset: looked at by its fingerprint alone, as before).
+///
+/// Such a texture is uploaded once and then looked at 4, 12, 40, 120 and 400
+/// frames later, and never after that (`crate::draw`, `RECHECK_FRAMES`): one
+/// the title painted again in between was shown up to 120 or 400 frames
+/// late (nine slots in each of three runs of 2026-11-30), and one painted
+/// after the last look stayed as it was. Every one of them had all its blocks
+/// shown at another address too, which the title writes through. With the
+/// switch, after the look at 12 frames the texture's blocks are made
+/// read-only at every view of their pages ([`slot_guard`]) and the slot is
+/// looked at no more: the title's next write there opens them, or is put in
+/// beside them, and makes the slot due in the next frame
+/// (`crate::descriptor::host::slot_written`).
+pub(crate) fn slot_guards() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_SLOT_GUARD"))
+}
+
+/// The blocks under textures picked by index that were put under the guards
+/// ([`slot_guard`]), at every view of their pages. Who gives one back to the
+/// title's writes ([`unguard`]), or puts bytes in beside its guard
+/// ([`put_beside`]), takes the bit and tells the texture pass. A bit left by a
+/// slot that shows something else by now tells once for nothing.
+static SLOTS: Bits = Bits::new();
+
+/// Since the start: textures picked by index whose memory was put under the
+/// guards; those it could not be (looked at again as before); blocks of them
+/// that were written and told to the texture pass.
+pub(crate) static SLOT_GUARDS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// Puts title memory `[at, at + len)`, a texture picked by index that was
+/// uploaded whole, under the guards ([`slot_guards`]). Whether all of it is
+/// read-only now at every view of its pages, with nothing written since: a
+/// write from now on tells the texture pass. Not so for memory that is no
+/// view, a block the title has just written ([`rest`]) or that is being
+/// remapped, a page shown in more than [`MANY_VIEWS`] places (guarded one
+/// view at a time: a write through another would tell nobody), and with
+/// `VICTORY_VIEW_GUARD=0` or `VICTORY_LIGHT_REFRESH=0`: the caller goes on
+/// looking.
+///
+/// The caller looks at the memory once more after this: what was written
+/// between its last look and the guard told nobody.
+pub(crate) fn slot_guard(at: usize, len: usize) -> bool {
+    if len == 0 || !light() || !view_guard() {
+        return false;
+    }
+    let end = at.saturating_add(len);
+    if (at / BLOCK..end.div_ceil(BLOCK)).any(|block| crate::inplace::pages_of(block * BLOCK).len() > MANY_VIEWS) {
+        SLOT_GUARDS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return false;
+    }
+    // The bits ahead of the guards: a block opened right after it was made
+    // read-only finds its bit.
+    (at / BLOCK..end.div_ceil(BLOCK)).for_each(|block| SLOTS.set(block));
+    for (_, others) in elsewhere(at, len) {
+        others.into_iter().for_each(|other| SLOTS.set(other / BLOCK));
+    }
+    // An asking as a refresh makes it: what it finds written is noted in the
+    // journal for the copies of this memory, and the blocks are made clean.
+    if !published(at, end) {
+        let _ = writes(at, end, true);
+    }
+    let guarded = published(at, end);
+    SLOT_GUARDS[usize::from(!guarded)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    guarded
+}
+
+/// `block` was written, or can be from now on with no fault: if a texture
+/// picked by index waits to hear of that ([`SLOTS`]), the texture pass is
+/// told. Locks one mutex of `crate::descriptor::host` and nothing else.
+fn slot_told(block: usize) -> bool {
+    if !SLOTS.take(block) {
+        return false;
+    }
+    SLOT_GUARDS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::descriptor::host::slot_written(block * BLOCK, BLOCK);
+    true
 }
 
 /// Whether nothing of `[start, end)` can have been written since an asking
@@ -2854,6 +2950,19 @@ fn unguard(g: &Guards, blocks: &[usize]) {
         }
         PROTECTED.clear(block);
     }
+    // A texture picked by index that lies there ([`slot_guard`]) is told, at
+    // every view of the page: its slot knows the texture by one of them, and
+    // the write that comes goes through any. (The other views' bits go with
+    // it: one telling a write.)
+    for &block in blocks {
+        if slot_told(block) {
+            let shown = crate::inplace::pages_of(block * BLOCK);
+            for other in shown.into_iter().map(|page| page / BLOCK).filter(|&other| other != block).take(MANY_VIEWS) {
+                SLOTS.clear(other);
+                crate::descriptor::host::slot_written(other * BLOCK, BLOCK);
+            }
+        }
+    }
     #[cfg(feature = "diagnostics")]
     if !blocks.is_empty() {
         tally(8, started.elapsed().as_nanos() as u64);
@@ -2865,7 +2974,7 @@ fn unguard(g: &Guards, blocks: &[usize]) {
 /// The runtime calls it (as `kernel_will_write`) before the title's kernel
 /// reads into its own memory.
 pub fn writing(at: usize, len: usize) {
-    crate::one_pool::need::open(at, len);
+    crate::one_pool::need::open(at, len, crate::one_pool::need::Why::Written);
     // The length is the title's (`fread`'s size times count, saturated).
     let last = at.saturating_add(len).div_ceil(BLOCK);
     if !light() || PROTECTED.any(at / BLOCK, last) {
@@ -2893,7 +3002,7 @@ pub struct KernelWrite(usize, usize);
 /// write fail (the kernel does not fault into our handler): a read cut
 /// short, which the title takes for what the file holds.
 pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
-    crate::one_pool::need::open(at, len);
+    crate::one_pool::need::open(at, len, crate::one_pool::need::Why::Written);
     let (first, last) = (at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     {
         let mut g = guards_timed();
@@ -3303,8 +3412,14 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
-    // (No length: the whole allocation, whatever its size.)
-    crate::one_pool::need::open(at, if len == 0 { 1 << 40 } else { len });
+    // Pieces left on the card there (`crate::one_pool::need`) are forgotten.
+    // With no length, the allocation and no more: a length made up for it
+    // would open every piece that lies above it. (Windows is asked for its
+    // end only where there are pieces to look at.)
+    if crate::one_pool::need::any() {
+        let end = if len != 0 { at.saturating_add(len) } else { allocation_end(at, at) };
+        crate::one_pool::need::open(at, end.saturating_sub(at), crate::one_pool::need::Why::Freed);
+    }
     // Write-combined regions there (from VIctory-NVIDIA 50c15a1,
     // readmet3xt-lab) and texture read-backs still waiting to be written
     // there (`VICTORY_TEXBACK_ASYNC`: the title was told the card is done
@@ -3556,7 +3671,7 @@ fn not_rearmed(at: Option<usize>) {
 }
 
 /// Whether `at` is committed read-write memory now.
-fn writable(at: usize) -> bool {
+pub(crate) fn writable(at: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery,
     };
@@ -4380,6 +4495,34 @@ mod tests {
         }
         // SAFETY: the section's last reference.
         unsafe { CloseHandle(section as *mut std::ffi::c_void) };
+    }
+
+    /// A texture picked by index put under the guards ([`slot_guard`]): a
+    /// write through another view of its page tells the texture pass, at
+    /// both addresses, and once.
+    #[test]
+    fn a_write_through_another_view_tells_a_guarded_texture_slot() {
+        let (section, texture, other) = two_views(BLOCK);
+        // (By the bits and the count of blocks told, which only a block put
+        // under the guards by `slot_guard` changes: the ranges kept for the
+        // texture pass are one list, which a pass of another test takes.)
+        let told = || SLOT_GUARDS[2].load(std::sync::atomic::Ordering::Relaxed);
+        let before = told();
+        assert!(slot_guard(texture, BLOCK), "a view, with nothing in the way");
+        assert!(!writable(texture) && !writable(other), "read-only at every view");
+        assert!(SLOTS.any(texture / BLOCK, texture / BLOCK + 1) && SLOTS.any(other / BLOCK, other / BLOCK + 1));
+        // SAFETY: the other view, read-write once the handler has opened it.
+        unsafe { ((other + 8) as *mut u8).write(1) };
+        // (One telling a write, and the bits of both views go with it.)
+        assert_eq!(told(), before + 1, "the write was not told");
+        assert!(!SLOTS.any(texture / BLOCK, texture / BLOCK + 1) && !SLOTS.any(other / BLOCK, other / BLOCK + 1));
+        // SAFETY: as above; the view is open.
+        unsafe { ((other + 16) as *mut u8).write(2) };
+        assert_eq!(told(), before + 1, "told once");
+        // Under the guards again, as after its next upload and looks.
+        assert!(slot_guard(texture, BLOCK));
+        assert!(!writable(other));
+        drop_views(section, &[texture, other], BLOCK);
     }
 
     /// The title wrote the pages of a guarded texture through another view

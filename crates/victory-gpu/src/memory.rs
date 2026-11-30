@@ -202,6 +202,10 @@ struct Memory {
     /// Pages given a place now stay out of the one pool: a builder's
     /// dispatch is given them to write through a view (the module's notes).
     apart: bool,
+    /// A page that came at a submission found no free page in an arena
+    /// ([`Memory::place`], which can make none): spare pages are made from
+    /// the next list on, also while no arena was needed otherwise.
+    short: bool,
     /// Pages in the one pool.
     pooled: usize,
     stats: Stats,
@@ -349,6 +353,7 @@ impl Memory {
             frame: u64::MAX,
             refused: Default::default(),
             apart: false,
+            short: false,
             pooled: 0,
             stats: Stats::default(),
             #[cfg(feature = "diagnostics")]
@@ -862,6 +867,9 @@ impl Memory {
             self.hold_in_pool(page, copy, held);
         } else {
             let Some((copy, at)) = self.free.pop() else {
+                // (None can be made here. With pages in the one pool there
+                // may be no arena yet: `ready` makes spare pages from now on.)
+                self.short = true;
                 return false;
             };
             self.hold(page, at, copy);
@@ -1205,8 +1213,9 @@ pub(crate) fn ready(
         list.first_use(SIZES);
     }
     // (With pages in the one pool, spare pages of arenas only once an arena
-    // was needed: for a page the pool turned down or that stays out of it.)
-    let spares = !crate::one_pool::arena::addresses() || !m.arenas.is_empty();
+    // was needed: for a page the pool turned down or that stays out of it,
+    // or for one that came at a submission and found none, `Memory::place`.)
+    let spares = !crate::one_pool::arena::addresses() || !m.arenas.is_empty() || m.short;
     while builds && spares && m.free.len() < SPARE && m.pages.len() + m.free.len() < MOST && m.another() {}
     m.stats.uses[usize::from(builds)] += 1;
     // Once per list and page named: the builder dispatches hundreds of times

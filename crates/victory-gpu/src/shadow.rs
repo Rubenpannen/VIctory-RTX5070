@@ -341,9 +341,21 @@ fn card_room_kept_on() -> bool {
 /// buffers, so no room is kept for them any more.
 static CARD_REFUSED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// The bytes, in whole 64 KiB pages, of the title buffers alive that are
+/// views of the one pool (`VICTORY_ONE_POOL=1`): big enough for a copy in
+/// the card's memory, and on the card through the pool's heaps, which the
+/// system's "in use" figure has. No room is kept for copies of them
+/// ([`card_room_kept`]): none will be made. (Until this was counted the room
+/// stayed kept for the run, beside the pool's own bytes: 518 and 692 MB in
+/// the two runs of 2026-11-30 with the pool, none in the one without, and
+/// the texture queue was refused room in 8 of 31 and 16 of 34 looks where
+/// that much less would have left room in all but one each. Black surfaces.)
+static POOLED_BUFFERS: AtomicU64 = AtomicU64::new(0);
+
 /// The bytes of the card's memory the texture queue leaves free for card
 /// copies of title buffers not made yet ([`card_room_kept_on`]): 0 with
-/// the switch off or without card copies.
+/// the switch off or without card copies. Windows asking for room in the
+/// one pool leave it free too (`one_pool::arena::window`).
 pub(crate) fn card_room_kept() -> u64 {
     if !card_room_kept_on() || !cards() {
         return 0;
@@ -354,7 +366,9 @@ pub(crate) fn card_room_kept() -> u64 {
     // no texture was made any more with 5 GB of the card free (session
     // play-1125-0127: 1,453 passes refused, the ground and people black).
     const SEEN: u64 = 1 << 30;
-    card_limits().1.min(SEEN).saturating_sub(CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed))
+    card_limits().1.min(SEEN).saturating_sub(
+        CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed) + POOLED_BUFFERS.load(Ordering::Relaxed),
+    )
 }
 
 /// The copies in the card's memory.
@@ -3449,6 +3463,16 @@ impl Drop for Shadow {
         }
         LIVE[0].fetch_sub(1, Ordering::Relaxed);
         LIVE[1].fetch_sub(self.len, Ordering::Relaxed);
+        // A title buffer that was a view of the one pool (`lookup` counted
+        // it, by the same rounding).
+        if self.pooled.is_some() && !self.window {
+            POOLED_BUFFERS.fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
+            // What shaders wrote of it and was left on the card
+            // (`crate::one_pool::need`) comes back now: its pages lose their
+            // card memory some frames on, and a touch after that would
+            // fetch from a page that has none.
+            crate::one_pool::need::open(self.start as usize, self.len as usize, crate::one_pool::need::Why::Changed);
+        }
         if self.kept.get_mut().unwrap_or_else(|e| e.into_inner()).1 {
             KEPT_BYTES.fetch_sub(self.len, Ordering::Relaxed);
         }
@@ -4087,8 +4111,34 @@ impl Shadow {
         let known = self.copied.lock().unwrap_or_else(|e| e.into_inner()).get(at / PAGE).is_some_and(|&taken| taken != 0);
         let compared = self.changes_only.load(Ordering::Relaxed) || card.before.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if known || compared {
-            self.card_changed(at, at + PAGE);
+            self.card_changed_unowed(at, at + PAGE);
         }
+    }
+
+    /// [`Shadow::card_changed`] of offsets `[from, to)`, but of the pool's
+    /// copy not the pieces whose shader-written bytes were left on the card
+    /// and have not landed yet (`crate::one_pool::need::owed_in`): the CPU's
+    /// side has the bytes of before those writes, and would go up over them.
+    /// Their landing brings the two sides together.
+    fn card_changed_unowed(&self, from: usize, to: usize) {
+        let start = self.start as usize;
+        let owed = if self.arena { crate::one_pool::need::owed_in(start + from, start + to) } else { Vec::new() };
+        if owed.is_empty() {
+            return self.card_changed(from, to);
+        }
+        let mut runs = Vec::with_capacity(owed.len() + 1);
+        let mut at = from;
+        for (a, e) in owed {
+            let (a, e) = (a.saturating_sub(start), e.saturating_sub(start));
+            if a > at {
+                runs.push((at, a.min(to)));
+            }
+            at = at.max(e);
+        }
+        if at < to {
+            runs.push((at, to));
+        }
+        self.card_changed_runs(runs.into_iter());
     }
 
     /// Of the pool's copy: the parts of title memory `[from, to)` (inside
@@ -5029,6 +5079,13 @@ impl Shadow {
             .copied()
             .filter(|&(a, e)| a < to && e > from)
             .collect();
+        // Of the pool's copy, the pieces whose shader-written bytes were left
+        // on the card and have not landed yet (`crate::one_pool::need`): as
+        // ranges shaders are writing. The title's bytes of them, taken now,
+        // would go up over those.
+        if self.arena {
+            busy.extend(crate::one_pool::need::owed_in(from, to));
+        }
         if !busy.is_empty() {
             // Around ranges shaders are writing: the gaps, each as below
             // (in the world most submissions have such ranges; copying the
@@ -5490,7 +5547,7 @@ impl Shadow {
             let at = (self.start - whole.start) as usize;
             return whole.resend(at + from, at + to);
         }
-        self.card_changed(from, to);
+        self.card_changed_unowed(from, to);
     }
 
     /// The CPU side's bytes at offsets `[from, to)` changed: they go to the
@@ -6436,6 +6493,8 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
             let mut shadow = Shadow::new(held.buffer.clone(), data, held.gpu, key.0, len);
             shadow.whole = Some(whole);
             shadow.pooled = Some(held);
+            // (Taken back where it is dropped.)
+            POOLED_BUFFERS.fetch_add(size, Ordering::Relaxed);
             entry.shadow = Some(Arc::new(shadow));
             return entry.shadow.clone();
         }

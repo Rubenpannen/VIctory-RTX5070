@@ -55,7 +55,8 @@
 //!
 //! What the pool has no room for (`VICTORY_ONE_POOL_MB`, and never past the
 //! share of the card's budget such a copy may take) goes on as it does
-//! without the switch, in a copy of its own; so do title buffers that do not
+//! without the switch, in a copy of its own; so do the windows the card has
+//! no room to spare for ([`keeps_room`]), title buffers that do not
 //! begin on a page or are too small for a copy on the card, and views off
 //! their elements. With `VICTORY_ONE_POOL_ADDRESSES=1` memory found by
 //! address has its pages here too ([`page`]).
@@ -541,27 +542,67 @@ static POOL: std::sync::OnceLock<Arc<Pool>> = std::sync::OnceLock::new();
 /// declared, since the last line ([`window_written`]).
 static WRITTEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// Windows left out of the pool by [`keeps_room`]'s rule, since the start.
+static KEPT_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// `VICTORY_ONE_POOL_KEEP_ROOM=0` takes away the rule [`window`] asks first
+/// (on by default): a window takes room in the pool only while the card
+/// would still be under eight tenths of its budget with the window's bytes
+/// and with what the texture queue leaves free for render targets and for
+/// card copies of title buffers that are not made yet
+/// (`resource::targets_room_kept`, `shadow::card_room_kept`). Off, as
+/// before: a window takes any page the pool has, and the pool makes heaps
+/// for windows up to eight tenths of the budget by what is in use alone.
+///
+/// A window in the pool is card memory nothing had before the pool (its copy
+/// lay in the PC's memory), and windows come in one burst with the world's
+/// first frame, with its render targets and ahead of most of its textures.
+/// In the two runs of 2026-11-30 with the pool it grew by 1.4 and 1.7 GB in
+/// those seconds, of which the title's buffers were 0.6 and 0.8 GB at most
+/// (card in use 5.3 and 6.2 GB, 3.5 GB more kept for targets and buffer
+/// copies), the texture queue was then refused room in 8 of 31 and 16
+/// of 34 looks against 2 of 34 without the pool, 1,102 and 2,295 of its
+/// passes made no texture against 175, and surfaces stayed black. Frame
+/// times were the same with and without. A title buffer in the pool stands
+/// where its copy on the card stood, so buffers are not asked this.
+///
+/// On a card of 12 GB this leaves nearly every window of the world out
+/// (they keep their copies in the PC's memory, as without the pool): what
+/// the pool holds there is the title's buffers.
+fn keeps_room() -> bool {
+    crate::toggled!("VICTORY_ONE_POOL_KEEP_ROOM")
+}
+
+/// [`keeps_room`]'s rule: whether a window of `bytes` leaves the card under
+/// eight tenths of `budget` with `used` in use and `kept` left free for
+/// render targets and buffer copies to come.
+fn spare_for_window(budget: u64, used: u64, kept: u64, bytes: u64) -> bool {
+    used.saturating_add(kept).saturating_add(bytes) <= budget / 100 * 80
+}
+
 /// With [`on`]: the window `[start, start + len)` of title memory in the
 /// run's pool, on the host's device and the queue its lists are sent to, as
 /// a view of the pool's copy of its GiB ([`Held::whole`]). `None` without
-/// the switch, without a host that has what copies on the card take, or
-/// when the pool turns it down ([`Pool::hold`]); a heap is made only while
-/// eight tenths of the card's budget are not taken, as for a window on the
-/// card (`shadow::window_room_for`).
+/// the switch, without a host that has what copies on the card take, where
+/// the card has no room to spare for it ([`keeps_room`]), or when the pool
+/// turns it down ([`Pool::hold`]); a heap is made only while eight tenths of
+/// the card's budget are not taken, as for a window on the card
+/// (`shadow::window_room_for`).
 pub(crate) fn window(start: u64, len: u64) -> Option<Held> {
-    take(start, len, 80)
+    take(start, len, 80, true)
 }
 
 /// With [`on`]: the title buffer `[start, start + len)` in the run's pool,
 /// as a view of the pool's copy of its GiB ([`Held::whole`]). `None` where
-/// [`window`] gives none; a heap is made only while `hundredths` of the
-/// card's budget are not taken (what a title buffer's copy on the card may
-/// take, `shadow::card_room_for`).
+/// [`window`] gives none, but for the room windows leave; a heap is made
+/// only while `hundredths` of the card's budget are not taken (what a title
+/// buffer's copy on the card may take, `shadow::card_room_for`).
 pub(crate) fn buffer(start: u64, len: u64, hundredths: u64) -> Option<Held> {
-    take(start, len, hundredths)
+    take(start, len, hundredths, false)
 }
 
-/// `VICTORY_ONE_POOL_ADDRESSES=1` (off by default; needs `VICTORY_ONE_POOL=1`):
+/// `VICTORY_ONE_POOL_ADDRESSES=1` (off by default, `0` or unset; needs
+/// `VICTORY_ONE_POOL=1`):
 /// title memory that translated shaders find by raw address (`crate::memory`:
 /// the ray-tracing structure builder and the programs that walk its
 /// structures, so only with `VICTORY_BVH_BUILDER=1`) has its pages outside
@@ -573,7 +614,7 @@ pub(crate) fn buffer(start: u64, len: u64, hundredths: u64) -> Option<Held> {
 /// one shaders are declared to write through a view, is in an arena as before.
 pub(crate) fn addresses() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| on() && std::env::var_os("VICTORY_ONE_POOL_ADDRESSES").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| on() && crate::switch::on("VICTORY_ONE_POOL_ADDRESSES"))
 }
 
 /// With [`addresses`]: the 64 KiB page of title memory at `start` in the
@@ -584,7 +625,7 @@ pub(crate) fn page(start: u64) -> Option<Held> {
     if !addresses() {
         return None;
     }
-    take(start, PAGE, 80)
+    take(start, PAGE, 80, false)
 }
 
 /// The pool's copy of the GiB of title memory `address` lies in, if the pool
@@ -595,13 +636,25 @@ pub(crate) fn copy_of(address: u64) -> Option<Arc<Shadow>> {
 }
 
 /// [`window`], [`buffer`] and [`page`]: the range in the run's pool, which
-/// is made at the first ask that finds what its copies need.
-fn take(start: u64, len: u64, hundredths: u64) -> Option<Held> {
+/// is made at the first ask that finds what its copies need. A `window` is
+/// asked [`keeps_room`]'s rule first, by its own bytes and before the pool
+/// is touched: the pool asks about room only when it makes a heap, and a
+/// window would take the pages a buffer's heap has left, and the memory of
+/// the copy's CPU side under them, without being asked.
+fn take(start: u64, len: u64, hundredths: u64, window: bool) -> Option<Held> {
     if !on() {
         return None;
     }
     let host = crate::host::host()?;
     if !host.card_ready() {
+        return None;
+    }
+    if window
+        && keeps_room()
+        && let Some([budget, used, ..]) = host.video_memory()
+        && !spare_for_window(budget, used, crate::shadow::card_room_kept() + crate::resource::targets_room_kept(), len)
+    {
+        KEPT_OUT.fetch_add(1, Relaxed);
         return None;
     }
     let pool = match POOL.get() {
@@ -653,6 +706,7 @@ pub(crate) fn line(frames: f64) {
     tracing::info!(
         "the one pool (VICTORY_ONE_POOL=1): {} MB of pages held in {} GiB buffers, {} MB of heaps made of at most {} MB \
          (VICTORY_ONE_POOL_MB); since the start {} windows taken, {} turned down for want of room and {} otherwise, \
+         {} windows left out for the room the card keeps (VICTORY_ONE_POOL_KEEP_ROOM=0: not asked), \
          {} calls gave pages their memory in {} us; shaders were declared to write windows in it {:.1} times a frame ({:.2} MB)",
         mb(s.held),
         s.arenas,
@@ -661,6 +715,7 @@ pub(crate) fn line(frames: f64) {
         s.given,
         s.refused_for_room,
         s.refused_otherwise,
+        KEPT_OUT.load(Relaxed),
         s.mappings,
         s.mapping_us,
         written as f64 / frames,
@@ -672,6 +727,28 @@ pub(crate) fn line(frames: f64) {
 mod tests {
     use super::*;
     use crate::inplace::Rig;
+
+    /// A window is left out while the card's use, with what is kept for
+    /// render targets and buffer copies, would pass eight tenths of the
+    /// budget with it (`VICTORY_ONE_POOL_KEEP_ROOM`).
+    #[test]
+    fn a_window_leaves_the_room_the_card_keeps() {
+        const MB: u64 = 1 << 20;
+        let window = 4 * MB;
+        // A 12 GB card as the world's first frame comes (the run of
+        // 2026-11-30): by its use alone a window would go in, with what is
+        // kept it does not.
+        let (budget, used, kept) = (11_176 * MB, 6_175 * MB, (1_024 + 2_597) * MB);
+        assert!(spare_for_window(budget, used, 0, window));
+        assert!(!spare_for_window(budget, used, kept, window));
+        // The same use on a card of twice that: room to spare.
+        assert!(spare_for_window(2 * budget, used, kept, window));
+        // Up to the line and not past it.
+        let line = budget / 100 * 80;
+        assert!(spare_for_window(budget, line - kept - window, kept, window));
+        assert!(!spare_for_window(budget, line - kept - window + 1, kept, window));
+        assert!(!spare_for_window(budget, u64::MAX, kept, window));
+    }
 
     /// Pages get tiles as they are first held, share them with later holds,
     /// and give them back when the last hold goes.
