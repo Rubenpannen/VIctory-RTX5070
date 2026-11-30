@@ -145,12 +145,16 @@ if ($saved.Contains('VICTORY_RENDER_SCALE')) {
 }
 
 $settings = @{
-    VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_RELAY = '2'; VICTORY_WIDE_BACK = '1'; VICTORY_CARD_REHASH_RUNS = '1'
+    # VICTORY_RELAY=2 is the code's own default: set for the F1 menu, whose line has no unset value.
+    VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_RELAY = '2'; VICTORY_CARD_REHASH_RUNS = '1'
     VICTORY_JOIN_COPIES = '1'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_RELAY_COPY = '1'; VICTORY_CARD_STEPS = '2'
     VICTORY_INDIRECT_BATCH = '2'; VICTORY_MAP_THREADS = '1'; VICTORY_TITLE_PRIORITIES = '0'; VICTORY_CARD_AWAKE = '1'
     VICTORY_SHOW_AFTER = '1'; VICTORY_AMBIENT = '0.8'; VICTORY_D3D12_DRED = 'light'
     # The pipelines the title creates are written down in the cache folder, for `victory warm --used`.
     VICTORY_PIPELINE_BOOK = '1'
+    # Below 4K output, the interface on a 3840x2160 plane of its own (its menus are laid out in 4K
+    # pixels and are cut off at the right and bottom without it), so with -Safe too.
+    VICTORY_UI_PLANE = '1'
 }
 if ($Safe) {
     $settings.VICTORY_UNDER_WIDE = '0'; $settings.VICTORY_LAND_ECHO = '0'
@@ -159,8 +163,6 @@ if ($Safe) {
     # A submission is cut behind a copy at its place that later lists read on the CPU, instead of waiting for
     # the flights: the wait 34.6 -> 2.5 ms a frame, the frame about 4 ms shorter (A/B run of 2026-11-28).
     $settings.VICTORY_PLACED_ORDER = '1'
-    # Below 4K output, the interface on a 3840x2160 plane of its own (its menus are laid out in 4K pixels).
-    $settings.VICTORY_UI_PLANE = '1'
     # Two presents in the line: the title records the next frame while ours sends this one
     # (avatarmanz/VIctory-7900XTX#379). Empty texture blocks kept follow the card's headroom
     # instead of up to 4 GiB of them on a 12 GB card (avatarmanz/VIctory-7900XTX#285).
@@ -188,13 +190,10 @@ if ($Safe) {
     # The light stand-in: the air scatters at most 1.5 times the light around (a change of the
     # picture, not of speed).
     $settings.VICTORY_AMBIENT_AIR = '1.5'
-    # The one pool: title memory lies on the card once, in one copy for each GiB of it that windows
-    # and the big title buffers are views of, where each had a copy of its own (unset: as before).
-    # One played run of 2026-11-30, by hand at 1080p: no error, the frame as without it (12.5 ms per
-    # 1,000 draws against 12.6), 2,302 MB of pages held; the card stood at 11,114 MB in use against
-    # a budget of 10,868, so VICTORY_ONE_POOL_MB (3072) is the first thing to lower if it stutters.
-    $settings.VICTORY_ONE_POOL = '1'
-    # Not taken from there: VICTORY_RIPE_BLOCKS=0 (it was in that pair's run; the blocks made ahead
+    # Not set: the one pool (VICTORY_ONE_POOL=1, with -More). Its runs of 2026-11-30 had the frame
+    # as without it and one of them black surfaces; what was written against that
+    # (VICTORY_ONE_POOL_KEEP_ROOM) is not played yet.
+    # Not taken from VIctory-NVIDIA's launcher: VICTORY_RIPE_BLOCKS=0 (it was in that pair's run; the blocks made ahead
     # are there since a page fault lost the device in runs n08 and n11, so they stay: 12),
     # VICTORY_TEXTURE_ROOM_PERCENT with frame generation (VICTORY_FRAMEGEN_ROOM_MB keeps that room
     # here), its memory switches (VICTORY_SLOT_EVICT, VICTORY_ALLOCATOR_TRIM, VICTORY_BUDGET_PACK:

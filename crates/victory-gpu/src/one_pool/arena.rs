@@ -508,8 +508,8 @@ impl Pool {
     }
 }
 
-/// `VICTORY_ONE_POOL=1` (off by default; `scripts\play.ps1` sets it, `-Safe`
-/// leaves it out): title memory takes its card side from the run's pool.
+/// `VICTORY_ONE_POOL=1` (off by default, and `scripts\play.ps1` does not
+/// set it): title memory takes its card side from the run's pool.
 /// Each buffer of the pool has one copy of its GiB of title memory, and
 /// windows and the title buffers that get a copy on the card are views of it
 /// (the module's notes). `2` and `3`, the numbers of the steps the pool was

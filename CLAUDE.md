@@ -98,7 +98,7 @@ The data flow:
   thread, card steps, landing, traffic, and the F1 menu and F3 panel in `menu.rs` and `panel.rs`),
   `list/thin.rs` the recorded-not-executed list calls,
   `one_pool/` the one copy of title memory on the card that windows and big title buffers are
-  views of (`VICTORY_ONE_POOL=1`, set by `play.ps1`; unset, every buffer and window has its own copy),
+  views of (`VICTORY_ONE_POOL=1`, not set by `play.ps1`; unset, every buffer and window has its own copy),
   `replay/` the frame recorder and replayer, `ambient.rs` the stand-in for
   ray-traced light, `streamline.rs` DLSS and frame generation, and `port_descriptors.rs` the
   descriptor heap synced from the slots the title's patched stores mark
