@@ -1372,11 +1372,11 @@ mod tests {
     }
 
     /// With the one pool (`VICTORY_ONE_POOL=1`, `crate::one_pool::arena`):
-    /// title memory that is no buffer's gets windows whose card side is the
-    /// memory's place in the pool's buffer. A window shows the title's bytes
-    /// there; a second window over the same pages shares the buffer and the
-    /// place, so what goes up through one is what the other's place holds,
-    /// with no send of its own.
+    /// title memory that is no buffer's gets windows that are views of the
+    /// pool's copy of its GiB, at the memory's place in the pool's buffer. A
+    /// window shows the title's bytes there; a second window over the same
+    /// pages shares the buffer, the place and the copy, so what goes up
+    /// through one is what the other's place holds, with no send of its own.
     ///
     /// On the software adapter with `VICTORY_D3D12_WARP=1`.
     #[test]
@@ -1457,46 +1457,10 @@ mod tests {
         lists.push(list);
         assert_eq!(read(256), [0xa7; 256], "the second window shows what the title wrote");
         assert_eq!(read(512), [0xa7; 256], "and so does the first one's place: the bytes are there once");
-        // With `VICTORY_ONE_POOL=2`: no CPU's side of their own, and what the
-        // second window sent of the page the first one does not send again.
-        // With `VICTORY_ONE_POOL=3` the two are views of one copy.
-        if !std::sync::Arc::ptr_eq(&first.state(), &first) {
-            assert!(std::sync::Arc::ptr_eq(&first.state(), &second.state()), "one copy for the GiB");
-            assert_eq!(first.state().span().0, start as u64 & !((1 << 30) - 1));
-        }
-        assert_eq!(first.sends_title(), crate::one_pool::arena::direct());
-        assert_eq!(second.sends_title(), crate::one_pool::arena::direct());
-        if crate::one_pool::arena::direct() && !std::sync::Arc::ptr_eq(&first, &second) {
-            let spared = crate::one_pool::arena::spared_now();
-            let list = host.new_list().unwrap();
-            first.refresh(&list, page, 1 << 16);
-            read_out(&list, &first, AT, 256, (&out, 1024));
-            list.close();
-            host.execute_own(&list);
-            settle_now(WHY_SYNC);
-            lists.push(list);
-            assert_eq!(read(1024), [0xa7; 256]);
-            assert!(
-                crate::one_pool::arena::spared_now() > spared,
-                "the page went up through the second window: the first one has nothing to send of it"
-            );
-            // The title writes again: the first window sends, and the
-            // second one's place has it.
-            title[AT..AT + 256].fill(0x3c);
-            let list = host.new_list().unwrap();
-            first.refresh(&list, page, 1 << 16);
-            // SAFETY: an open list; live buffers, the ranges in them.
-            unsafe {
-                list.list.CopyBufferRegion(&out, 1280, &second.buffer, second.card_at(AT), 256);
-                list.list
-                    .ResourceBarrier(&[transition(&second.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
-            }
-            list.close();
-            host.execute_own(&list);
-            settle_now(WHY_SYNC);
-            lists.push(list);
-            assert_eq!(read(1280), [0x3c; 256], "what the title wrote went up from title memory itself");
-        }
+        // The two are views of one copy: the pool's own of their GiB.
+        assert!(!std::sync::Arc::ptr_eq(&first.state(), &first), "a window in the pool is a view of the pool's copy");
+        assert!(std::sync::Arc::ptr_eq(&first.state(), &second.state()), "one copy for the GiB");
+        assert_eq!(first.state().span().0, start as u64 & !((1 << 30) - 1));
         // A window in the next cell lies in the same buffer, one cell on.
         let third = crate::shadow::find((start + CELL + 64) as u64, 64).expect("a window");
         assert!(third.in_pool());

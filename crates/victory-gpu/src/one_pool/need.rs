@@ -1,6 +1,6 @@
 //! Landing by need: what shaders wrote comes back to title memory only where
 //! the title's CPU touches it (`VICTORY_ONE_POOL_LAND_BY_NEED=1`; off by
-//! default, and only for the pool's own copies, `VICTORY_ONE_POOL=3`, with the
+//! default, and only for the pool's own copies, `VICTORY_ONE_POOL=1`, with the
 //! relay).
 //!
 //! Every piece of 64 KiB a submission's shaders changed is fetched from the

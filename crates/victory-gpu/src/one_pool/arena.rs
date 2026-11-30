@@ -35,53 +35,15 @@
 //! shortcut: heaps and buffers are never given back to the card. A pool that
 //! was full once keeps its bytes.
 //!
-//! **Who is in it.** With `VICTORY_ONE_POOL=1` a window of title memory
-//! outside buffers (`shadow::loose`) takes its card side from the run's
-//! pool ([`window`]): the CPU's side stays a buffer of the window's own in
-//! the PC's memory, filled from title memory and sent up before each
-//! submission as for a window on the card (`VICTORY_CARD_WINDOWS_MB`), but
-//! what shaders read is the window's place in the pool's buffer, and two
-//! windows over the same pages have those pages on the card once. A window
-//! the pool has no room for (`VICTORY_ONE_POOL_MB`, 1024 by default, and
-//! never past eight tenths of the card's budget, as windows on the card)
-//! goes on as it does without the switch. Title buffers, views off their
-//! elements and memory by address are not in it yet.
-//!
-//! **`VICTORY_ONE_POOL=2`: no CPU's side, and one send for a page.** Played
-//! with `=1` on 2026-11-29 the pool saved card memory and no work: every
-//! window was still filled from title memory into a buffer of its own and
-//! sent up from there, and windows over the same pages each sent the same
-//! bytes (56 MB copied and 28.5 MB sent a frame, against 35 and 12.6 without
-//! the pool). With `=2`:
-//!
-//! - a window in the pool has no buffer in the PC's memory. Its CPU's side
-//!   is title memory itself: a refresh only notes which parts the title
-//!   wrote, and the send before the submission takes those parts out of
-//!   title memory into the submission's own memory (`host::send`), with the
-//!   copy that reads pages that are not there as zeros. One copy of the
-//!   bytes on the CPU, as for a window in the PC's memory, and none of the
-//!   window's size kept;
-//! - the pool keeps, for every page, the write-watch asking after which it
-//!   last went up ([`Held::taken`]), and the windows over a page share it:
-//!   what one window sent, the next one over the same page does not send
-//!   again, since the bytes lie in the same place.
-//!
-//! It needs the sends to go through the submission's own memory
-//! (`VICTORY_SEND_OWN`, on by default); without that the pool is as with
-//! `=1`.
-//!
-//! **`VICTORY_ONE_POOL=3`: the pool's buffer is the copy.** With `=1` and
-//! `=2` every window is still a copy of its own that happens to lie in a
-//! shared buffer: each knows only its own shader writes, and a title buffer
-//! could not be put in beside them without one copy's sends going over what
-//! another's shaders wrote. With `=3` each buffer of the pool has one copy
-//! of its GiB of title memory (`Shadow::arena`), with one CPU's side
-//! (address space for the GiB, memory under the pages held), one note per
-//! page of what went up, one list of the ranges shaders are writing and one
-//! set of hashes of what is on the card. A window, and a title buffer of
-//! the size that gets a copy on the card and begins on a page, is a view of
-//! that copy: it has its bounds and its place, and what is asked of it it
-//! asks of the copy. So:
+//! **Who is in it** (`VICTORY_ONE_POOL=1`). Each buffer of the run's pool
+//! has one copy of its GiB of title memory (`Shadow::arena`), with one CPU's
+//! side (address space for the GiB, memory under the pages held), one note
+//! per page of what went up, one list of the ranges shaders are writing and
+//! one set of hashes of what is on the card. A window of title memory
+//! outside buffers (`shadow::loose`, [`window`]), and a title buffer of the
+//! size that gets a copy on the card and begins on a page ([`buffer`]), is a
+//! view of that copy: it has its bounds and its place, and what is asked of
+//! it it asks of the copy. So:
 //!
 //! - title memory lies on the card once and in the PC's memory once,
 //!   whatever buffers and windows the title lays over it;
@@ -90,6 +52,28 @@
 //!   beside them put in as for any copy on the card;
 //! - a title buffer needs no buffer made for it on the card or in the PC's
 //!   memory: its pages get tiles.
+//!
+//! What the pool has no room for (`VICTORY_ONE_POOL_MB`, and never past the
+//! share of the card's budget such a copy may take) goes on as it does
+//! without the switch, in a copy of its own; so do title buffers that do not
+//! begin on a page or are too small for a copy on the card, and views off
+//! their elements. With `VICTORY_ONE_POOL_ADDRESSES=1` memory found by
+//! address has its pages here too ([`page`]).
+//!
+//! The copies send out of their CPU's side into a submission's own memory
+//! (`VICTORY_SEND_OWN`, on by default; `crate::host::sends_title`): they
+//! have no buffer the card could copy from. Without that there is no pool.
+//!
+//! How it came to this: the pool was built in steps that were values of the
+//! switch. At the first a window was a copy of its own whose card side lay
+//! in the pool's buffer (played 2026-11-29: card memory saved and no work,
+//! 56 MB copied and 28.5 MB sent a frame against 35 and 12.6 without the
+//! pool, since every window still filled and sent its own bytes); at the
+//! second it had title memory for its CPU's side, and the windows over a
+//! page shared one note of what went up. Neither could take a title buffer
+//! in beside the windows without one copy's sends going over what another's
+//! shaders wrote, which is why the buffer became the copy. Both are gone
+//! from the code; `2` and `3` are read as `1`.
 //!
 //! Pages of a title buffer that is released go back to the pool, some
 //! frames later (`LAG`): a submission in the air may still read or write
@@ -100,12 +84,6 @@
 //! is not held.
 //! shortcut: the CPU's side keeps the memory of every page that was ever
 //! held.
-//!
-//! shortcut: what shaders are declared to write in such a window stays on
-//! the card and is not brought back to title memory, as for write-combined
-//! memory with `VICTORY_WC_NO_BACK`: there is no CPU's side to tell the
-//! card's writes from the title's. None was declared in the run above; the
-//! pool's line counts them.
 //!
 //! shortcut: a window in the pool is never let go (`shadow::let_go_idle`
 //! tells an idle window by what holds its buffer, and here that buffer is
@@ -284,10 +262,9 @@ fn heap(device: &ID3D12Device) -> windows::core::Result<ID3D12Heap> {
 struct Inner {
     book: Book,
     /// The buffers made, by the GiB of title address space they are, each
-    /// with its host GPU address and, per page of it, the write-watch asking
-    /// after which the page last went up whole (0: never; [`Held::taken`]),
-    /// and with [`Pool::copies`] the copy of its title memory.
-    arenas: HashMap<u64, (ID3D12Resource, u64, Arc<[AtomicU64]>, Option<Arc<Shadow>>)>,
+    /// with its host GPU address and, with [`Pool::copies`], the copy of its
+    /// title memory.
+    arenas: HashMap<u64, (ID3D12Resource, u64, Option<Arc<Shadow>>)>,
     heaps: Vec<ID3D12Heap>,
     /// Ranges of pages given back and not yet let go ([`Pool::lag`]): first
     /// and last page, and the frame they were given back in.
@@ -305,7 +282,7 @@ pub(crate) struct Pool {
     /// The card gave no buffer or no heap once: nothing more is asked of it.
     dead: std::sync::atomic::AtomicBool,
     /// Whether each buffer has a copy of its title memory that what is held
-    /// is a view of (`VICTORY_ONE_POOL=3`, [`Held::whole`]).
+    /// is a view of ([`Held::whole`]): the run's pool does, a test's need not.
     copies: bool,
     /// Frames a range given back keeps its pages (0: none): submissions in
     /// the air may still read and write them.
@@ -328,22 +305,9 @@ pub(crate) struct Held {
     pub(crate) bias: u64,
     /// The host GPU address of the range's first byte.
     pub(crate) gpu: u64,
-    /// Of the range's buffer, per page: the asking after which it last went
-    /// up ([`Held::taken`]).
-    taken: Arc<[AtomicU64]>,
-    /// With `VICTORY_ONE_POOL=3`: the pool's copy of the GiB of title memory
-    /// the range lies in, which what holds the range is a view of.
+    /// With [`Pool::copies`]: the pool's copy of the GiB of title memory the
+    /// range lies in, which what holds the range is a view of.
     pub(crate) whole: Option<Arc<Shadow>>,
-}
-
-impl Held {
-    /// The write-watch asking after which `page` of title memory (its
-    /// number, `address / PAGE`; one of this range's buffer) last went up to
-    /// the pool whole, 0 if it never did: shared by every window over the
-    /// page, so that what one sent the others do not send again.
-    pub(crate) fn taken(&self, page: u64) -> &AtomicU64 {
-        &self.taken[(page % ARENA_PAGES) as usize]
-    }
 }
 
 impl Drop for Held {
@@ -446,7 +410,7 @@ impl Pool {
         self.settle(&mut inner);
         // The buffer first: nothing is taken if there is none.
         let arena = first / ARENA_PAGES;
-        let (buffer, base, taken, whole) = match inner.arenas.get(&arena) {
+        let (buffer, base, whole) = match inner.arenas.get(&arena) {
             Some(made) => made.clone(),
             None => {
                 let buffer = match super::probe::reserve(device) {
@@ -459,7 +423,6 @@ impl Pool {
                     }
                 };
                 crate::host::name(&buffer, || format!("the one pool: title memory {:#x}+{ARENA:#x}", arena * ARENA));
-                let taken: Arc<[AtomicU64]> = (0..ARENA_PAGES).map(|_| AtomicU64::new(0)).collect();
                 // SAFETY: a live buffer.
                 let gpu = unsafe { buffer.GetGPUVirtualAddress() };
                 let whole = if self.copies {
@@ -473,7 +436,7 @@ impl Pool {
                 } else {
                     None
                 };
-                let made = (buffer, gpu, taken, whole);
+                let made = (buffer, gpu, whole);
                 inner.arenas.insert(arena, made.clone());
                 made
             }
@@ -524,7 +487,7 @@ impl Pool {
             }
         }
         let bias = start % ARENA;
-        Some(Held { pool: self.clone(), first, last, buffer, bias, gpu: base + bias, taken, whole })
+        Some(Held { pool: self.clone(), first, last, buffer, bias, gpu: base + bias, whole })
     }
 
     pub(crate) fn stats(&self) -> Stats {
@@ -544,67 +507,31 @@ impl Pool {
     }
 }
 
-/// `VICTORY_ONE_POOL`: 0 (unset, or anything else) off. 1: windows of title
-/// memory outside buffers take their card side from the run's pool
-/// ([`window`]). 2: such a window has no CPU's side of its own either, and
-/// the windows over a page share what went up of it. 3: each buffer of the
-/// pool has one copy of its title memory, and windows and big title buffers
-/// are views of it (the module's notes).
-fn level() -> u8 {
-    static LEVEL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *LEVEL.get_or_init(|| match std::env::var("VICTORY_ONE_POOL").as_deref().map(str::trim) {
-        Ok("1") => 1,
-        Ok("2") => 2,
-        Ok("3") => 3,
-        _ => 0,
-    })
+/// `VICTORY_ONE_POOL=1` (off by default; `scripts\play.ps1` sets it, `-Safe`
+/// leaves it out): title memory takes its card side from the run's pool.
+/// Each buffer of the pool has one copy of its GiB of title memory, and
+/// windows and the title buffers that get a copy on the card are views of it
+/// (the module's notes). `2` and `3`, the numbers of the steps the pool was
+/// built in, are read as `1`; unset, `0` or anything else: off, and every
+/// title buffer and window has a copy of its own as before.
+pub(crate) fn on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| matches!(std::env::var("VICTORY_ONE_POOL").as_deref().map(str::trim), Ok("1" | "2" | "3")))
 }
 
-/// Frames a title buffer's pages stay with it after it is released, with
-/// `VICTORY_ONE_POOL=3`: the submissions in the air when it went have run
-/// and landed by then (64 lists and two presents may be in the line).
+/// Frames a title buffer's pages stay with it after it is released: the
+/// submissions in the air when it went have run and landed by then (64 lists
+/// and two presents may be in the line).
 const LAG: u64 = 64;
 
-/// Whether windows take their card side from the run's pool.
-pub(crate) fn on() -> bool {
-    level() >= 1
-}
-
-/// Whether a window in the pool has title memory for its CPU's side
-/// (`VICTORY_ONE_POOL=2`).
-pub(crate) fn direct() -> bool {
-    level() == 2
-}
-
-/// Pages of windows that were not sent again because another window over
-/// them had sent them, since the last line ([`spared`]).
-static SPARED: AtomicU64 = AtomicU64::new(0);
-
-/// A refresh found `pages` pages of a window up to date in the pool by
-/// another window's send.
-pub(crate) fn spared(pages: u64) {
-    if pages > 0 {
-        SPARED.fetch_add(pages, Relaxed);
-    }
-}
-
-/// Pages spared so far and not yet reported (tests).
-#[cfg(test)]
-pub(crate) fn spared_now() -> u64 {
-    SPARED.load(Relaxed)
-}
-
 /// The most bytes of the card the run's pool may take
-/// (`VICTORY_ONE_POOL_MB`; 1024 by default, as much as windows on the card
-/// get by `VICTORY_CARD_WINDOWS_MB=auto` on a 12 GB card, whose windows the
-/// pool's stand in for; 3072 with `VICTORY_ONE_POOL=3`, where the copies of
-/// title buffers on the card, 2048 MB at most on that card, are in it too).
+/// (`VICTORY_ONE_POOL_MB`; 3072 by default: the copies of title buffers on
+/// the card, 2048 MB at most on a 12 GB card, and about what windows on the
+/// card got there by `VICTORY_CARD_WINDOWS_MB=auto`, whose windows the pool's
+/// stand in for).
 fn most() -> u64 {
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MOST.get_or_init(|| {
-        let default = if level() >= 3 { 3072 } else { 1024 };
-        std::env::var("VICTORY_ONE_POOL_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(default) << 20
-    })
+    *MOST.get_or_init(|| std::env::var("VICTORY_ONE_POOL_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(3072) << 20)
 }
 
 /// The run's pool, once something asked for it.
@@ -615,31 +542,26 @@ static POOL: std::sync::OnceLock<Arc<Pool>> = std::sync::OnceLock::new();
 static WRITTEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 /// With [`on`]: the window `[start, start + len)` of title memory in the
-/// run's pool, on the host's device and the queue its lists are sent to.
-/// `None` without the switch, without a host that has what copies on the
-/// card take, or when the pool turns it down ([`Pool::hold`]); a heap is
-/// made only while eight tenths of the card's budget are not taken, as for
-/// a window on the card (`shadow::window_room_for`).
+/// run's pool, on the host's device and the queue its lists are sent to, as
+/// a view of the pool's copy of its GiB ([`Held::whole`]). `None` without
+/// the switch, without a host that has what copies on the card take, or
+/// when the pool turns it down ([`Pool::hold`]); a heap is made only while
+/// eight tenths of the card's budget are not taken, as for a window on the
+/// card (`shadow::window_room_for`).
 pub(crate) fn window(start: u64, len: u64) -> Option<Held> {
-    if !on() {
-        return None;
-    }
     take(start, len, 80)
 }
 
-/// With `VICTORY_ONE_POOL=3`: the title buffer `[start, start + len)` in the
-/// run's pool, as a view of the pool's copy of its GiB ([`Held::whole`]).
-/// `None` at the other levels and where [`window`] gives none; a heap is
-/// made only while `hundredths` of the card's budget are not taken (what a
-/// title buffer's copy on the card may take, `shadow::card_room_for`).
+/// With [`on`]: the title buffer `[start, start + len)` in the run's pool,
+/// as a view of the pool's copy of its GiB ([`Held::whole`]). `None` where
+/// [`window`] gives none; a heap is made only while `hundredths` of the
+/// card's budget are not taken (what a title buffer's copy on the card may
+/// take, `shadow::card_room_for`).
 pub(crate) fn buffer(start: u64, len: u64, hundredths: u64) -> Option<Held> {
-    if level() < 3 {
-        return None;
-    }
-    take(start, len, hundredths).filter(|held| held.whole.is_some())
+    take(start, len, hundredths)
 }
 
-/// `VICTORY_ONE_POOL_ADDRESSES=1` (off by default; needs `VICTORY_ONE_POOL=3`):
+/// `VICTORY_ONE_POOL_ADDRESSES=1` (off by default; needs `VICTORY_ONE_POOL=1`):
 /// title memory that translated shaders find by raw address (`crate::memory`:
 /// the ray-tracing structure builder and the programs that walk its
 /// structures, so only with `VICTORY_BVH_BUILDER=1`) has its pages outside
@@ -651,7 +573,7 @@ pub(crate) fn buffer(start: u64, len: u64, hundredths: u64) -> Option<Held> {
 /// one shaders are declared to write through a view, is in an arena as before.
 pub(crate) fn addresses() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| level() >= 3 && std::env::var_os("VICTORY_ONE_POOL_ADDRESSES").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| on() && std::env::var_os("VICTORY_ONE_POOL_ADDRESSES").is_some_and(|v| v == "1"))
 }
 
 /// With [`addresses`]: the 64 KiB page of title memory at `start` in the
@@ -662,42 +584,55 @@ pub(crate) fn page(start: u64) -> Option<Held> {
     if !addresses() {
         return None;
     }
-    take(start, PAGE, 80).filter(|held| held.whole.is_some())
+    take(start, PAGE, 80)
 }
 
 /// The pool's copy of the GiB of title memory `address` lies in, if the pool
 /// has made that GiB's buffer (and has copies).
 pub(crate) fn copy_of(address: u64) -> Option<Arc<Shadow>> {
     let inner = POOL.get()?.inner.lock().unwrap_or_else(|e| e.into_inner());
-    inner.arenas.get(&(address / ARENA)).and_then(|made| made.3.clone())
+    inner.arenas.get(&(address / ARENA)).and_then(|made| made.2.clone())
 }
 
-/// [`window`] and [`buffer`]: the range in the run's pool, which is made at
-/// the first ask.
+/// [`window`], [`buffer`] and [`page`]: the range in the run's pool, which
+/// is made at the first ask that finds what its copies need.
 fn take(start: u64, len: u64, hundredths: u64) -> Option<Held> {
+    if !on() {
+        return None;
+    }
     let host = crate::host::host()?;
     if !host.card_ready() {
         return None;
     }
-    let pool = POOL.get_or_init(|| {
-        // A copy for each buffer only where its sends can be taken out of
-        // its CPU's side (`crate::host::sends_title`): it has no buffer the
-        // card could copy from.
-        let copies = level() >= 3 && crate::host::sends_title();
-        if level() >= 3 && !copies {
-            tracing::warn!("the one pool: VICTORY_ONE_POOL=3 needs VICTORY_SEND_OWN; windows take their card side from it as with 1");
+    let pool = match POOL.get() {
+        Some(pool) => pool,
+        None => {
+            // A copy for each buffer, whose sends are taken out of its
+            // CPU's side into a submission's own memory
+            // (`crate::host::sends_title`): it has no buffer the card could
+            // copy from. Until that can be, nothing is put in the pool.
+            if !crate::host::sends_title() {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| {
+                    tracing::warn!(
+                        "the one pool: VICTORY_ONE_POOL needs VICTORY_SEND_OWN and its pass; until they are there title memory \
+                         has copies of its own as without the switch"
+                    );
+                });
+                return None;
+            }
+            POOL.get_or_init(|| {
+                tracing::info!(
+                    most_mb = most() >> 20,
+                    "the one pool: title memory takes its card side from it (VICTORY_ONE_POOL=1): one copy for each GiB, \
+                     windows and title buffers views of it"
+                );
+                Pool::made(most(), true, LAG)
+            })
         }
-        tracing::info!(
-            most_mb = most() >> 20,
-            level = level(),
-            copies,
-            "the one pool: title memory takes its card side from it (VICTORY_ONE_POOL; 2: windows with no CPU's side of their own; \
-             3: one copy for each GiB, windows and title buffers views of it)"
-        );
-        Pool::made(most(), copies, if copies { LAG } else { 0 })
-    });
+    };
     let room = |bytes: u64| host.video_memory().is_none_or(|[budget, used, ..]| used + bytes <= budget / 100 * hundredths);
-    pool.hold(&host.device, host.queue(), start, len, &room)
+    pool.hold(&host.device, host.queue(), start, len, &room).filter(|held| held.whole.is_some())
 }
 
 /// Shaders are declared to write `len` bytes of a window in the pool
@@ -714,14 +649,11 @@ pub(crate) fn line(frames: f64) {
     };
     let s = pool.stats();
     let [written, written_bytes] = [0, 1].map(|i| WRITTEN[i].swap(0, Relaxed));
-    let spared = SPARED.swap(0, Relaxed);
     let mb = |pages: u64| (pages * PAGE) >> 20;
     tracing::info!(
-        "the one pool (VICTORY_ONE_POOL={}): {} MB of pages held in {} GiB buffers, {} MB of heaps made of at most {} MB \
+        "the one pool (VICTORY_ONE_POOL=1): {} MB of pages held in {} GiB buffers, {} MB of heaps made of at most {} MB \
          (VICTORY_ONE_POOL_MB); since the start {} windows taken, {} turned down for want of room and {} otherwise, \
-         {} calls gave pages their memory in {} us; shaders were declared to write windows in it {:.1} times a frame ({:.2} MB); \
-         {:.1} MB of pages a frame were not sent again because another window over them had sent them (VICTORY_ONE_POOL=2)",
-        level(),
+         {} calls gave pages their memory in {} us; shaders were declared to write windows in it {:.1} times a frame ({:.2} MB)",
         mb(s.held),
         s.arenas,
         mb(s.tiles),
@@ -733,7 +665,6 @@ pub(crate) fn line(frames: f64) {
         s.mapping_us,
         written as f64 / frames,
         written_bytes as f64 / 1e6 / frames,
-        (spared * PAGE) as f64 / 1e6 / frames,
     );
 }
 
@@ -834,10 +765,6 @@ mod tests {
         let b = pool.hold(&device, rig.queue(), b_start, 2 * PAGE, &|_| true).expect("two pages held already");
         assert_eq!(a.buffer, b.buffer, "one buffer for one GiB of title memory");
         assert_eq!(a.gpu - a.bias, b.gpu - b.bias);
-        // One note of what went up for a page, whoever holds it.
-        a.taken(b_start / PAGE).store(7, Relaxed);
-        assert_eq!(b.taken(b_start / PAGE).load(Relaxed), 7);
-        assert_eq!(b.taken(b_start / PAGE + 1).load(Relaxed), 0);
         assert_eq!(pool.stats().held, 6);
         // What goes in through one hold is what the other shows.
         let pattern: Vec<u8> = (0..96u8).map(|i| i.wrapping_mul(29).wrapping_add(3)).collect();

@@ -19,10 +19,20 @@
 //! - [`probe`] (`VICTORY_ONE_POOL_PROBE=1`): what the card's driver makes of a
 //!   reserved buffer that shaders write, and what a tile mapping costs;
 //! - [`arena`]: the buffers themselves, the card memory their pages are given
-//!   and the most of it there may be. With `VICTORY_ONE_POOL=1` the windows of
-//!   title memory outside buffers take their card side from it; everything
-//!   else is as it was. The census and the probe change nothing in how the
-//!   title runs.
+//!   and the most of it there may be. With `VICTORY_ONE_POOL=1` each buffer
+//!   has one copy of its GiB of title memory, and windows of title memory
+//!   outside buffers and the title buffers that get a copy on the card are
+//!   views of it. What the pool has no room for, and every title buffer that
+//!   is small or off a page, has a copy of its own as before;
+//! - [`need`] (`VICTORY_ONE_POOL_LAND_BY_NEED=1`): what shaders wrote comes
+//!   back to title memory only where the title's CPU touches it;
+//! - [`reads`] (`VICTORY_ONE_POOL_READS=1`, diagnostics builds): the count
+//!   that says how often it does;
+//! - constant buffers of tables read where they lie on the card
+//!   (`VICTORY_ONE_POOL_CONSTANTS=1`, [`constants_copy`]), and memory found
+//!   by address in the pool (`VICTORY_ONE_POOL_ADDRESSES=1`, `crate::memory`).
+//!
+//! The census and the probe change nothing in how the title runs.
 
 pub(crate) mod arena;
 pub(crate) mod census;

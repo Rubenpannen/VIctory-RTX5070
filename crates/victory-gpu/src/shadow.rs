@@ -114,23 +114,15 @@ pub(crate) struct Shadow {
     /// and the bytes from the buffer's first byte to `start` (the heap
     /// begins on a 64 KiB line; a title buffer need not).
     place: Option<(windows::Win32::Graphics::Direct3D12::ID3D12Heap, u64)>,
-    /// With the one pool (`crate::one_pool::arena`, `VICTORY_ONE_POOL=1`): a
-    /// window whose card side is its title memory's place in a buffer of
-    /// the pool, not a buffer of its own. `buffer` is that buffer, which
-    /// every window in the same GiB of title memory shares, and the copy's
-    /// first byte lies `bias` bytes into it ([`Shadow::offset`],
-    /// [`Shadow::card_at`]); `gpu` is that byte's address, as for any copy.
-    /// Held here so that the pages keep their memory while the copy lives.
+    /// With the one pool (`crate::one_pool::arena`, `VICTORY_ONE_POOL=1`): of
+    /// a view of the pool's copy (`whole`), the pages it holds there.
+    /// `buffer` is the pool's buffer for its GiB of title memory, which
+    /// everything in that GiB shares, and the view's first byte lies `bias`
+    /// bytes into it ([`Shadow::offset`], [`Shadow::card_at`]); `gpu` is
+    /// that byte's address, as for any copy. Held here so that the pages
+    /// keep their memory while the view lives.
     pooled: Option<crate::one_pool::arena::Held>,
-    /// A window of the one pool with no CPU's side of its own
-    /// (`VICTORY_ONE_POOL=2`): `data` is title memory itself, where the copy
-    /// begins. A refresh copies nothing and notes what the title wrote
-    /// ([`Shadow::copy`]); the send takes those bytes out of title memory
-    /// (`crate::host::send`). Nothing may write through `data`, and nothing
-    /// reads it but with a copy that takes a page that is not there
-    /// (`crate::host::copy_mapped`): the title may free or remap it.
-    direct: bool,
-    /// With `VICTORY_ONE_POOL=3`: this is no copy but a view of one. The
+    /// With the one pool: this is no copy but a view of one. The
     /// copy is the pool's own of the whole GiB of title memory the view
     /// lies in (`whole`, an [`Shadow::arena`]): its CPU's side, what went up
     /// of each page, the ranges shaders are writing, the hashes of what is
@@ -156,8 +148,9 @@ pub(crate) struct Shadow {
 struct Card {
     /// The CPU's side, in the PC's memory: what `data` maps. Title memory
     /// is copied into it as into any copy, and what changed in it goes to
-    /// the card's side before the next submission. None for a window of the
-    /// one pool whose CPU's side is title memory itself (`Shadow::direct`).
+    /// the card's side before the next submission. None for the one pool's
+    /// copy ([`Shadow::arena`]), whose CPU's side is address space of ours:
+    /// what goes up of it is taken into the submission's own memory.
     staging: Option<ID3D12Resource>,
     /// The card side's bytes as they were when the submission's shaders
     /// started, in the card's memory too: made when shader writes are
@@ -795,7 +788,7 @@ pub(crate) fn stale_pages(most: usize, say: &mut dyn FnMut(&Shadow, usize, usize
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut all: Vec<Arc<Shadow>> = buffers_read().values().filter_map(|e| e.shadow.clone()).collect();
     all.extend(LOOSE.read().unwrap_or_else(|e| e.into_inner()).values().cloned());
-    all.retain(|s| s.place.is_none() && !s.direct && s.watched.load(Ordering::Relaxed) == 1);
+    all.retain(|s| s.place.is_none() && s.watched.load(Ordering::Relaxed) == 1);
     all.sort_by_key(|s| s.id);
     let next = NEXT.load(Ordering::Relaxed);
     let turn = all.partition_point(|s| s.id < next);
@@ -3275,9 +3268,7 @@ impl Drop for Shadow {
             CARD_BYTES[0].fetch_sub(self.width(), Ordering::Relaxed);
         }
         if let Some(card) = &mut self.card {
-            if self.pooled.is_some() {
-                // Counted by the pool, in pages; they go back with `pooled`.
-            } else if window {
+            if window {
                 WINDOW_CARD_BYTES.fetch_sub(card.size, Ordering::Relaxed);
             } else {
                 CARD_BYTES[0].fetch_sub(card.size, Ordering::Relaxed);
@@ -3810,12 +3801,6 @@ impl Shadow {
         self.pooled.is_some()
     }
 
-    /// Whether the copy's CPU side is title memory itself (`direct`): what
-    /// goes up of it is read there, with a copy that takes a missing page.
-    pub(crate) fn sends_title(&self) -> bool {
-        self.direct
-    }
-
     /// The copy that holds this one's state: itself, or for a view of the
     /// pool's copy (`whole`) that copy. What a submission plans for the
     /// card's side (the ranges shaders write, their compare, the fetches)
@@ -3997,7 +3982,6 @@ impl Shadow {
             mapped: false,
             place: None,
             pooled: None,
-            direct: false,
             whole: None,
             arena: false,
             committed: Vec::new(),
@@ -4022,22 +4006,10 @@ impl Shadow {
     /// a GPU-side dirty mask would save that if big ranges make it slow.
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         crate::one_pool::census::written(address, len);
-        // shortcut: a window in the one pool shares its pages' bytes on the
-        // card with every other window over them, and only this copy knows
-        // of the write: another window's refresh of a part the title wrote
-        // sends that whole part up, over what shaders wrote in it meanwhile
-        // (this copy would put in only the dwords the title changed). Before
-        // the pool the other window had a copy of its own that never saw
-        // the shader's bytes at all. Counted, to tell whether it happens.
+        // (Counted for the pool's line: a window of the one pool that shaders
+        // are declared to write.)
         if self.pooled.is_some() && self.window {
             crate::one_pool::arena::window_written(len);
-        }
-        // shortcut: with title memory for its CPU's side (`direct`) what
-        // shaders write in such a window stays on the card and does not come
-        // back to title memory: there are no bytes of before to tell the
-        // card's writes from the title's.
-        if self.direct {
-            return;
         }
         // In place the shaders write title memory itself: no snapshot, no
         // compare, nothing to copy back, and no wait on its account.
@@ -4097,7 +4069,7 @@ impl Shadow {
         if let Some(whole) = &self.whole {
             return whole.writing(address, len);
         }
-        if self.place.is_some() || self.direct {
+        if self.place.is_some() {
             return;
         }
         let range = (address, address + len);
@@ -4217,7 +4189,7 @@ impl Shadow {
     /// [`Shadow::copy_back`]; `found`, if given, is the pieces of the range
     /// that differ from the snapshot, found beforehand ([`find_all`]).
     pub(crate) fn copy_back_with(&self, address: usize, len: usize, found: Option<Vec<(usize, usize)>>) -> usize {
-        if self.place.is_some() || self.direct {
+        if self.place.is_some() {
             return 0;
         }
         let snapshot = self.before.lock().unwrap_or_else(|e| e.into_inner());
@@ -4421,7 +4393,7 @@ impl Shadow {
     /// those of one of them (each once), and a range is done with when the
     /// last submission that declared it is ([`Flights`]).
     pub(crate) fn copy_back_done(&self, ranges: &[(usize, usize)]) {
-        if self.place.is_some() || self.direct {
+        if self.place.is_some() {
             return;
         }
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -4979,10 +4951,6 @@ impl Shadow {
         if !*ON.get_or_init(|| std::env::var_os("VICTORY_REFRESH_CHECK").is_some_and(|v| v == "1")) {
             return;
         }
-        // (Title memory for its CPU's side: nothing to compare it with.)
-        if self.direct {
-            return;
-        }
         const SAMPLE: usize = 256;
         // Blocks found differing: how many refreshes in a row.
         static DIFFERING: Mutex<Option<std::collections::HashMap<usize, u32>>> = Mutex::new(None);
@@ -5043,11 +5011,6 @@ impl Shadow {
         // Pages taken before and written since: in the order of their runs.
         let mut again_at: Vec<(usize, u64)> = Vec::new();
         let last = (to - 1) / PAGE;
-        // A window of the one pool with title memory for its CPU's side: the
-        // windows over a page share what went up of it (`Held::taken`), for
-        // the bytes lie in one place on the card and one send is enough.
-        let shared = self.pooled.as_ref().filter(|_| self.direct);
-        let mut spared = 0;
         for page in from / PAGE..=last {
             let write = match writes.peek() {
                 Some(&&(p, w)) if p == page => {
@@ -5057,18 +5020,6 @@ impl Shadow {
                 _ => 0,
             };
             let at = &mut copied[page - base];
-            if let Some(held) = shared {
-                let theirs = held.taken(page as u64).load(Ordering::Relaxed);
-                if theirs > *at {
-                    // (Counted where it saves a send: this window would have
-                    // taken the page, and need not.)
-                    let own = (*at).max(ranged);
-                    if (own == 0 || write > own) && write <= theirs {
-                        spared += 1;
-                    }
-                    *at = theirs;
-                }
-            }
             let taken = (*at).max(ranged);
             if taken == 0 || write > taken {
                 // A page only partly in the range is copied in part: it
@@ -5076,9 +5027,6 @@ impl Shadow {
                 let (start, end) = (self.start as usize, (self.start + self.len) as usize);
                 if (page * PAGE).max(start) >= from && ((page + 1) * PAGE).min(end) <= to {
                     *at = now;
-                    if let Some(held) = shared {
-                        held.taken(page as u64).fetch_max(now, Ordering::Relaxed);
-                    }
                 }
                 // Cut where pages taken before meet pages never taken.
                 let again = taken != 0;
@@ -5100,7 +5048,6 @@ impl Shadow {
         if let Some((first, known)) = run {
             runs.push(((first * PAGE).max(from), ((last + 1) * PAGE).min(to), known));
         }
-        crate::one_pool::arena::spared(spared);
         // The pool's copy is every view's in its GiB: the bytes are taken
         // with its pages' lock let go, or the refreshes of all its views
         // would stand in one line for it. (Two that take the same page at
@@ -5238,10 +5185,6 @@ impl Shadow {
             /// A page of title memory, as read.
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
-        if self.direct {
-            // (No bytes of before to tell changed words by, or an echo.)
-            return self.copy(from, to);
-        }
         let Some(card) = self.card.as_ref().filter(|_| self.changes_only.load(Ordering::Relaxed) || send_changed()) else {
             if known && self.card.is_some() && self.landing.load(Ordering::Acquire) && land_echo() && !crate::host::upcheck::on() {
                 return self.take_landed(from, to);
@@ -5308,15 +5251,6 @@ impl Shadow {
     /// copy, in pages that are held.
     fn copy_held(&self, from: usize, to: usize) -> usize {
         let start = self.start as usize;
-        if self.direct {
-            // The CPU's side is title memory: it holds its bytes already.
-            // They go up from there before the next submission.
-            if from < to {
-                self.changed(from - start, to - start);
-                self.card_changed(from - start, to - start);
-            }
-            return to.saturating_sub(from);
-        }
         // SAFETY: inside the mapping (`from` and `to` are within the buffer).
         let at = unsafe { self.data.add(from - start) };
         if self.card.is_some() && from < to && crate::host::upcheck::on() {
@@ -5413,9 +5347,7 @@ impl Shadow {
             return whole.placed_copy(self.start as usize + from, bytes);
         }
         let _merging = self.merging.write().unwrap_or_else(|e| e.into_inner());
-        if self.direct {
-            // (Title memory is the reference, and has them.)
-        } else if self.card.is_some() {
+        if self.card.is_some() {
             // SAFETY: inside the mapping of the CPU's side, in a range no
             // refresh writes; the lock keeps the landing out.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.add(from), bytes.len()) };
@@ -5435,7 +5367,7 @@ impl Shadow {
     /// at offsets `[at, at + len)` (cut to the copy).
     pub(crate) fn card_held(&self, at: usize, len: usize) -> Vec<u8> {
         let to = (at + len).min(self.len as usize);
-        if self.card.is_none() || self.direct || at >= to {
+        if self.card.is_none() || at >= to {
             return Vec::new();
         }
         // SAFETY: inside the mapping; the caller holds the submission lock,
@@ -5452,8 +5384,8 @@ impl Shadow {
     /// Of a copy in the card's memory: the CPU's side (PC memory), the
     /// card side's bytes from before if made yet, and their size.
     ///
-    /// The CPU's side is none for a window whose CPU side is title memory
-    /// (`direct`): there is no buffer the card could copy from.
+    /// The CPU's side is none for the one pool's copy ([`Shadow::arena`]):
+    /// there is no buffer the card could copy from.
     pub(crate) fn card_sides(&self) -> Option<(Option<&ID3D12Resource>, Option<ID3D12Resource>, u64)> {
         let card = self.card.as_ref()?;
         let before = card.before.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -6284,7 +6216,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
             entry.shadow = Some(Arc::new(shadow));
             return entry.shadow.clone();
         }
-        // With `VICTORY_ONE_POOL=3`, a big one that begins on a page: a view
+        // With `VICTORY_ONE_POOL=1`, a big one that begins on a page: a view
         // of the pool's copy of its GiB of title memory, with nothing of its
         // own but its bounds. (On a page: a view the title makes on it is
         // cut on the same lines as in a buffer of its own.) One the pool has
@@ -6767,25 +6699,18 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         me: std::sync::OnceLock::new(),
         size: len,
     };
-    // With the one pool (`VICTORY_ONE_POOL=1`): the card side is the
-    // window's title memory's own place in a buffer of the pool, which every
-    // window over the same pages shares, and the buffer just made is the
-    // CPU's side, as for a window on the card. Only a window that begins on
-    // a page: our passes' root views begin where the copy does, and a view
-    // made on it is cut on the same lines as in a buffer of its own. One
-    // the pool has no room for goes on as before.
-    let pooled = if cards() && start.is_multiple_of(crate::one_pool::PAGE) {
-        crate::one_pool::arena::window(start, len)
-    } else {
-        None
-    };
-    // And with `VICTORY_ONE_POOL=2` no CPU's side at all: title memory is
-    // it, where the sends can take their bytes there (`crate::host::sends_title`).
-    let direct = pooled.is_some() && crate::one_pool::arena::direct() && crate::host::sends_title();
-    // With `VICTORY_ONE_POOL=3` the window is a view of the pool's copy of
-    // its GiB: nothing of its own but its bounds.
-    if let Some(whole) = pooled.as_ref().and_then(|held| held.whole.clone()) {
-        let held = pooled?;
+    // With the one pool (`VICTORY_ONE_POOL=1`): the window is a view of the
+    // pool's copy of its GiB of title memory, with nothing of its own but
+    // its bounds; every window over the same pages shows the same bytes of
+    // the pool's buffer. Only a window that begins on a page: our passes'
+    // root views begin where the copy does, and a view made on it is cut on
+    // the same lines as in a buffer of its own. One the pool has no room
+    // for goes on as before.
+    if cards()
+        && start.is_multiple_of(crate::one_pool::PAGE)
+        && let Some(held) = crate::one_pool::arena::window(start, len)
+        && let Some(whole) = held.whole.clone()
+    {
         // SAFETY: inside the address space of the copy's CPU side, whose
         // pages under the range the pool gave memory when it was held.
         let data = unsafe { whole.data.add(held.bias as usize) };
@@ -6798,44 +6723,24 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         map.insert((start, len), shadow.clone());
         return Some(shadow);
     }
-    let (buffer, data, card, gpu, pooled) = match pooled {
-        Some(held) if direct => (held.buffer.clone(), start as *mut u8, Some(card_of(None)), held.gpu, Some(held)),
-        pooled => {
-            // The buffer in the PC's memory: the whole copy, or its CPU's side.
-            let (buffer, data) = host()?.shared_buffer(len)?;
-            crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
-            match pooled {
-                Some(held) => (held.buffer.clone(), data, Some(card_of(Some(buffer))), held.gpu, Some(held)),
-                None => {
-                    // With room for windows on the card (`window_card_most`):
-                    // shaders get a buffer there, and the one just made is
-                    // the CPU's side.
-                    let (buffer, card) = match window_card_for(len) {
-                        Some(on_card) => {
-                            crate::host::name(&on_card, || format!("title memory {start:#x}+{len:#x} on the card"));
-                            (on_card, Some(card_of(Some(buffer))))
-                        }
-                        None => (buffer, None),
-                    };
-                    // SAFETY: a live buffer.
-                    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-                    (buffer, data, card, gpu, None)
-                }
-            }
+    // The buffer in the PC's memory: the whole copy, or its CPU's side.
+    let (buffer, data) = host()?.shared_buffer(len)?;
+    crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
+    // With room for windows on the card (`window_card_most`): shaders get a
+    // buffer there, and the one just made is the CPU's side.
+    let (buffer, card) = match window_card_for(len) {
+        Some(on_card) => {
+            crate::host::name(&on_card, || format!("title memory {start:#x}+{len:#x} on the card"));
+            (on_card, Some(card_of(Some(buffer))))
         }
+        None => (buffer, None),
     };
-    tracing::debug!(
-        start = format_args!("{start:#x}"),
-        len,
-        pooled = pooled.is_some(),
-        direct,
-        "loose memory copied to the host"
-    );
+    // SAFETY: a live buffer.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    tracing::debug!(start = format_args!("{start:#x}"), len, "loose memory copied to the host");
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
     shadow.card = card;
-    shadow.pooled = pooled;
-    shadow.direct = direct;
     let shadow = Arc::new(shadow);
     if shadow.card.is_some() {
         carded(&shadow);

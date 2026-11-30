@@ -188,6 +188,12 @@ if ($Safe) {
     # The light stand-in: the air scatters at most 1.5 times the light around (a change of the
     # picture, not of speed).
     $settings.VICTORY_AMBIENT_AIR = '1.5'
+    # The one pool: title memory lies on the card once, in one copy for each GiB of it that windows
+    # and the big title buffers are views of, where each had a copy of its own (unset: as before).
+    # One played run of 2026-11-30, by hand at 1080p: no error, the frame as without it (12.5 ms per
+    # 1,000 draws against 12.6), 2,302 MB of pages held; the card stood at 11,114 MB in use against
+    # a budget of 10,868, so VICTORY_ONE_POOL_MB (3072) is the first thing to lower if it stutters.
+    $settings.VICTORY_ONE_POOL = '1'
     # Not taken from there: VICTORY_RIPE_BLOCKS=0 (it was in that pair's run; the blocks made ahead
     # are there since a page fault lost the device in runs n08 and n11, so they stay: 12),
     # VICTORY_TEXTURE_ROOM_PERCENT with frame generation (VICTORY_FRAMEGEN_ROOM_MB keeps that room

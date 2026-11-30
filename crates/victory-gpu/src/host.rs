@@ -4921,11 +4921,11 @@ fn continues(last: (usize, usize, usize), next: (usize, usize, usize)) -> bool {
         && (d.checked_add(all).is_some_and(|end| end <= s) || s.checked_add(all).is_some_and(|end| end <= d))
 }
 
-/// Whether a copy on the card may have title memory for its CPU's side
-/// (`Shadow::sends_title`, the one pool's windows with `VICTORY_ONE_POOL=2`):
-/// what such a copy sends up is taken out of title memory into the
-/// submission's own memory, so that must be on (`VICTORY_SEND_OWN`) and its
-/// pass made. There is no buffer the card itself could copy from.
+/// Whether a copy on the card may be one with no buffer for its CPU's side
+/// (the one pool's copies, `Shadow::arena`): what such a copy sends up is
+/// taken out of its CPU's side into the submission's own memory, so that
+/// must be on (`VICTORY_SEND_OWN`) and its pass made. There is no buffer the
+/// card itself could copy from.
 pub(crate) fn sends_title() -> bool {
     send::own() && host().is_some_and(send::ready)
 }
