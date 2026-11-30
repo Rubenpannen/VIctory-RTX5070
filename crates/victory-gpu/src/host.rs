@@ -6921,6 +6921,12 @@ impl Host {
             stage.next("submit: title bytes under flights' writes");
             // Behind flights: the title wrote memory that a flight's shaders
             // may write too, and this submission refreshes it. The flights
+            // The view memory its lists refresh, guarded in one go
+            // (`VICTORY_GUARD_BATCH`, `crate::watch::guard_ahead`): the
+            // refreshes then find it published. (From foxhound dd8c48a, Grein.)
+            if crate::watch::guard_batch() {
+                crate::watch::guard_ahead(&guarded_refreshes(runs));
+            }
             // are settled, and the asking made again: the copy-back wrote
             // title memory, which other copies of it must see.
             if upcheck::on() {
@@ -9270,6 +9276,23 @@ fn asked_first_line(frames: f64) {
     let [begun, made_again, more] = [0, 1, 2].map(|i| ASKED_FIRST[i].swap(0, Ordering::Relaxed) as f64 / frames);
     if begun > 0.0 {
         tracing::info!(
+/// The ranges `(start, end)` the steps of `runs` refresh of copies of view
+/// memory, which they guard ([`crate::shadow::Shadow::guarded_copy`]): what
+/// [`crate::watch::guard_ahead`] guards in one go. (From foxhound dd8c48a, Grein.)
+fn guarded_refreshes(runs: &[&HostList]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for list in runs {
+        for step in &list.deferred().copies {
+            if let Step::Refresh(shadow, at, len) = step
+                && shadow.guarded_copy()
+            {
+                out.push((*at, *at + *len));
+            }
+        }
+    }
+    out
+}
+
             "the submissions' asking begun beside their first steps, per frame (VICTORY_ASK_FIRST=1): {begun:.1}, {made_again:.1} \
              made again after flights were waited for, {more:.1} asked for more where it was made before"
         );

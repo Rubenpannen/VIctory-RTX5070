@@ -1790,13 +1790,18 @@ pub(crate) fn wait_spin() -> u64 {
 /// measured here, so the default stays. (The switch from VIctory-NVIDIA
 /// 64d4931, trustno1-coder.)
 fn wide_threads() -> usize {
-    static ASKED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    let asked = *ASKED.get_or_init(|| {
-        let n = std::env::var("VICTORY_WIDE_THREADS").ok()?.trim().parse::<usize>().ok()?.clamp(1, 32);
-        tracing::info!(n, "threads kept for refreshes on several threads (VICTORY_WIDE_THREADS)");
-        Some(n)
-    });
-    asked.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6))
+    // Worked out once: `available_parallelism` asks Windows each time (the process's affinity),
+    // and this is asked several times a batch of refreshes: 0.6 % of the submitting thread's
+    // time there (RTX 4070, Ryzen 5 5600X). (From foxhound e659ba8, Grein.)
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| {
+        let asked =
+            std::env::var("VICTORY_WIDE_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()).map(|n| n.clamp(1, 32));
+        if let Some(n) = asked {
+            tracing::info!(n, "threads kept for refreshes on several threads (VICTORY_WIDE_THREADS)");
+        }
+        asked.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6))
+    })
 }
 
 fn workers() -> &'static Workers {
@@ -3782,6 +3787,12 @@ impl Shadow {
     }
 
     /// Where the byte at offset `at` of the copy lies in `buffer`, the side
+    /// Whether its memory is view memory it guards
+    /// ([`crate::watch::guard_ahead`] takes it). (From foxhound dd8c48a, Grein.)
+    pub(crate) fn guarded_copy(&self) -> bool {
+        self.watched.load(Ordering::Relaxed) == GUARDED
+    }
+
     /// shaders see: `at` itself, but for a window in the one pool
     /// (`pooled`), whose buffer is its whole GiB of title memory. The CPU's
     /// side of a copy always begins with the copy.

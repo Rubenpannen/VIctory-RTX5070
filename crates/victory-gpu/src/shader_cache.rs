@@ -116,6 +116,8 @@ const KEYED: &[&str] = &[
     "VICTORY_NAN_SCRUB",
     // (pixel colour outputs held to +-65024: VIctory-NVIDIA 2e855b0f, Wiktorxd-1)
     "VICTORY_HDR_CLAMP",
+    // (from foxhound 03ab739, readmet3xt-lab: off unless asked for here)
+    "VICTORY_HOST_FLOAT",
     // (constant buffers of tables read as raw bytes through their slots' twins)
     "VICTORY_ONE_POOL_CONSTANTS",
 ];

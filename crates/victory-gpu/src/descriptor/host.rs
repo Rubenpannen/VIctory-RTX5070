@@ -2007,8 +2007,15 @@ pub(crate) const DYNAMIC: u32 = 1 << 18;
 /// takes more of them from the title's slots kept in place (tables past those
 /// are made afresh here anyway), at most half the heap; it was ignored there,
 /// and with the fast settings 1,100-4,800 of 12,000-16,600 tables a frame were
-/// refused, each a dropped draw; 524288 left 0-33 a frame refused. Unset: 2^18,
-/// as before. (From VIctory-NVIDIA a9632bc, trustno1-coder.)
+/// refused, each a dropped draw; 524288 left 0-33 a frame refused.
+/// (From VIctory-NVIDIA a9632bc, trustno1-coder.) Unset: 393,216, which leaves
+/// the title 606,783 slots; 2^18 ran out in play there ("no free dynamic
+/// descriptor slots" minutes before missing and black ground patches, RTX 4070
+/// SUPER), and a recorded walk dropped up to 1,900 draws in five seconds with
+/// 2^18 and none with 393,216, no title slot past 475,711 asked for.
+/// `VICTORY_DYNAMIC_SLOTS=262144`: as before.
+/// (From foxhound 1660515, readmet3xt-lab, after VIctory-NVIDIA d7c2d8a7,
+/// trustno1-coder.)
 fn dynamic_slots(count: u32, null: u32) -> u32 {
     static MOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let most = *MOST.get_or_init(|| {
@@ -2021,7 +2028,7 @@ fn dynamic_slots(count: u32, null: u32) -> u32 {
         static CAPPED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
         return *CAPPED.get_or_init(|| {
             let asked = std::env::var("VICTORY_DYNAMIC_SLOTS").ok().and_then(|v| v.trim().parse::<u32>().ok());
-            let slots = asked.unwrap_or(DYNAMIC).clamp(DYNAMIC, (null / 2).max(DYNAMIC));
+            let slots = (asked.unwrap_or(DYNAMIC + (DYNAMIC >> 1)).clamp(DYNAMIC, (null / 2).max(DYNAMIC)) & !1).min(null);
             if slots != DYNAMIC {
                 tracing::info!(slots, title_in_place = null.saturating_sub(slots), "dynamic view slots on a capped view heap (VICTORY_DYNAMIC_SLOTS)");
             }
@@ -2338,8 +2345,14 @@ impl HostHeap {
         crate::copystat::add(crate::copystat::C::DynamicAsked, 1);
         let first = self.slots.lock().unwrap_or_else(|e| e.into_inner()).take(n);
         let Some(first) = first else {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(n, "no free dynamic descriptor slots: a table is not made"));
+            // Logged at every power of two with its count, not once: how often tables
+            // are refused is what says whether there are slots enough.
+            // (From foxhound 1660515, readmet3xt-lab.)
+            static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let times = REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if times.is_power_of_two() {
+                tracing::warn!(n, times, dynamic = self.dynamic, "no free dynamic descriptor slots: a table is not made");
+            }
             #[cfg(feature = "diagnostics")]
             {
                 use crate::copystat::{C, add};
