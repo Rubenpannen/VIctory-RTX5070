@@ -3737,7 +3737,7 @@ impl HostHeap {
         let desc = if gpu.is_multiple_of(256) && room > 0 {
             D3D12_CONSTANT_BUFFER_VIEW_DESC {
                 BufferLocation: gpu,
-                SizeInBytes: constant_bytes(size).min(room.min(u64::from(u32::MAX & !255)) as u32),
+                SizeInBytes: constant_bytes(size).min(room.min(u64::from(!255u32)) as u32),
             }
         } else {
             D3D12_CONSTANT_BUFFER_VIEW_DESC::default()
