@@ -192,7 +192,7 @@ if ($Safe) {
     $settings.VICTORY_AMBIENT_AIR = '1.5'
     # Not set: the one pool (VICTORY_ONE_POOL=1, with -More). Its runs of 2026-11-30 had the frame
     # as without it and one of them black surfaces; what was written against that
-    # (VICTORY_ONE_POOL_KEEP_ROOM) is not played yet.
+    # (VICTORY_ONE_POOL_KEEP_ROOM=1, off by default too) is not played yet.
     # Not taken from VIctory-NVIDIA's launcher: VICTORY_RIPE_BLOCKS=0 (it was in that pair's run; the blocks made ahead
     # are there since a page fault lost the device in runs n08 and n11, so they stay: 12),
     # VICTORY_TEXTURE_ROOM_PERCENT with frame generation (VICTORY_FRAMEGEN_ROOM_MB keeps that room

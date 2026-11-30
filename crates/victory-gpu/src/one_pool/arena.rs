@@ -545,14 +545,16 @@ static WRITTEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Windows left out of the pool by [`keeps_room`]'s rule, since the start.
 static KEPT_OUT: AtomicU64 = AtomicU64::new(0);
 
-/// `VICTORY_ONE_POOL_KEEP_ROOM=0` takes away the rule [`window`] asks first
-/// (on by default): a window takes room in the pool only while the card
+/// `VICTORY_ONE_POOL_KEEP_ROOM=1` (off by default, at the owner's word of
+/// 2026-11-30: the rule has not been played) has [`window`] ask a rule
+/// first: a window takes room in the pool only while the card
 /// would still be under eight tenths of its budget with the window's bytes
 /// and with what the texture queue leaves free for render targets and for
 /// card copies of title buffers that are not made yet
-/// (`resource::targets_room_kept`, `shadow::card_room_kept`). Off, as
-/// before: a window takes any page the pool has, and the pool makes heaps
-/// for windows up to eight tenths of the budget by what is in use alone.
+/// (`resource::targets_room_kept`, `shadow::card_room_kept`). Off, unset
+/// or `0`: a window takes any page the pool has, and the pool makes heaps
+/// for windows up to eight tenths of the budget by what is in use alone,
+/// as in the runs below.
 ///
 /// A window in the pool is card memory nothing had before the pool (its copy
 /// lay in the PC's memory), and windows come in one burst with the world's
@@ -566,11 +568,11 @@ static KEPT_OUT: AtomicU64 = AtomicU64::new(0);
 /// times were the same with and without. A title buffer in the pool stands
 /// where its copy on the card stood, so buffers are not asked this.
 ///
-/// On a card of 12 GB this leaves nearly every window of the world out
+/// On a card of 12 GB the rule leaves nearly every window of the world out
 /// (they keep their copies in the PC's memory, as without the pool): what
 /// the pool holds there is the title's buffers.
 fn keeps_room() -> bool {
-    crate::toggled!("VICTORY_ONE_POOL_KEEP_ROOM")
+    crate::switch::on("VICTORY_ONE_POOL_KEEP_ROOM")
 }
 
 /// [`keeps_room`]'s rule: whether a window of `bytes` leaves the card under
@@ -706,7 +708,7 @@ pub(crate) fn line(frames: f64) {
     tracing::info!(
         "the one pool (VICTORY_ONE_POOL=1): {} MB of pages held in {} GiB buffers, {} MB of heaps made of at most {} MB \
          (VICTORY_ONE_POOL_MB); since the start {} windows taken, {} turned down for want of room and {} otherwise, \
-         {} windows left out for the room the card keeps (VICTORY_ONE_POOL_KEEP_ROOM=0: not asked), \
+         {} windows left out for the room the card keeps (VICTORY_ONE_POOL_KEEP_ROOM=1; unset: not asked), \
          {} calls gave pages their memory in {} us; shaders were declared to write windows in it {:.1} times a frame ({:.2} MB)",
         mb(s.held),
         s.arenas,
