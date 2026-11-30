@@ -515,6 +515,14 @@ impl Pool {
             self.counted[4].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
         }
         self.counted[0].fetch_add(1, Relaxed);
+        drop(inner);
+        // A page that got a tile now: the tile holds what its last page left
+        // there, whatever the copy's notes say went up (`Shadow::page_mapped`).
+        if let Some(whole) = &whole {
+            for &(page, _) in &fresh {
+                whole.page_mapped((page % ARENA_PAGES) * PAGE);
+            }
+        }
         let bias = start % ARENA;
         Some(Held { pool: self.clone(), first, last, buffer, bias, gpu: base + bias, taken, whole })
     }
@@ -629,6 +637,39 @@ pub(crate) fn buffer(start: u64, len: u64, hundredths: u64) -> Option<Held> {
         return None;
     }
     take(start, len, hundredths).filter(|held| held.whole.is_some())
+}
+
+/// `VICTORY_ONE_POOL_ADDRESSES=1` (off by default; needs `VICTORY_ONE_POOL=3`):
+/// title memory that translated shaders find by raw address (`crate::memory`:
+/// the ray-tracing structure builder and the programs that walk its
+/// structures, so only with `VICTORY_BVH_BUILDER=1`) has its pages outside
+/// title buffers in the pool, each at its own place in the pool's copy of its
+/// GiB, where it had pages in arenas of 64 MiB with copies of their own. The
+/// bytes a window shows are then the bytes found by address. Every copy of a
+/// GiB that has such a page sends up only the dwords the title changed, for
+/// all its views (`Shadow::keep_stores`). A page the pool has no room for, or
+/// one shaders are declared to write through a view, is in an arena as before.
+pub(crate) fn addresses() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| level() >= 3 && std::env::var_os("VICTORY_ONE_POOL_ADDRESSES").is_some_and(|v| v == "1"))
+}
+
+/// With [`addresses`]: the 64 KiB page of title memory at `start` in the
+/// run's pool, for `crate::memory`, with the pool's copy of its GiB
+/// ([`Held::whole`]). `None` without the switch and where [`buffer`] gives
+/// none.
+pub(crate) fn page(start: u64) -> Option<Held> {
+    if !addresses() {
+        return None;
+    }
+    take(start, PAGE, 80).filter(|held| held.whole.is_some())
+}
+
+/// The pool's copy of the GiB of title memory `address` lies in, if the pool
+/// has made that GiB's buffer (and has copies).
+pub(crate) fn copy_of(address: u64) -> Option<Arc<Shadow>> {
+    let inner = POOL.get()?.inner.lock().unwrap_or_else(|e| e.into_inner());
+    inner.arenas.get(&(address / ARENA)).and_then(|made| made.3.clone())
 }
 
 /// [`window`] and [`buffer`]: the range in the run's pool, which is made at

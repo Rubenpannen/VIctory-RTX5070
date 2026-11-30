@@ -3878,6 +3878,35 @@ impl Shadow {
         true
     }
 
+    /// Whether this is the pool's copy of a GiB of title memory
+    /// ([`Shadow::arena`]), not a view of it or a copy of its own.
+    pub(crate) fn is_arena(&self) -> bool {
+        self.arena
+    }
+
+    /// Of the pool's copy: the page at offset `at` was just given a tile of
+    /// the card's memory, for the first time or again after its holds went.
+    /// The tile holds what its last page left there, and the copy's notes
+    /// may say the page went up already (they outlive the tile): where they
+    /// do, or where what goes up is only what differs from the CPU's side
+    /// (a snapshot is kept, [`Shadow::keep_stores`]), the page goes up
+    /// whole as the CPU's side has it. A page never taken goes up whole at
+    /// its first refresh anyway.
+    pub(crate) fn page_mapped(&self, at: u64) {
+        let Some(card) = self.card.as_ref().filter(|_| self.arena) else {
+            return;
+        };
+        let at = at as usize;
+        if at + PAGE > self.len as usize {
+            return;
+        }
+        let known = self.copied.lock().unwrap_or_else(|e| e.into_inner()).get(at / PAGE).is_some_and(|&taken| taken != 0);
+        let compared = self.changes_only.load(Ordering::Relaxed) || card.before.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if known || compared {
+            self.card_changed(at, at + PAGE);
+        }
+    }
+
     /// Of the pool's copy: the parts of title memory `[from, to)` (inside
     /// the copy) whose pages are held, so that its CPU's side has memory
     /// there. The copy is every copy on the card that holds any address of
@@ -4808,6 +4837,19 @@ impl Shadow {
         if from >= to {
             return 0;
         }
+        // An ask of the pool's copy's own (`crate::memory`'s pages in it),
+        // not a view's: only where its pages are held. Its CPU's side has no
+        // memory elsewhere, and a page marked taken there would not go up
+        // when a view comes to hold it.
+        if self.arena && std::ptr::eq(self, ask) {
+            return self.held_runs(from, to).into_iter().map(|(a, b)| self.update_in(ask, a, b)).sum();
+        }
+        self.update_in(ask, from, to)
+    }
+
+    /// [`Shadow::update_for`] of `[from, to)`, which lies in the copy (and,
+    /// of the pool's copy, in pages that are held).
+    fn update_in(&self, ask: &Shadow, from: usize, to: usize) -> usize {
         let mut busy: Vec<(usize, usize)> = self
             .pending
             .lock()
@@ -4903,6 +4945,13 @@ impl Shadow {
                     add(C::Unchanged, (to - from).saturating_sub(copied) as u64);
                 }
                 return copied;
+            }
+            // An ask of the pool's copy's own (`crate::memory`'s pages): a
+            // page that is not watched does not make its GiB so, and what
+            // the title has there is compared with what was last taken, not
+            // copied over what shaders stored (`Shadow::keep_stores`).
+            if self.arena && std::ptr::eq(self, ask) {
+                return self.take(from, to, true);
             }
             ask.watched.store(NOT_WATCHED, Ordering::Relaxed);
         }
@@ -6610,6 +6659,20 @@ fn committed_reach(from: u64, limit: u64) -> u64 {
 
 /// Copies of title memory outside buffers, by (start, length).
 static LOOSE: std::sync::RwLock<BTreeMap<(u64, u64), Arc<Shadow>>> = std::sync::RwLock::new(BTreeMap::new());
+
+/// Whether shaders were ever declared to write a window of title memory
+/// outside buffers that lies over any of `[address, address + len)`: what
+/// they store there is brought back to title memory.
+pub(crate) fn window_written_over(address: u64, len: u64) -> bool {
+    // (No window is as long as a buffer of the pool.)
+    const LONGEST: u64 = crate::one_pool::ARENA;
+    let end = address.saturating_add(len.max(1));
+    let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+    map.range(..(end, 0))
+        .rev()
+        .take_while(|(key, _)| key.0 + LONGEST > address)
+        .any(|(key, shadow)| key.0 + key.1 > address && shadow.written())
+}
 
 fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Shadow>> {
     let (cell, _) = window_of(address, end, WINDOW);
