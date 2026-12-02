@@ -50,7 +50,7 @@ pub(crate) struct Host {
     /// no sampler heap ([`fallback_heaps`]).
     fallback_view: OnceLock<Option<ID3D12DescriptorHeap>>,
     fallback_sampler: OnceLock<Option<ID3D12DescriptorHeap>>,
-    /// With [`relay_copy`]: the card's copy queue and the list for it, made
+    /// With the relay: the card's copy queue and the list for it, made
     /// once ([`Host::relay_copying`]); `None` inside if they could not be.
     relay_copying: OnceLock<Option<(Prelude, ID3D12CommandQueue)>>,
 }
@@ -5855,7 +5855,7 @@ impl Host {
         }
     }
 
-    /// With [`relay_copy`]: the card's copy queue and the list that goes to
+    /// With the relay: the card's copy queue and the list that goes to
     /// it, for the fetches of [`Host::relay_card_back`]; `None` if they could
     /// not be made (said once), and the fetches go to the drawing queue.
     /// Made once, by whoever asks first: the thread that lands flights at
@@ -5890,27 +5890,10 @@ impl Host {
 
     /// The relay's own list, fence, event for [`Host::relay_card_back`].
     fn make_relay_fetch(&self) -> Option<RelayFetch> {
-        // SAFETY: plain object creation.
-        let copying = unsafe {
-            (|| -> windows::core::Result<(Prelude, ID3D12CommandQueue)> {
-                let allocator: ID3D12CommandAllocator = self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY)?;
-                let list: ID3D12GraphicsCommandList =
-                    self.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &allocator, None)?;
-                list.Close()?;
-                let queue: ID3D12CommandQueue = self.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
-                    Type: D3D12_COMMAND_LIST_TYPE_COPY,
-                    Priority: D3D12_COMMAND_QUEUE_PRIORITY_HIGH.0,
-                    ..Default::default()
-                })?;
-                Ok(((allocator, list), queue))
-            })()
-        };
-        let (list, queue) = match copying {
-            Ok((list, queue)) => (list, Some(queue)),
-            Err(e) => {
-                tracing::warn!(error = %e, "no copy queue: what shaders wrote to the card's memory is fetched on the drawing queue");
-                (self.make_prelude()?, None)
-            }
+        // (The copy queue `split_send` asked about: `Host::relay_copying`.)
+        let (list, queue) = match self.relay_copying() {
+            Some((list, queue)) => (list.clone(), Some(queue.clone())),
+            None => (self.make_prelude()?, None),
         };
         // SAFETY: plain objects of our own.
         unsafe {
@@ -8370,6 +8353,16 @@ impl HostList {
             return;
         }
         crate::texback::want(&mut self.deferred().back_wanted, resource);
+    }
+
+    /// A draw into or a clear of title render target `resource`: if it is the
+    /// phone camera's photo target ([`crate::texback::render_target_wanted`]),
+    /// the list copies it when it closes, as one a shader writes through
+    /// unordered access. (From lobomfz/VIctory-xmem cca86c9, Spel0.)
+    pub(crate) fn render_target_written(&self, resource: crate::object::This) {
+        if crate::texback::render_target_wanted(resource) {
+            crate::texback::want(&mut self.deferred().back_wanted, resource);
+        }
     }
 
     /// Before the list closes: the textures its shaders wrote that are copied

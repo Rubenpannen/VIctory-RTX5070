@@ -4,10 +4,10 @@
 //! submission while [`sender`] sends this one. A file of its own: `host.rs`
 //! nears the asset policy's 640 KiB a file.
 //!
-//! Only with the sends taken at preparing (`send::own`, which is so unless
-//! `VICTORY_SEND_OWN=0`); without it the switch does nothing. The relay's
-//! second stage and its fetches on the copy queue, which it also needs, are
-//! the code's only way since 2026-12-02. The copy queue
+//! Only with the relay (`relay`: not with `VICTORY_KEEP_SNAPSHOTS=1`,
+//! `VICTORY_LATE_WAIT=0` or `VICTORY_GPU_TIMING`) and the sends taken at
+//! preparing (`send::own`, which is so unless `VICTORY_SEND_OWN=0`); without
+//! either the switch does nothing. The copy queue
 //! must really be there ([`Host::relay_copying`]): if the card gave none, the
 //! fetches go to the drawing queue, and one of those takes every flight in
 //! the line as given to the queue already (`line().target`, `QUEUE_ORDER`),
@@ -80,6 +80,7 @@ pub(super) fn split_send() -> bool {
     // it here, before the first submission is published, and the answer
     // stays (the thread that lands flights takes the same one).
     *ASKED.get_or_init(|| crate::switch::on("VICTORY_SUBMIT_SPLIT"))
+        && relay()
         && send::own()
         && !upq::on()
         && HOST.get().and_then(|host| host.as_ref()).is_some_and(|host| host.relay_copying().is_some())

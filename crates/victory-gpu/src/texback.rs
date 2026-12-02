@@ -1,17 +1,23 @@
-//! Textures shaders write that the title's own code then reads on the CPU.
-//! On the console the CPU and the GPU share memory, so what a compute pass
-//! stores into a texture is in title memory for the CPU to read. Here it stays
-//! in the texture's host copy. The title's ocean is one: its wave passes write
-//! a 256x256 height map (R32_FLOAT) and a displacement map (R32G32_FLOAT), and
-//! its CPU code samples both, which is what boats float on; it read memory
-//! nothing had written, and boats sank.
+//! Textures the GPU writes that the title's own code then reads on the CPU.
+//! On the console the CPU and the GPU share memory, so what a compute pass or
+//! a draw stores into a texture is in title memory for the CPU to read. Here
+//! it stays in the texture's host copy. The title's ocean is one: its wave
+//! passes write a 256x256 height map (R32_FLOAT) and a displacement map
+//! (R32G32_FLOAT), and its CPU code samples both, which is what boats float
+//! on; it read memory nothing had written, and boats sank. The phone camera's
+//! photo is another: it is drawn into a 960x536 linear RGBA8 target, and the
+//! title's CPU encodes the gallery's JPEG from that texture's title memory;
+//! it read zeros and saved black photos (from lobomfz/VIctory-xmem cca86c9,
+//! Spel0).
 //!
 //! For textures of the kinds in `VICTORY_TEXTURE_BACK` (comma-separated
 //! `<width>x<height>f<format>`; unset or `1`: the four water formats found by
-//! the upstream trace; `0`: none), a list in which shaders write one copies it
-//! into a read-back buffer of ours when it closes, and once the list has run
-//! the texels are tiled into the texture's title memory in the console's
-//! layout, as the console's GPU would have left them.
+//! the upstream trace and the photo target; `0`: none), a list in which
+//! shaders write one, or which draws into or clears the photo target
+//! ([`render_target_wanted`]), copies it into a read-back buffer of ours when
+//! it closes, and once the list has run the texels are tiled into the
+//! texture's title memory in the console's layout, as the console's GPU would
+//! have left them.
 //!
 //! shortcut: by kind, not by texture: textures of those kinds the title never
 //! reads are copied back too (about a megabyte per such list). The copy shows
@@ -29,7 +35,9 @@ use crate::object::This;
 fn kinds() -> &'static [(u64, u32, u32)] {
     static KINDS: OnceLock<Vec<(u64, u32, u32)>> = OnceLock::new();
     KINDS.get_or_init(|| {
-        const DEFAULT: &str = "256x256f41,256x256f16,64x64f16,128x128f36";
+        // The water's four compute-written kinds, and the phone camera's
+        // photo target.
+        const DEFAULT: &str = "256x256f41,256x256f16,64x64f16,128x128f36,960x536f28";
         let list = match std::env::var("VICTORY_TEXTURE_BACK").as_deref() {
             Ok("1") | Err(_) => DEFAULT.to_owned(),
             Ok(spec) => spec.to_owned(),
@@ -43,7 +51,7 @@ fn kinds() -> &'static [(u64, u32, u32)] {
             })
             .collect();
         if !kinds.is_empty() {
-            tracing::info!(?kinds, "textures of these kinds that shaders write are copied back into title memory (VICTORY_TEXTURE_BACK)");
+            tracing::info!(?kinds, "textures of these kinds are copied back into title memory (VICTORY_TEXTURE_BACK)");
         }
         kinds
     })
@@ -54,6 +62,17 @@ pub(crate) fn wanted(resource: This) -> bool {
     let kinds = kinds();
     !kinds.is_empty()
         && crate::resource::texture_kind(resource).is_some_and(|k| kinds.contains(&k))
+}
+
+/// Whether title render target `resource` is the phone camera's photo target:
+/// a single-sample, one-level, linear RGBA8 texture of 960x536, which the
+/// title draws the photo into before its CPU encodes it from title memory.
+/// Only that one: copying every drawn target of a listed kind back would cost
+/// a read-back for each list that draws into one.
+pub(crate) fn render_target_wanted(resource: This) -> bool {
+    const PHOTO: (u64, u32, u32) = (960, 536, 28);
+    kinds().contains(&PHOTO)
+        && crate::resource::linear_render_target_kind(resource) == Some(PHOTO)
 }
 
 /// An outstanding write to a specific allocation. Mapping and resource
@@ -393,6 +412,13 @@ fn writer() -> Option<&'static Writer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_phone_photo_target_is_copied_back() {
+        if std::env::var_os("VICTORY_TEXTURE_BACK").is_none() {
+            assert!(kinds().contains(&(960, 536, 28)));
+        }
+    }
 
     #[test]
     fn only_readbacks_for_changed_allocations_are_invalidated() {

@@ -100,8 +100,12 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
                 record[2] = 0;
             }
             asked = record[0];
-            record[1] = min(record[1], 1u);
-            record[2] = min(record[2], 1u);
+            // The counts after the first mean nothing: (n, 0, 0) runs as
+            // (n, 1, 1), as in the clamp of one execution (`super`; from
+            // lobomfz/VIctory-xmem 39a15b3, zeex64, after ReVIctory f165475).
+            bool one = record[0] > 0;
+            record[1] = one ? 1u : min(record[1], 1u);
+            record[2] = one ? 1u : min(record[2], 1u);
             cost = record[0] * record[1] * record[2] * 128u;
         }
         cost *= job.x >> 16;

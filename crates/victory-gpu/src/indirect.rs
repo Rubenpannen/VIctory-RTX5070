@@ -151,7 +151,17 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             g = uint3(0, 0, 0);
         }
         asked = g.x;
-        g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));
+        // A record is its first count alone, run as (x, 1, 1) whatever the
+        // other two words hold, as a direct mesh dispatch always has
+        // (`crate::draw` `dispatch_mesh`). Most records are (n, 1, 1), but
+        // those the terrain tessellation counts itself are (n, 0, 0), the
+        // literal record of the console's DISPATCH_MESH_X (a count, two
+        // reserved words, the payload's address): multiplied out they drew
+        // nothing, and beaches were shaded black. (0, y, z) stays empty.
+        // (From lobomfz/VIctory-xmem 39a15b3, zeex64, after ReVIctory
+        // f165475; there behind VICTORY_MESH_ONE_DIM.)
+        bool one = g.x > 0;
+        g = uint3(min(g.x, 65535u), one ? 1u : min(g.y, 1u), one ? 1u : min(g.z, 1u));
         cost = g.x * g.y * g.z * 128u;
         groups = g;
     }
@@ -2578,7 +2588,10 @@ void main(uint3 g : SV_GroupID) {
         let total = (STRIDE * RECORDS) as usize;
         let mut src = vec![0xffu8; total];
         for (i, groups) in filled.into_iter().enumerate() {
-            let words = [groups, 1, 1, 0xAB00 + i as u32];
+            // The last as the terrain tessellation stores its own: (n, 0,
+            // 0), which runs as (n, 1, 1).
+            let rest = u32::from(i != 2);
+            let words = [groups, rest, rest, 0xAB00 + i as u32];
             for (w, word) in words.into_iter().enumerate() {
                 let at = i * STRIDE as usize + w * 4;
                 src[at..at + 4].copy_from_slice(&word.to_le_bytes());

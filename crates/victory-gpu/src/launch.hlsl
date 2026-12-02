@@ -50,7 +50,12 @@ void main() {
         if (asked.x > 65535u) {
             asked = uint3(0, 0, 0);
         }
-        g = uint3(asked.x, min(asked.y, 1u), min(asked.z, 1u));
+        // The counts after the first mean nothing, as in the clamp
+        // (`indirect.rs`): the terrain tessellation's records are (n, 0, 0)
+        // and run as (n, 1, 1). (From lobomfz/VIctory-xmem 39a15b3, zeex64,
+        // after ReVIctory f165475.)
+        bool one = asked.x > 0;
+        g = uint3(asked.x, one ? 1u : min(asked.y, 1u), one ? 1u : min(asked.z, 1u));
         uint cost = g.x * g.y * g.z * 128u;
         // As the clamp charges one record: a record that does not fit whole
         // runs empty and (REST) takes the rest of the budget.

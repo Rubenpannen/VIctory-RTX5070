@@ -190,8 +190,11 @@ $scale = if ($Dlss -ne 'off') {
 Write-Host "Output size: $shown; render scale: $scale"
 # The other saved switches, over this script's own; an empty value removes one.
 $options = 'VICTORY_DLSS', 'VICTORY_DLSS_MODE', 'VICTORY_FRAMEGEN', 'VICTORY_FRAMEGEN_X', 'VICTORY_OUTPUT', 'VICTORY_RENDER_SCALE'
+# What the F1 menu saved of switches that are none since 2026-12-02 (nothing reads them).
+$gone = 'VICTORY_RELAY', 'VICTORY_CARD_STEPS', 'VICTORY_INDIRECT_BATCH', 'VICTORY_WC_NO_BACK', 'VICTORY_TEXTURE_NO_WAIT'
 foreach ($k in $saved.Keys) {
     if ($k -in $options) { continue }
+    if ($k -in $gone) { Skip-Saved $k 'no switch any more'; continue }
     if ($k -in $More.Keys -or ($k -eq 'VICTORY_BVH_BUILDER' -and 'RayTracing' -in $given)) { Register-Saved $k $false; continue }
     if ($saved[$k] -eq '') { $settings.Remove($k) } else { $settings[$k] = $saved[$k] }
     Register-Saved $k $true

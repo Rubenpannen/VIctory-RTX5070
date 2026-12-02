@@ -3687,6 +3687,30 @@ pub(crate) fn texture_kind(this: This) -> Option<(u64, u32, u32)> {
         .then_some((r.desc.width, r.desc.height, r.desc.format))
 }
 
+/// Whether `desc` is a linear 2D texture with one level, one slice and no
+/// MSAA: the form of the phone camera's photo target.
+fn is_linear_render_target(desc: &ResourceDesc) -> bool {
+    const TEXTURE_2D: u32 = 3;
+    const LINEAR: u32 = 0x100;
+    desc.dimension == TEXTURE_2D
+        && desc.layout == LINEAR
+        && desc.sample_count == 1
+        && desc.depth_or_array_size == 1
+        && desc.mip_levels == 1
+}
+
+/// Width, height and format of texture `this` if it is of the form of the
+/// phone camera's photo target ([`is_linear_render_target`]), for
+/// `crate::texback`. (From lobomfz/VIctory-xmem cca86c9, Spel0.)
+#[cfg(windows)]
+pub(crate) fn linear_render_target_kind(this: This) -> Option<(u64, u32, u32)> {
+    if this.is_null() {
+        return None;
+    }
+    let desc = &resource(this).desc;
+    is_linear_render_target(desc).then_some((desc.width, desc.height, desc.format))
+}
+
 /// Texture `this`'s console layout (one plane), where it lies in title
 /// memory and the bytes that layout takes, for `crate::texback`; `None` for
 /// buffers, multi-plane textures, and layouts we cannot address.
@@ -4161,6 +4185,22 @@ mod tests {
             layout: 0,
             ..buffer(0)
         }
+    }
+
+    #[test]
+    fn only_the_phone_photo_shape_is_a_linear_render_target() {
+        let photo = ResourceDesc {
+            layout: 0x100,
+            sample_count: 1,
+            depth_or_array_size: 1,
+            ..texture(960, 536, 28, 1)
+        };
+        assert!(is_linear_render_target(&photo));
+        assert!(!is_linear_render_target(&ResourceDesc { layout: 0, ..photo }));
+        assert!(!is_linear_render_target(&ResourceDesc { mip_levels: 2, ..photo }));
+        assert!(!is_linear_render_target(&ResourceDesc { sample_count: 2, ..photo }));
+        assert!(!is_linear_render_target(&ResourceDesc { depth_or_array_size: 2, ..photo }));
+        assert!(!is_linear_render_target(&ResourceDesc { dimension: BUFFER, ..photo }));
     }
 
     #[test]

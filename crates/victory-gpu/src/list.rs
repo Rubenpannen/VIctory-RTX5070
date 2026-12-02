@@ -1486,6 +1486,10 @@ extern "system" fn clear_rtv(
                 list.list.ClearRenderTargetView(rtv, color, rects);
             });
         }
+        // A clear writes the target too: the phone camera's photo may only be
+        // cleared before a copy or a draw, and must reach title memory all
+        // the same ([`crate::texback`]).
+        list.render_target_written(record.resource);
     }
     #[cfg(not(windows))]
     let _ = (this, handle, color, count, rects);
