@@ -146,6 +146,11 @@ $settings = @{
     # The light stand-in: the air scatters at most 1.5 times the light around (a change of the
     # picture, not of speed).
     VICTORY_AMBIENT_AIR = '1.5'
+    # Static samplers are made in one order in every process, so the driver's cache finds the
+    # pipelines that have them again in every run (they are never in our library): without it a
+    # run after a driver update made some 630 of them after the world had started, a 17 s stall
+    # (2026-12-02). `victory warm` is to be run with the same switch set.
+    VICTORY_SAMPLER_ORDER = '1'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # The title takes its output size from its own settings (3840x2160 in a Series X dump), not from
