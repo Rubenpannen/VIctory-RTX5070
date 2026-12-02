@@ -174,6 +174,17 @@ $settings = @{
     # run after a driver update made some 630 of them after the world had started, a 17 s stall
     # (2026-12-02). `victory warm` is to be run with the same switch set.
     VICTORY_SAMPLER_ORDER = '1'
+    # Console wave64 compute programs on this card's 32-lane waves: the branches that close or
+    # leave their loops are taken by each host wave together, so cross-lane code behind a loop
+    # sees the whole wave (the dark tiles of open water). A program that does not translate so
+    # is translated as without it. In the shader cache's key: the first run with it (or without
+    # it again) translates every shader anew, and `victory shaders` / `victory warm` are to be
+    # run with the same value.
+    VICTORY_LOOPS_WAVE = '1'
+    # Says, for each shader translated (not those served from the cache), why a console wave64
+    # program keeps 64 lanes and which form it took, the APPROXIMATE ones among them (in the log
+    # with -Log). -More @{VICTORY_WAVE_WHY=''} leaves it out.
+    VICTORY_WAVE_WHY = '1'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # The title takes its output size from its own settings (3840x2160 in a Series X dump), not from
