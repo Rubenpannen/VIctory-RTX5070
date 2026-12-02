@@ -1632,9 +1632,11 @@ impl TextureQueue {
     fn census(&self, frame: u64) -> [u64; 5] {
         let mut c = [self.slots.len() as u64, 0, 0, 0, 0];
         for w in self.slots.values() {
+            // (A slot uploaded whole that is only looked at again has a look
+            // counted too, [`TextureQueue::recheck`]: it waits for nothing.)
             if w.mapped > 0 {
                 c[3] += 1;
-            } else if w.looks > 0 {
+            } else if w.looks > 0 && w.checked.2 == 0 {
                 c[2] += 1;
             }
             if w.due <= frame {
@@ -5372,7 +5374,15 @@ fn make_twinned(
                 let times = TIMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 let at = u64::from(desc[10]) | u64::from(desc[11]) << 32;
                 let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-                if (said.len() < 64 && said.insert(at)) || times.is_power_of_two() {
+                if at == 0 {
+                    // A view of a texture the title has given no memory
+                    // yet: there is nothing a shader could write. (Every
+                    // one of the 15 lines of a 25-minute run was such a
+                    // view, 16,384 of them asked for.)
+                    if times.is_power_of_two() {
+                        tracing::debug!(times, "a placed texture view without an address is null: resource {resource:?}, view {:?}", &desc[..10]);
+                    }
+                } else if (said.len() < 64 && said.insert(at)) || times.is_power_of_two() {
                     tracing::warn!(
                         address = format_args!("{at:#x}"),
                         times,

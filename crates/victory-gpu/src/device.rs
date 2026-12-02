@@ -404,13 +404,24 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         let first = description
             .as_ref()
             .and_then(|w| words(w[0] as usize));
-        tracing::warn!(
-            slot = format_args!("{:#x}", SLOT),
-            calls,
-            description = format_args!("{description:x?}"),
-            first_points_at = format_args!("{first:x?}"),
-            "a pipeline from programs compiled ahead is refused (not implemented): the title makes its pipelines from shader containers instead"
-        );
+        // The first of each kind is a warning; the rest say nothing new (29
+        // lines of sixteen words each in every run) and are for a debug log.
+        macro_rules! say {
+            ($level:ident) => {
+                tracing::$level!(
+                    slot = format_args!("{:#x}", SLOT),
+                    calls,
+                    description = format_args!("{description:x?}"),
+                    first_points_at = format_args!("{first:x?}"),
+                    "a pipeline from programs compiled ahead is refused (not implemented): the title makes its pipelines from shader containers instead"
+                )
+            };
+        }
+        if calls == 1 {
+            say!(warn);
+        } else {
+            say!(debug);
+        }
     }
     E_NOTIMPL
 }

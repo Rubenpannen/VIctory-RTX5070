@@ -31,7 +31,8 @@ Everywhere else the rule is as before. Consequences for code:
 
 ## Commands
 
-The toolchain is pinned in `rust-toolchain.toml`; MSVC build tools are required.
+Windows only: the toolchain is pinned in `rust-toolchain.toml` with `x86_64-pc-windows-msvc` as
+its only target, and MSVC build tools are required.
 
 ```powershell
 cargo xtask install-hooks                                  # pre-commit runs `cargo xtask policy --staged`
@@ -119,13 +120,17 @@ The data flow:
   (converter trait, content-addressed cache) and **`victory-game`** (the one title-specific crate:
   formats, build identities, the patches of the title's code that `apps/victory/src/run.rs`
   applies at load) handle data. Everything except `victory-game` is platform-level.
+- **`victory-core`**, under all of them: `Config` (resolves `victory.toml` and the `VICTORY_*`
+  path vars, and refuses paths inside the repo or a data folder in the cache), `policy.rs`
+  (`ensure_outside_repo`) and the logging setup.
 - `tests/fixtures/hle-probe` is a stand-in "title" built from our own code for loader tests.
 
 ## Conventions in this fork
 
 - **Runtime switches are `VICTORY_*` environment variables, documented in a comment where each is
-  read.** New speed work usually lands behind a switch, off by default or with `=0` restoring the
-  old way, so it can be A/B'd. Debugging switches are compiled in only with the `diagnostics`
+  read.** Fixes go in without a switch (owner's decision of 2026-12-02). New speed work and big
+  features land behind one, off by default or with `=0` restoring the old way, so they can be
+  A/B'd; settings the player picks are switches too. Debugging switches are compiled in only with the `diagnostics`
   feature. In `victory-gpu`,
   on/off switches go through `switch::on`, and diagnostics builds can flip switches mid-run with
   `VICTORY_AB=<seconds>,<switch>,..` (`ab::pick`) to measure both sides in one scene.
@@ -136,7 +141,7 @@ The data flow:
   file reads as a quoted literal of its whole name.
 - Code that approximates the console is marked `shortcut:`.
 - Commit messages are plain-language sentences describing the behaviour change and the switch that
-  controls it; work taken from other forks names the source commit and author
+  controls it, if there is one; work taken from other forks names the source commit and author
   (e.g. "(from Belobug 84ea9c12, romainhedouin)", "(from VIctory-NVIDIA 9eb44fa6,
   Victorywillbeours222)"), in the commit message and in a comment at the ported code. A message
   ends by saying what was not done ("Not built, tested or played").

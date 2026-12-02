@@ -2499,6 +2499,8 @@ pub(crate) fn let_go_idle() {
     SWEPT_US[0].fetch_add(1, Relaxed);
     SWEPT_US[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
+    // `VICTORY_BLOCK_DRAIN=1`; without it, nothing.
+    drain_sparse(memory, IDLE_FRAMES);
     // `VICTORY_SLOT_EVICT=1`; without it, nothing.
     slot_evict(memory, idle_ms, IDLE_FRAMES);
     if went > 0 {
@@ -2509,6 +2511,253 @@ pub(crate) fn let_go_idle() {
                 first.unwrap_or(0)
             )
         });
+    }
+}
+
+/// Whether sparse blocks of texture memory are emptied while the card is at
+/// the texture queue's line ([`drain_sparse`]; `VICTORY_BLOCK_DRAIN=1`, off
+/// by default).
+#[cfg(windows)]
+fn block_drain() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BLOCK_DRAIN").is_some_and(|v| v == "1"))
+}
+
+/// How many bytes of texture blocks are to be emptied, with the card's
+/// `used` bytes (the free bytes of our blocks among them) against the
+/// texture queue's `line` of a budget of `budget`; `draining`: some were
+/// after the last look; `free`: the bytes free in the blocks. Nothing
+/// until the card is at the line; from there what it has over 3 % of the
+/// budget under the line, until it is under that; never more than the
+/// blocks have free (what a block holds has to fit the others, or go), nor
+/// than 1 GiB at a time.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn drain_need(draining: bool, budget: u64, used: u64, line: u64, free: u64) -> u64 {
+    const MOST: u64 = 1 << 30;
+    if !draining && used < line {
+        return 0;
+    }
+    used.saturating_sub(line.saturating_sub(budget / 100 * 3)).min(free).min(MOST)
+}
+
+/// Counts of [`drain_sparse`] since the start: passes that had blocks
+/// marked; host copies it let go and their bytes; host copies it had made
+/// anew elsewhere and their bytes; and of the copies it met in marked
+/// blocks and left (each at every pass that meets it), those a list holds,
+/// those whose title memory is not all mapped, those waiting for an upload
+/// or asked for a moment ago (texture objects that slots show among them),
+/// those the host wrote, that have no memory of their own or that show
+/// another texture's contents, those past the pass's share of bytes, and
+/// those made anew not long ago.
+#[cfg(windows)]
+static DRAINED: [std::sync::atomic::AtomicU64; 11] = [const { std::sync::atomic::AtomicU64::new(0) }; 11];
+
+/// `VICTORY_BLOCK_DRAIN=1`: empties sparse blocks of texture memory while
+/// the card is at the texture queue's line, so that they go back to the
+/// card whole.
+///
+/// A block goes back whole or not at all, and the textures of a play leave
+/// their blocks one here, one there: after a peak of 5.2 GB of them 1.9 GB
+/// were left in 93 blocks (5,952 MB), 56 of them under a quarter full and 2
+/// empty, and the card went past its budget with the render targets made
+/// next (run of 2026-12-02 21:11). The room test and the sweep count the
+/// free bytes of our blocks as room (`crate::pool::texture_room`), which
+/// they are for a texture that fits a hole and for nothing else on the
+/// card; here the card's use counts whole.
+///
+/// The emptiest blocks are marked (`crate::pool::drain`: as many as the
+/// card is over by, and as the other blocks have room for), new textures
+/// are kept out of them, and the copies in them go:
+/// - one nothing holds but its title texture (no list, no slot) is let go
+///   once it was idle a second and a half, as the sweep lets go
+///   ([`let_go_idle`]), which keeps such copies for minutes while it counts
+///   the blocks' free bytes as room;
+/// - one that descriptor slots show is made anew elsewhere, as a copy that
+///   takes the place of one with fewer levels is ([`want_level`]): the
+///   title texture gives its copy up, the next use makes another (in a
+///   block that is not marked) and uploads the title's memory into it, and
+///   the slots go on showing the old one until that upload has run. The
+///   old copy goes when the last slot has left it. The slots are made due,
+///   so that this happens at the next texture pass and not at the title's
+///   next write. Only a texture the title placed, all of whose memory (from
+///   the copy's first level on) is mapped: what is not there could not be
+///   read again. At most `MOVED_MOST` bytes a pass: each is an upload.
+///
+/// The first of these alone was tried before (489b474b2, taken out in
+/// 5efc4afe7): what was left in the marked blocks was shown by slots
+/// (18,352 sightings against 305 asked for lately and none held by a list
+/// in five minutes), so the blocks stayed, and with their free bytes kept
+/// from new textures the pool grew by a GB.
+///
+/// A texture made anew is not made anew again for five minutes: one that
+/// fits no hole of the other blocks comes back into a marked one (the pool
+/// takes those before it makes a block), and would be moved at every pass
+/// until the mark went.
+///
+/// shortcut: a copy a list holds stays until the list is reset, and so
+/// does a texture object's (not placed) that slots show. A mark that has
+/// not emptied its block in a minute goes (`crate::pool`).
+/// shortcut: if the new copy cannot be made (the card has no room at that
+/// moment), the texture has none until its next use, and what the title
+/// writes of it meanwhile does not reach the old copy its slots show.
+///
+/// A part of the textures at each look (the sweep runs once a second), the
+/// next part at the next. Takes the table of textures itself. A line in the
+/// log every ten seconds while blocks are marked (`sparse texture blocks`).
+#[cfg(windows)]
+fn drain_sparse(video: Option<[u64; 4]>, frames: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    /// As the sweep's shortest time (`crate::host::vram_keep_below`).
+    const IDLE_MS: u64 = 1_500;
+    const PART: usize = 16_384;
+    /// Bytes of host copies made anew elsewhere in one pass at most.
+    const MOVED_MOST: u64 = 32 << 20;
+    /// Milliseconds a texture made anew is left where it came to lie:
+    /// longer than a block's mark and the time it is passed over after it.
+    const MOVED_REST_MS: u64 = 300_000;
+    /// The title textures made anew, and when.
+    static MOVED: std::sync::Mutex<Option<std::collections::HashMap<usize, u64>>> = std::sync::Mutex::new(None);
+    static DRAINING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !block_drain() {
+        return;
+    }
+    let Some([budget, used, ..]) = video else {
+        return;
+    };
+    let was = DRAINING.load(Relaxed);
+    let used = used + crate::shadow::card_room_kept() + targets_room_kept();
+    let line = room_line(budget);
+    // (Before the pool is asked: nothing is marked and nothing was.)
+    if !was && used < line {
+        return;
+    }
+    let need = drain_need(was, budget, used, line, crate::pool::texture_room());
+    let (marks, held, blocks) = crate::pool::drain(need);
+    let marked = marks.iter().filter(|&&m| m).count();
+    DRAINING.store(marked > 0, Relaxed);
+    if marked == 0 {
+        return;
+    }
+    DRAINED[0].fetch_add(1, Relaxed);
+    let began = std::time::Instant::now();
+    let all = textures();
+    let from = FROM.load(Relaxed);
+    let (mut looked, mut moved) = (0, 0u64);
+    let now = crate::host::now_ms();
+    let mut rested = MOVED.lock().unwrap_or_else(|e| e.into_inner());
+    let rested = rested.get_or_insert_with(Default::default);
+    rested.retain(|_, at| now < *at + MOVED_REST_MS);
+    // Where the textures made anew lie, told to the texture pass with the
+    // table of textures let go.
+    let mut due: Vec<(usize, usize)> = Vec::new();
+    for &at in all.range(from..).take(PART) {
+        looked += 1;
+        FROM.store(if looked == PART { at + 1 } else { 0 }, Relaxed);
+        // SAFETY: a texture leaves the table before it is freed, under the
+        // lock held here (`Drop for Resource`).
+        let r = unsafe { &*(at as *const Resource) };
+        let stamp = r.host.used.load(Relaxed);
+        if stamp == 0 || !fills(&r.desc) {
+            continue;
+        }
+        // (Asked without the copy's lock, as the sweep asks.)
+        let wrote = crate::texture::host_wrote(at);
+        let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((host, _)) = made.as_ref() else {
+            continue;
+        };
+        if !crate::pool::block_of(&host.texture).is_some_and(|block| marks.get(block) == Some(&true)) {
+            continue;
+        }
+        let idle = crate::host::long_ago(stamp, IDLE_MS, frames);
+        let moved_lately = rested.contains_key(&at);
+        // Why it stays ([`DRAINED`]'s count), or how it goes.
+        if wrote || host.tiled.is_some() || has_alias(at as This) {
+            DRAINED[8].fetch_add(1, Relaxed);
+        } else if std::sync::Arc::strong_count(host) > 1 {
+            DRAINED[5].fetch_add(1, Relaxed);
+        } else if crate::host::references(&host.texture) == 1 {
+            // Held by its title texture alone: let go, as the sweep does.
+            if !idle {
+                DRAINED[7].fetch_add(1, Relaxed);
+                continue;
+            }
+            crate::texture::unstage(at as This);
+            r.host.wanted.store(u32::MAX, Relaxed);
+            let gone = made.take();
+            drop(made);
+            if let Some((host, _)) = gone {
+                r.host.gone.store(true, Relaxed);
+                KINDS[2].fetch_add(1, Relaxed);
+                KINDS[3].fetch_add(host.bytes, Relaxed);
+                DRAINED[1].fetch_add(1, Relaxed);
+                DRAINED[2].fetch_add(host.bytes, Relaxed);
+                crate::host::retire(host);
+            }
+        } else if !r.host.placed.load(Relaxed) || host.grown.load(Relaxed) || crate::texture::ahead::on_its_way(host) {
+            // Shown by slots, and not to be made anew: a texture object, or
+            // one whose first upload has not run yet.
+            DRAINED[7].fetch_add(1, Relaxed);
+        } else if moved_lately {
+            DRAINED[10].fetch_add(1, Relaxed);
+        } else if moved + host.bytes > MOVED_MOST {
+            DRAINED[9].fetch_add(1, Relaxed);
+        } else {
+            // Shown by slots: made anew elsewhere, if all it would be read
+            // from is there.
+            let span = crate::texture::title_span(at as This, host.base)
+                .filter(|&(memory, len)| crate::texture::mapped_bytes(memory as *const u8, len as usize) == len);
+            let Some((memory, len)) = span else {
+                DRAINED[6].fetch_add(1, Relaxed);
+                continue;
+            };
+            // As `want_level` gives a copy up, under the lock: the next use
+            // makes one that the slots are made from once it is filled.
+            crate::texture::unstage(at as This);
+            r.host.grown.store(true, Relaxed);
+            if let Some(old) = made.take() {
+                moved += old.0.bytes;
+                DRAINED[3].fetch_add(1, Relaxed);
+                DRAINED[4].fetch_add(old.0.bytes, Relaxed);
+                REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+            }
+            rested.insert(at, now);
+            due.push((memory as usize, len as usize));
+        }
+    }
+    drop(all);
+    // Their slots are looked at by the next texture pass, which makes the
+    // new copies and uploads them.
+    for (memory, len) in due {
+        crate::descriptor::host::remapped(memory, len);
+    }
+    if now >= SAID.load(Relaxed) + 10_000 {
+        SAID.store(now, Relaxed);
+        let d: Vec<u64> = DRAINED.iter().map(|n| n.load(Relaxed)).collect();
+        tracing::info!(
+            "sparse texture blocks (VICTORY_BLOCK_DRAIN=1): {marked} of {blocks} are being emptied ({} MB still in them) with the card {} MB \
+             over the texture queue's line; since the start, in {} passes: {} host copies let go ({} MB), {} made anew elsewhere ({} MB); \
+             copies met in such blocks and left (each counted at every pass that meets it): {} held by a list, {} not all mapped, {} \
+             waiting for an upload, asked for lately or texture objects, {} the host wrote, without memory of their own or of \
+             another texture's contents, {} past the pass's 32 MiB, {} made anew in the last five minutes; this pass looked at \
+             {looked} textures in {} us",
+            held >> 20,
+            used.saturating_sub(line) >> 20,
+            d[0],
+            d[1],
+            d[2] >> 20,
+            d[3],
+            d[4] >> 20,
+            d[5],
+            d[6],
+            d[7],
+            d[8],
+            d[9],
+            d[10],
+            began.elapsed().as_micros()
+        );
     }
 }
 
@@ -4068,6 +4317,27 @@ mod tests {
         // Under the low line: off, and it stays off until the high one again.
         assert_eq!(slot_plan(true, budget, 750, high, low, cap), (false, 0));
         assert_eq!(slot_plan(false, budget, 840, high, low, cap), (false, 0));
+    }
+
+    /// Sparse blocks are emptied from the texture queue's line on, down to
+    /// 3 % of the budget under it, never by more than the blocks have free
+    /// or than 1 GiB at a time.
+    #[test]
+    fn sparse_blocks_are_emptied_from_the_line_down() {
+        const MIB: u64 = 1 << 20;
+        let (budget, line, free) = (10_000 * MIB, 9_232 * MIB, 3_000 * MIB);
+        // Under the line: nothing starts.
+        assert_eq!(drain_need(false, budget, 9_231 * MIB, line, free), 0);
+        // At it: what the card has over 3 % of the budget under the line.
+        assert_eq!(drain_need(false, budget, 9_232 * MIB, line, free), 300 * MIB);
+        assert_eq!(drain_need(false, budget, 9_500 * MIB, line, free), 568 * MIB);
+        // Begun, under the line: it goes on down to that mark, and stops.
+        assert_eq!(drain_need(true, budget, 9_000 * MIB, line, free), 68 * MIB);
+        assert_eq!(drain_need(true, budget, 8_932 * MIB, line, free), 0);
+        // Not more than the blocks have free, nor than 1 GiB.
+        assert_eq!(drain_need(false, budget, 9_500 * MIB, line, 100 * MIB), 100 * MIB);
+        assert_eq!(drain_need(false, budget, 11_000 * MIB, line, free), 1024 * MIB);
+        assert_eq!(drain_need(true, budget, 9_500 * MIB, line, 0), 0);
     }
 
     #[test]

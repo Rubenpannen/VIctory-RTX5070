@@ -34,6 +34,11 @@ const PENDING: u8 = 1;
 const DONE: u8 = 2;
 pub(crate) const LISTED: u8 = 3;
 
+/// Whether `copy`'s first upload is on its way here and has not run yet.
+pub(crate) fn on_its_way(copy: &HostTexture) -> bool {
+    copy.ahead.load(Relaxed) == PENDING
+}
+
 /// Bytes of title memory on their way at most: past it uploads go into the
 /// lists, as before.
 const MOST: u64 = 96 << 20;

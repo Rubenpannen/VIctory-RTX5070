@@ -3080,7 +3080,18 @@ impl State {
             if shows_other && let Some(handle) = heap.handle(index) {
                 shown(2, || host.texture_slot_flip(list, index, handle));
             }
-            if late && let Some(handle) = heap.handle(index) {
+            // A slot new to a texture that draws read through a table, and
+            // that was not made a moment ago, shows it at once: its host copy
+            // is kept up to date by those draws, and nothing the slot waits
+            // for is in this list. Shown after the list all the same, it had
+            // the neutral texture for two frames each time: 94,042 of the
+            // 106,288 slots shown two frames late in five minutes were of one
+            // 32x32 texture that tens of thousands of slots show (run of
+            // 2026-12-02 22:22). One made in the last second waits as before
+            // (`crate::pool::fresh`: lists sent before it must not read it).
+            if late && tabled && !texture.is_some_and(crate::pool::fresh) {
+                at_once(false);
+            } else if late && let Some(handle) = heap.handle(index) {
                 shown(1, || host.texture_slot_show_after(list, index, handle));
             }
             #[cfg(feature = "diagnostics")]
