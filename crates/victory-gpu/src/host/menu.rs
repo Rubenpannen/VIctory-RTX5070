@@ -116,6 +116,8 @@ const ITEMS: &[Item] = &[
     // Window and input (VIctory-NVIDIA 06afe63, 4a0c8ea, 12b1d16): off unless `=1`.
     item("VICTORY_FULLSCREEN", "FULLSCREEN (NO BORDER)", UNSET_ON),
     item("VICTORY_MOUSE_CAPTURE", "MOUSE CAPTURE", UNSET_ON),
+    // Ours, on unless `=0`.
+    item("VICTORY_HIDE_CURSOR", "HIDE CURSOR", &[("", "ON"), ("0", "OFF")]),
     item("VICTORY_IME_ENGLISH", "ENGLISH KEYBOARD", UNSET_ON),
     // Light.
     item("VICTORY_AMBIENT", "LIGHT ESTIMATE", &[

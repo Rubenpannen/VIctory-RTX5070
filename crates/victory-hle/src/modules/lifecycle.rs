@@ -259,6 +259,29 @@ fn capture_mouse(hwnd: HWND, active: bool) {
     }
 }
 
+/// `VICTORY_HIDE_CURSOR`: the pointer is not drawn while it is over the
+/// client area of the title's window and that window is in front; it is
+/// neither held in the window nor given to the title (that is
+/// `VICTORY_MOUSE_CAPTURE`). Over the frame, over other windows, or with the
+/// title's window behind another, it is drawn as before. On unless `0`;
+/// `0`: the pointer is left alone. Answers a `WM_SETCURSOR`, which Windows
+/// sends whenever the pointer moves over the window; true when it hid it.
+fn hide_cursor(hwnd: HWND, lparam: LPARAM) -> bool {
+    if std::env::var_os("VICTORY_HIDE_CURSOR").is_some_and(|v| v == "0")
+        || (lparam as u32 & 0xffff) != wm::HTCLIENT
+    {
+        return false;
+    }
+    // SAFETY: plain queries of window handles and the thread's cursor.
+    unsafe {
+        if wm::GetForegroundWindow() != wm::GetAncestor(hwnd, wm::GA_ROOT) {
+            return false;
+        }
+        wm::SetCursor(std::ptr::null_mut());
+    }
+    true
+}
+
 /// The pointer's motion since the last call while it is captured, `None`
 /// while it is not. The pointer is put back in the window's centre after
 /// each sample (the motion then counts from there): left where it is, it
@@ -462,6 +485,9 @@ extern "system" fn window_proc(
         wm::WM_ACTIVATE => capture_mouse(hwnd, wparam & 0xffff != wm::WA_INACTIVE as usize),
         wm::WM_SETFOCUS | wm::WM_MOVE | wm::WM_SIZE => capture_mouse(hwnd, true),
         _ => {}
+    }
+    if message == wm::WM_SETCURSOR && hide_cursor(hwnd, lparam) {
+        return 1;
     }
     // A user close (close button, Alt+F4, window or taskbar menu); a
     // console title never sees one, nor a WM_CLOSE from it.
