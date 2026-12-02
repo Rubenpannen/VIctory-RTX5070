@@ -1286,6 +1286,20 @@ impl Waiting {
         self.waited || self.mapped > 0 || (self.looks > 0 && self.checked.2 == 0)
     }
 
+    /// Whether the slot was uploaded whole, has been looked at again once
+    /// and found as it was, and is not one the title repaints: its next
+    /// looks are 12, 40, 120 and 400 frames apart (`crate::draw`), and
+    /// stand back for slots that show nothing of their texture yet. The
+    /// first look, four frames after the upload, does not: it is the one
+    /// that finds a texture the title filled right after it wrote the view.
+    ///
+    /// shortcut: while the queue is longer than the passes can take, such a
+    /// look comes later than its frames say, and a texture the title fills
+    /// unnoticed that long after its upload shows what it held until then.
+    fn looked_at_later(&self) -> bool {
+        self.checked.2 != 0 && self.checked.3 >= 1 && self.checked.5 == 0
+    }
+
     /// The slot was brought up to date and stays in the queue: what it
     /// waits for from here on is timed from now (`crate::texlate`,
     /// `crate::texmiss`). The time was kept from its first write, so a
@@ -1380,17 +1394,30 @@ impl TextureQueue {
     /// The slots due at `frame`, for [`TextureQueue::in_order`].
     #[cfg(test)]
     fn all_due(&self, frame: u64) -> Due {
-        self.all_due_known(frame, None)
+        self.all_due_known(frame, None, None)
     }
 
     /// [`TextureQueue::all_due`], and into `known` (if asked) what
     /// [`TextureQueue::checked`] says of each due slot that waits for a
     /// look again, in slot order. (From VIctory-NVIDIA abf1020,
     /// readmet3xt-lab.)
-    fn all_due_known(&self, frame: u64, mut known: Option<&mut Vec<(u32, Checked)>>) -> Due {
+    ///
+    /// Into `later` (if asked), and then not among the others, go the slots
+    /// uploaded whole whose look again is one of the spaced-out ones
+    /// ([`Waiting::looked_at_later`]): the pass takes those last
+    /// ([`TextureQueue::with_later`]).
+    fn all_due_known(
+        &self,
+        frame: u64,
+        mut known: Option<&mut Vec<(u32, Checked)>>,
+        mut later: Option<&mut Vec<(u32, u64)>>,
+    ) -> Due {
         let mut due = Due::default();
         for (&index, w) in self.slots.iter().filter(|(_, w)| w.due <= frame) {
-            due[usize::from(w.looks == 0 && w.mapped == 0)].push((index, w.write));
+            match later.as_deref_mut().filter(|_| w.looked_at_later()) {
+                Some(later) => later.push((index, w.write)),
+                None => due[usize::from(w.looks == 0 && w.mapped == 0)].push((index, w.write)),
+            }
             if w.checked.2 != 0
                 && let Some(known) = known.as_deref_mut()
             {
@@ -1429,6 +1456,31 @@ impl TextureQueue {
             order.extend(b);
         }
         order.truncate(max);
+        order
+    }
+
+    /// `order` with the slots of `later` after it, newest write first,
+    /// `max` in all at most ([`Waiting::looked_at_later`]).
+    ///
+    /// A slot looked at again was taken with those that wait for their
+    /// memory, in turns with the slots never looked at, and while a world
+    /// loaded most of what a pass took within its time were such looks:
+    /// 34,347 of 52,248 slots in five seconds, all found as they were, with
+    /// 15,000 to 27,000 slots in the queue and 15 to 72 passes stopped at
+    /// their time, and some 27,900 textures shown a median 2.4 s late with
+    /// their memory there and room on the card (run of 2026-12-02 23:03).
+    fn with_later(mut order: Vec<(u32, u64)>, mut later: Vec<(u32, u64)>, max: usize) -> Vec<(u32, u64)> {
+        let room = max.saturating_sub(order.len());
+        if room == 0 || later.is_empty() {
+            return order;
+        }
+        let newest_first = |a: &(u32, u64), b: &(u32, u64)| b.1.cmp(&a.1);
+        if later.len() > room {
+            later.select_nth_unstable_by(room, newest_first);
+            later.truncate(room);
+        }
+        later.sort_unstable_by(newest_first);
+        order.extend(later);
         order
     }
 
@@ -2492,12 +2544,14 @@ impl HostHeap {
     pub(crate) fn texture_slots_due_known(&self, frame: u64, max: usize) -> (Vec<(u32, u64)>, Vec<Option<Checked>>, [u64; 5]) {
         // (In slot order, as the queue holds its slots.)
         let mut checked: Vec<(u32, Checked)> = Vec::new();
+        // (Those looked at again at their spaced-out times, taken last.)
+        let mut later: Vec<(u32, u64)> = Vec::new();
         let (due, census) = {
             let textures = self.queue(super::queue_site::DUE);
-            let due = if max == 0 { Due::default() } else { textures.all_due_known(frame, Some(&mut checked)) };
+            let due = if max == 0 { Due::default() } else { textures.all_due_known(frame, Some(&mut checked), Some(&mut later)) };
             (due, textures.census(frame))
         };
-        let order = TextureQueue::in_order(due, max, fair_due());
+        let order = TextureQueue::with_later(TextureQueue::in_order(due, max, fair_due()), later, max);
         let known = order
             .iter()
             .map(|&(index, _)| checked.binary_search_by_key(&index, |k| k.0).ok().map(|at| checked[at].1))
@@ -7029,6 +7083,40 @@ mod tests {
         assert_eq!(q.room(5), 1);
         assert!(q.due(5, 100).iter().any(|d| d.0 == 20));
         assert_eq!(q.room(6), 0);
+    }
+
+    /// The looks again at slots uploaded whole that are spaced out stand
+    /// back for every other slot; the first look after an upload and the
+    /// looks at a texture the title repaints do not.
+    #[test]
+    fn spaced_out_looks_are_taken_last() {
+        let mut q = TextureQueue::default();
+        for slot in [40, 41, 42, 43] {
+            q.written(slot, 1, 0, false);
+        }
+        let write = |q: &TextureQueue, slot: u32| q.slots[&slot].write;
+        // 40: uploaded, its first look due. 41: looked at once already.
+        // 42: looked at once, and repainted. 43: never looked at.
+        q.recheck(40, write(&q, 40), 2, (0x1000, 64), 7, 0, 1, 0);
+        q.recheck(41, write(&q, 41), 2, (0x2000, 64), 7, 1, 1, 0);
+        q.recheck(42, write(&q, 42), 2, (0x3000, 64), 7, 1, 1, 5);
+        assert!(!q.slots[&40].looked_at_later() && q.slots[&41].looked_at_later());
+        assert!(!q.slots[&42].looked_at_later() && !q.slots[&43].looked_at_later());
+        let mut later = Vec::new();
+        let due = q.all_due_known(2, None, Some(&mut later));
+        assert_eq!(later, [(41, write(&q, 41))]);
+        let order = TextureQueue::with_later(TextureQueue::in_order(due, 100, true), later.clone(), 100);
+        assert_eq!(order.len(), 4);
+        assert_eq!(order[3].0, 41, "after the three others");
+        // With no place left after the others, it waits.
+        let due = q.all_due_known(2, None, Some(&mut Vec::new()));
+        let order = TextureQueue::with_later(TextureQueue::in_order(due, 3, true), later, 3);
+        assert!(order.len() == 3 && !order.iter().any(|d| d.0 == 41));
+        // Not asked for apart, it is among those looked at before, as it was.
+        assert!(q.due(2, 100).iter().any(|d| d.0 == 41));
+        // Of several, the newest writes first, as many as there is room for.
+        let order = TextureQueue::with_later(vec![(1, 9)], vec![(5, 2), (6, 4), (7, 3)], 3);
+        assert_eq!(order, [(1, 9), (6, 4), (7, 3)]);
     }
 
     /// A slot uploaded whole keeps what its look needs, the looks still due
