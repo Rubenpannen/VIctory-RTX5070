@@ -409,38 +409,29 @@ pub(crate) fn alias(
     true
 }
 
-/// Whether a texture refresh that finds the runtime remapping title memory
-/// goes on without waiting for it (`VICTORY_TEXTURE_NO_WAIT=1`; off by
-/// default).
+/// Whether a refresh that finds the runtime remapping title memory and a
+/// page missing fills a staging buffer that was never filled from the pages
+/// that are there (`VICTORY_TEXTURE_FILL=0`: it was left as it was made).
 ///
-/// A texture whose memory is all mapped is read in place, under a lock
-/// the runtime takes alone while it changes a mapping
-/// (`crate::watch::title_memory_reading`), so that no page goes away under
-/// the read. While the world streams in the runtime remaps all the time,
-/// and each of the frame's 150-360 refreshes waited for it: runs 99-101
-/// have 4, 15 and 16 frame lines with over 300 ms of "textures", up to
-/// 3,708 ms, and on every one of them the wait for this lock is the whole
-/// of it (1,345 of 1,381 ms; 3,630 of 3,708; the write-watch askings 3-12
-/// ms, the texture's own lock 0).
+/// A texture refresh that finds the runtime remapping title memory goes on
+/// without waiting for it ([`Staging::refresh_unlocked`]). A texture whose
+/// memory is all mapped is read in place, under a lock the runtime takes
+/// alone while it changes a mapping (`crate::watch::title_memory_reading`),
+/// so that no page goes away under the read. While the world streams in the
+/// runtime remaps all the time, and each of the frame's 150-360 refreshes
+/// waited for it: runs 99-101 have 4, 15 and 16 frame lines with over 300 ms
+/// of "textures", up to 3,708 ms, and on every one of them the wait for this
+/// lock is the whole of it (1,345 of 1,381 ms; 3,630 of 3,708; the
+/// write-watch askings 3-12 ms, the texture's own lock 0).
 ///
-/// With the switch the refresh asks for the lock without waiting. If the
-/// runtime has it, the texture is read through the kernel instead, which
-/// needs no lock: it fails if a page is not there, and then the texture is
-/// left as it is and read at its next refresh, a frame later. A read
-/// through the kernel costs about 0.6 ms a megabyte against 0.3 in place.
-///
-/// What changes for the picture: a texture that arrives while the runtime
-/// is remapping may show a frame later. A staging buffer that holds nothing
-/// yet is filled with what is there all the same ([`fill_unlocked`]): a list
-/// has recorded the upload from it by then.
-fn no_wait() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_NO_WAIT").is_some_and(|v| v == "1"))
-}
-
-/// Whether a refresh that does not wait ([`no_wait`]) and finds a page
-/// missing fills a staging buffer that was never filled from the pages that
-/// are there (`VICTORY_TEXTURE_FILL=0`: it was left as it was made).
+/// So the refresh asks for the lock without waiting. If the runtime has it,
+/// the texture is read through the kernel instead, which needs no lock: it
+/// fails if a page is not there, and then the texture is left as it is and
+/// read at its next refresh, a frame later. A read through the kernel costs
+/// about 0.6 ms a megabyte against 0.3 in place. What that means for the
+/// picture: a texture that arrives while the runtime is remapping may show a
+/// frame later. A staging buffer that holds nothing yet is filled with what
+/// is there all the same: a list has recorded the upload from it by then.
 ///
 /// Left for the next refresh, it was uploaded as it was: the upload is
 /// recorded before the refresh, and a texture picked by index has no next
@@ -456,7 +447,7 @@ fn fill_unlocked() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_FILL").is_none_or(|v| v != "0"))
 }
 
-/// Since the last frame-rate line, with [`no_wait`]: refreshes that read
+/// Since the last frame-rate line: refreshes that read
 /// through the kernel because title memory was being remapped, and those
 /// left for the next refresh because a page was not there; staging buffers
 /// filled from the pages there ([`fill_unlocked`]), and of them those that
@@ -465,10 +456,9 @@ pub(crate) static UNLOCKED: [std::sync::atomic::AtomicU64; 4] = [const { std::sy
 
 /// Since the last frame-rate line, of texture refreshes on every thread, in
 /// microseconds: waiting for the texture's own lock (another thread is
-/// refreshing the same texture), asking the write watch and the guards,
-/// waiting for title memory to hold still (the lock the runtime takes
-/// alone while it remaps, `crate::watch::title_memory_reading`), and the
-/// refreshes in all.
+/// refreshing the same texture), asking the write watch and the guards, and
+/// the refreshes in all. (Title memory is not waited for to hold still:
+/// [`UNLOCKED`].)
 ///
 /// While the world streams in, the frame line's "textures" is seconds a
 /// frame in some runs and tenths in others for the same megabytes (2,566
@@ -477,7 +467,7 @@ pub(crate) static UNLOCKED: [std::sync::atomic::AtomicU64; 4] = [const { std::sy
 /// submitting thread is not running while it lasts (run 93: 240-310 ms of
 /// its own time a frame beside 1,100-1,800 ms of "textures"): it waits.
 /// These say for what.
-pub(crate) static REFRESH_WAITS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+pub(crate) static REFRESH_WAITS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// `f`'s result, its time added to [`REFRESH_WAITS`]' place `slot`.
 fn waited<T>(slot: usize, f: impl FnOnce() -> T) -> T {
@@ -886,18 +876,15 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
             }
         }
     }
-    // With `VICTORY_PRELUDE_UPLOADS=1`: whether to upload is decided when
+    // Whether to upload is decided when
     // the list is submitted, after the check that refreshes the staging
     // buffer, and the copy goes on the list's prelude ([`PreludeUpload`]).
     // Not for a bake's (`BAKING`: in the list, as before), nor for a host
     // copy with levels from the store still to copy in first
     // (`crate::texstore`'s prefill, on this list below).
     // (From VIctory-NVIDIA 91df493, readmet3xt-lab.)
-    if prelude_uploads()
-        && !BAKING.get()
-        && copy.prefill.lock().unwrap_or_else(|e| e.into_inner()).is_none()
-    {
-        if no_wait() && fill_unlocked() {
+    if !BAKING.get() && copy.prefill.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        if fill_unlocked() {
             let there = match picking {
                 Some(there) if there != u64::MAX => there,
                 _ => mapped_bytes(staging.memory, staging.read),
@@ -927,7 +914,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     staging.skipped.store(false, Relaxed);
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::TexUploads, 1);
-    if no_wait() && fill_unlocked() {
+    if fill_unlocked() {
         let there = match picking {
             Some(there) if there != u64::MAX => there,
             _ => mapped_bytes(staging.memory, staging.read),
@@ -1060,30 +1047,6 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     });
 }
 
-/// Whether title textures that lists sample are uploaded on each list's
-/// prelude at submission, when the check that refreshes the staging buffer
-/// has run, if it changed or was never uploaded (`VICTORY_PRELUDE_UPLOADS=1`;
-/// off: the list records the upload when it samples the texture, if the
-/// staging buffer was changed then, as before; bakes and host copies with
-/// a texture store prefill pending keep that either way).
-///
-/// Ported from Belobug/VIctory-Belobug-AMD 5d6bd84 ("Upload title textures
-/// in submission prelude to fix frame-order & flickering"), where it is the
-/// only way. Recorded when the list samples a texture, an upload is left out
-/// if the staging buffer held what the host copy holds at that moment; the
-/// check at submission may then find the memory changed and detile it, and
-/// only the next list that samples the texture uploads that: a frame late
-/// when every list of the frame was recorded before the check (a ring of
-/// video buffers then shows an old picture, a texture streamed in shows the
-/// last one for a frame). Decided at submission, the copy takes what the
-/// check found, in the submission that samples it. A candidate of the
-/// flicker at scene loads (analysis 6.12). (From VIctory-NVIDIA 91df493,
-/// readmet3xt-lab.)
-pub(crate) fn prelude_uploads() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_UPLOADS").is_some_and(|v| v == "1"))
-}
-
 /// Whether the prelude of the list being submitted records the upload into
 /// a host texture ([`PreludeUpload::finish_refresh`]): `Some(first upload)`
 /// when it was never uploaded or its staging buffer was detiled since the
@@ -1097,11 +1060,28 @@ fn claim_upload(uploaded: &std::sync::atomic::AtomicBool, dirty: &std::sync::ato
 }
 
 /// A title texture a list samples, its upload decided at the list's
-/// submission ([`prelude_uploads`]): its staging buffer, its host copy (both
-/// held by the list until it is reset), and its levels on demand. (Ported
-/// from Belobug/VIctory-Belobug-AMD 5d6bd84 by VIctory-NVIDIA 91df493; a
-/// host copy with a texture store prefill still to copy in is uploaded in
-/// the list as before, see [`upload_from`].)
+/// submission: its staging buffer, its host copy (both held by the list
+/// until it is reset), and its levels on demand.
+///
+/// Title textures that lists sample are uploaded on each list's prelude at
+/// submission, when the check that refreshes the staging buffer has run, if
+/// it changed or was never uploaded. (Bakes and host copies with a texture
+/// store prefill still to copy in are uploaded in the list, which records
+/// the upload when it samples the texture, if the staging buffer was changed
+/// then: see [`upload_from`].)
+///
+/// Ported from Belobug/VIctory-Belobug-AMD 5d6bd84 ("Upload title textures
+/// in submission prelude to fix frame-order & flickering"), where it is the
+/// only way. Recorded when the list samples a texture, an upload is left out
+/// if the staging buffer held what the host copy holds at that moment; the
+/// check at submission may then find the memory changed and detile it, and
+/// only the next list that samples the texture uploads that: a frame late
+/// when every list of the frame was recorded before the check (a ring of
+/// video buffers then shows an old picture, a texture streamed in shows the
+/// last one for a frame). Decided at submission, the copy takes what the
+/// check found, in the submission that samples it. A candidate of the
+/// flicker at scene loads (analysis 6.12). (From VIctory-NVIDIA 91df493,
+/// readmet3xt-lab.)
 #[derive(Clone)]
 pub(crate) struct PreludeUpload {
     staging: Arc<Staging>,
@@ -1565,7 +1545,7 @@ impl Staging {
     fn refresh_now(&self) -> usize {
         let whole = std::time::Instant::now();
         let read = self.refresh_timed();
-        REFRESH_WAITS[3].fetch_add(whole.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        REFRESH_WAITS[2].fetch_add(whole.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
         read
     }
 
@@ -1682,16 +1662,11 @@ impl Staging {
                 return size;
             }
         }
-        let _mapped = if no_wait() {
-            // Not waited for: while the runtime remaps title memory the
-            // texture is read through the kernel instead, whole or not at
-            // all (`no_wait`).
-            let Some(mapped) = crate::watch::title_memory_reading_now() else {
-                return self.refresh_unlocked(last, size);
-            };
-            mapped
-        } else {
-            waited(2, crate::watch::title_memory_reading)
+        // Not waited for: while the runtime remaps title memory the texture
+        // is read through the kernel instead, whole or not at all
+        // ([`Staging::refresh_unlocked`]).
+        let Some(_mapped) = crate::watch::title_memory_reading_now() else {
+            return self.refresh_unlocked(last, size);
         };
         if !committed(self.memory, size) {
             // Partly mapped: a streamed texture with only some mips' pages
@@ -1765,7 +1740,7 @@ impl Staging {
         size
     }
 
-    /// A refresh while the runtime is remapping title memory ([`no_wait`]):
+    /// A refresh while the runtime is remapping title memory:
     /// the texture is read through the kernel, which fails if a page of it
     /// is not there at this moment. Then a staging buffer that was filled
     /// before keeps what it holds and the texture is looked at again at its

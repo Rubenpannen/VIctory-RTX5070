@@ -1,5 +1,5 @@
 //! Submissions prepared and sent by a thread of ours, in order, instead of by
-//! the thread of the title that submits them (`VICTORY_ASYNC_SUBMIT=1`).
+//! the thread of the title that submits them.
 //!
 //! The idea and the argument are fxceless/victory-fork's, commit f85101b6
 //! (GPL-3.0-or-later, as this): a profile had the title's render thread inside
@@ -11,7 +11,7 @@
 //! in the order of the title's calls; the present stands in it too; nobody but
 //! our thread runs what is in it.
 //!
-//! With the switch a submission's lists are taken from the title's lists (as
+//! A submission's lists are taken from the title's lists (as
 //! they are for every flight, `crate::list::detach`) and put in the [`Lane`],
 //! with what they wait for, the queues' fence waits and signals, and the
 //! presents. [`Lane::serve`], on a thread of ours, takes from it whatever is
@@ -41,7 +41,7 @@
 //!   in the line too ([`queued`]).
 //!
 //! The line is bounded: a present returns when the one before it was shown
-//! ([`frames_most`]), and a submission when at most [`runs_most`] are in the
+//! ([`FRAMES_MOST`]), and a submission when at most [`runs_most`] are in the
 //! line.
 
 use std::collections::VecDeque;
@@ -401,10 +401,10 @@ enum Job {
     ),
     /// A signal of the queue's (a reference of ours to the fence, as above).
     Signal(crate::fence::FenceRef, u64),
-    /// A frame is shown: the base texture (and optional overlay plane) and the states their lists leave them in.
+    /// A frame is shown: the base texture (and optional overlay plane).
     Present(
-        Option<(std::sync::Arc<crate::resource::HostTexture>, u32)>,
-        Option<(std::sync::Arc<crate::resource::HostTexture>, u32)>,
+        Option<std::sync::Arc<crate::resource::HostTexture>>,
+        Option<std::sync::Arc<crate::resource::HostTexture>>,
         super::Shown,
     ),
 }
@@ -588,14 +588,11 @@ impl Work for Job {
                 }
             }
             Job::Present(texture, overlay, shown) => {
-                if let Some((texture, state)) = texture {
-                    // (Where its lists were not translated when the title
-                    // presented: the state they left it in.)
-                    let state = if state == u32::MAX { texture.state.load(Relaxed) } else { state };
-                    let over = overlay.as_ref().map(|(ov, ov_state)| {
-                        let st = if *ov_state == u32::MAX { ov.state.load(Relaxed) } else { *ov_state };
-                        (&ov.texture, st)
-                    });
+                if let Some(texture) = texture {
+                    // (Its lists may not have been translated when the title
+                    // presented: the state they have left it in by now.)
+                    let state = texture.state.load(Relaxed);
+                    let over = overlay.as_ref().map(|ov| (&ov.texture, ov.state.load(Relaxed)));
                     super::show_planes(&texture.texture, state, over, shown);
                 }
                 QUEUED.fetch_sub(1, Relaxed);
@@ -637,13 +634,9 @@ fn runs_most() -> usize {
     *MOST.get_or_init(|| number("VICTORY_SUBMIT_DEPTH").unwrap_or(64).max(1))
 }
 
-/// How many presents may be in the line when a present call returns
-/// (`VICTORY_SUBMIT_FRAMES`; 1: the frame before is sent, this one may not be;
-/// 0: both are).
-fn frames_most() -> usize {
-    static MOST: OnceLock<usize> = OnceLock::new();
-    *MOST.get_or_init(|| number("VICTORY_SUBMIT_FRAMES").unwrap_or(1))
-}
+/// How many presents may be in the line when a present call returns (with 1
+/// the frame before would be sent and this one might not be; with 0 both).
+const FRAMES_MOST: usize = 2;
 
 fn number(name: &str) -> Option<usize> {
     std::env::var(name).ok()?.trim().parse().ok()
@@ -654,19 +647,17 @@ thread_local! {
     static OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether submissions are prepared by a thread of ours
-/// (`VICTORY_ASYNC_SUBMIT=1`; needs flights with the present sent ahead, as
-/// the relay has them, and lists cut at their waits).
+/// Whether submissions are prepared by a thread of ours: where it could be
+/// started (it needs flights with the present sent ahead, as the relay has
+/// them, and lists cut at their waits).
 pub(super) fn on() -> bool {
-    // Diagnostics: on and off while the title runs (`crate::ab`).
+    // Diagnostics: on and off while the title runs (`crate::ab`, by the
+    // name `VICTORY_ASYNC_SUBMIT`).
     #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_ASYNC_SUBMIT") {
         return on && started();
     }
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        (std::env::var_os("VICTORY_ASYNC_SUBMIT").is_some_and(|v| v == "1") || crate::list::thin::wanted()) && started()
-    })
+    started()
 }
 
 /// The line is about to be left for the way without it: everything in it is
@@ -682,7 +673,7 @@ fn started() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         if !crate::host::late_free_present() || !super::cuts() {
-            tracing::warn!("VICTORY_ASYNC_SUBMIT=1 needs the relay and lists cut at their waits: submissions are prepared by the thread that makes them");
+            tracing::warn!("the line of submissions needs the relay and lists cut at their waits: submissions are prepared by the thread that makes them");
             return false;
         }
         let worker = || {
@@ -701,9 +692,9 @@ fn started() -> bool {
         match std::thread::Builder::new().name("victory-submit".into()).spawn(worker) {
             Ok(_) => {
                 tracing::info!(
-                    frames = frames_most(),
+                    frames = FRAMES_MOST,
                     runs = runs_most(),
-                    "submissions are prepared and sent by a thread of ours, not by the thread that submits (VICTORY_ASYNC_SUBMIT=1)"
+                    "submissions are prepared and sent by a thread of ours, not by the thread that submits"
                 );
                 true
             }
@@ -832,12 +823,12 @@ pub(super) fn wait(this: This, fence: This, value: u64) {
     LANE.push_behind(this as usize, always, Job::Wait(held, value), || {});
 }
 
-/// A present on queue `this` of `texture`, in the state the lists recorded so
-/// far leave it in.
+/// A present on queue `this` of `texture`, in the state its lists leave it in
+/// when its turn in the line comes.
 pub(super) fn present(
     this: This,
-    texture: Option<(std::sync::Arc<crate::resource::HostTexture>, u32)>,
-    overlay: Option<(std::sync::Arc<crate::resource::HostTexture>, u32)>,
+    texture: Option<std::sync::Arc<crate::resource::HostTexture>>,
+    overlay: Option<std::sync::Arc<crate::resource::HostTexture>>,
     shown: super::Shown,
 ) {
     QUEUED.fetch_add(1, Relaxed);
@@ -845,7 +836,7 @@ pub(super) fn present(
     LANE.push(this as usize, [Job::Present(texture, overlay, shown)]);
     let began = Instant::now();
     let _waiting = crate::timeline::span("a present waits for the one before it to be sent");
-    LANE.wait_presents(frames_most());
+    LANE.wait_presents(FRAMES_MOST);
     STATS[AT_PRESENT].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
 }
 
@@ -854,10 +845,10 @@ pub(super) fn line(frames: f64) {
     let s: Vec<f64> = STATS.iter().map(|s| s.swap(0, Relaxed) as f64).collect();
     let ms = |i: usize| s[i] / 1000.0 / frames;
     tracing::info!(
-        "submissions prepared by a thread of ours, per frame (VICTORY_ASYNC_SUBMIT): {:.1} in {:.1} presents, {:.1} in the line \
+        "submissions prepared by a thread of ours, per frame: {:.1} in {:.1} presents, {:.1} in the line \
          when one was added (at most {:.0}); that thread worked {:.1} ms; threads of the title waited {:.1} ms for room in the \
          line, {:.1} ms at presents, {:.1} ms in {:.1} drains; waits not met at a present {:.2}; {:.1} of the \
-         submissions were prepared together with the one before them (VICTORY_JOIN_PARTS)",
+         submissions were prepared together with the one before them",
         s[RUNS] / frames,
         s[PRESENTS] / frames,
         s[DEPTH] / s[RUNS].max(1.0),

@@ -61,7 +61,7 @@ cargo xtask policy                                         # asset-policy check 
 Running the title: `scripts\play.ps1 -Exe <title exe>` sets this fork's set of `VICTORY_*`
 switches (clearing other `VICTORY_*` vars except the path ones) and runs
 `target\diag\victory.exe run <exe> --execute` from the repo root, where `victory.toml` is looked for.
-`-Safe` drops the newest switches, `-RayTracing` sets `VICTORY_BVH_BUILDER=1`, `-Display` sets
+`-RayTracing` sets `VICTORY_BVH_BUILDER=1`, `-Display` sets
 the title's output size (`VICTORY_OUTPUT`, 2560x1440 by default), `-RenderScale` its upscaler's scale
 (`VICTORY_RENDER_SCALE`, 1.0 by default), `-Console series-x|series-s` the console the title sees,
 `-Build diag|release` the binary, `-More @{...}` adds switches, and `-Log` / `-LogFile <path>` also
@@ -71,7 +71,7 @@ path). `-Dlss <mode>`, `-FrameGen` and `-FrameGenX 2..6` turn on DLSS and
 frame generation (NVIDIA's files come from `scripts\get-nvidia-sdks.ps1`, which
 puts them under the data folder, and `victory upscaler-check` says whether they load). In the title, F3 shows the stats panel and F1 the settings menu,
 which saves to `<data_dir>\victory-settings.txt`; `play.ps1` applies that file over its defaults
-and under its command line (`-NoSaved`, and `-Safe`, leave it out). Ahead of a run: `victory shaders <archives>`
+and under its command line (`-NoSaved` leaves it out). Ahead of a run: `victory shaders <archives>`
 (translate every shader into the cache) and `victory warm --used` (pre-build host pipelines for the
 driver's cache). Other subcommands (`inspect`, `census`, `translate`, `replay`, `config`,
 `upscaler-check`, ...) are in

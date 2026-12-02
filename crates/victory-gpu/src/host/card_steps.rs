@@ -1,17 +1,16 @@
 //! Steps of a submission that read title memory flights in the air may
 //! still write, done on the card in the flights' order instead of on the
-//! CPU after a wait for them (`VICTORY_CARD_STEPS`, see [`stage`]).
+//! CPU after a wait for them (see [`Host::card_steps`]).
 
 use std::sync::Arc;
 
 use super::*;
 use crate::shadow::Shadow;
 
-/// The stage (`VICTORY_CARD_STEPS`; off by default): `1` constant buffers
-/// of descriptor tables (`Step::Fill` with a slot of its own), `2` the
-/// title's buffer copies (`Step::Copy`) too, with the steps of the same
-/// submission that depend on them. Only with the relay's second stage
-/// (`relay_exact`).
+/// Whether steps are done on the card: constant buffers of descriptor
+/// tables (`Step::Fill` with a slot of its own) and the title's buffer
+/// copies (`Step::Copy`), with the steps of the same submission that depend
+/// on them. Only with the relay ([`relay`]).
 ///
 /// Why: eleven dispatches a frame (the skinning passes, in two early
 /// submissions) write through a view of the title's whole 174 MB heap, at
@@ -68,39 +67,25 @@ use crate::shadow::Shadow;
 /// reads it in a step that is not checked otherwise, waits for it
 /// ([`copied_read`]); with the copy done on the CPU it was there at once.
 ///
-/// What stage 2 does not see: code of ours that reads title memory away
-/// from a submission's steps (the pass over textures picked by index, while
-/// a list is recorded). With the CPU's copy such a read of the destination
-/// found the bytes at once; now it finds them when the flight has landed.
-/// The landing tells the guards (`crate::watch::landing`), so a texture
-/// made from older bytes is made again. This is why stage 2 is its own.
-pub(super) fn stage() -> u32 {
-    static STAGE: OnceLock<u32> = OnceLock::new();
-    *STAGE.get_or_init(|| match std::env::var("VICTORY_CARD_STEPS").ok().as_deref() {
-        Some("1") => 1,
-        Some("2") => 2,
-        _ => 0,
-    })
-}
-
-/// Whether a copy at its place in a list ([`place`]) is only in the way of
-/// what is done on the card in front of the lists if that stands behind it in
-/// them (`VICTORY_PLACED_ORDER=1`; off: wherever it stands), and a
-/// submission where it does is cut behind the copy's list ([`cut_for`]). Off:
-/// the case did not come up once in runs submit-1 to submit-3, so it has only
-/// its tests behind it.
+/// What the copies done on the card do not see: code of ours that reads
+/// title memory away from a submission's steps (the pass over textures
+/// picked by index, while a list is recorded). With the CPU's copy such a
+/// read of the destination found the bytes at once; now it finds them when
+/// the flight has landed. The landing tells the guards
+/// (`crate::watch::landing`), so a texture made from older bytes is made
+/// again.
 ///
-/// The fills of constant buffers read the title's ring (7,500 a frame in the
-/// opening), and one copy of a few hundred bytes a frame writes into it at its
-/// place in a list. The whole submission was refused for it, and stood 40 to
-/// 60 ms until the flights had landed (run n19).
-fn placed_order() -> bool {
-    #[cfg(any(feature = "diagnostics", feature = "ab"))]
-    if let Some(on) = crate::ab::pick("VICTORY_PLACED_ORDER") {
-        return on;
-    }
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("VICTORY_PLACED_ORDER"))
+/// A copy at its place in a list ([`place`]) is only in the way of what is
+/// done on the card in front of the lists if that stands behind it in them,
+/// and a submission where it does is cut behind the copy's list
+/// ([`cut_for`]). (The case did not come up once in runs submit-1 to
+/// submit-3, so it has only its tests behind it.) The fills of constant
+/// buffers read the title's ring (7,500 a frame in the opening), and one
+/// copy of a few hundred bytes a frame writes into it at its place in a
+/// list. The whole submission was refused for it, and stood 40 to 60 ms
+/// until the flights had landed (run n19).
+pub(super) fn on() -> bool {
+    relay()
 }
 
 /// Whether a submission may have more done on the card
@@ -114,7 +99,7 @@ fn placed_order() -> bool {
 /// depend on it" and stood 37 ms (the median of those lines) until the
 /// flights had landed: from about five minutes into the run of 2026-11-28 on
 /// the RTX 5070 at 1080p, with up to eight parts of submissions prepared as
-/// one (`VICTORY_JOIN_PARTS=8`). How far over such a submission is was not
+/// one ([`joins`]). How far over such a submission is was not
 /// known when the numbers were chosen; diagnostics builds say with the frame
 /// line (`sized`). A step costs the submitting thread about 0.7 us, so
 /// this pays only where the wait is longer than that.
@@ -217,9 +202,6 @@ pub(super) fn writers(items: &[Late]) -> Vec<Writer> {
 
 /// The destinations of copies done here that have not landed.
 pub(super) fn copies(line: &Line) -> Vec<Writer> {
-    if stage() < 2 {
-        return Vec::new();
-    }
     let flying = line.line.iter().filter_map(|l| match l {
         Late::Run(flight) => flight.own.as_ref(),
         _ => None,
@@ -303,15 +285,8 @@ fn touched(ranges: &[(usize, usize)], r: (usize, usize)) -> bool {
 /// writes, is of a higher level. Our list does them level by level.
 ///
 /// `most`: more steps than that are refused ([`TOO_MANY`]).
-fn plan_within(
-    does: &[Does],
-    stage: u32,
-    by_order: bool,
-    most: usize,
-    behind: &mut Option<(usize, usize)>,
-) -> Result<Vec<(usize, u32)>, &'static str> {
+fn plan_within(does: &[Does], most: usize, behind: &mut Option<(usize, usize)>) -> Result<Vec<(usize, u32)>, &'static str> {
     let takes = |d: &Does| match *d {
-        Does::Copy { .. } if stage < 2 => Err("a buffer copy (VICTORY_CARD_STEPS=2 does it on the card)"),
         Does::Fill { to: false, .. } => Err("a fill of memory the card cannot be given the bytes of"),
         _ => Ok(()),
     };
@@ -377,7 +352,7 @@ fn plan_within(
             };
             let found = (p + 1..does.len()).find(|&i| taken[i] && in_the_way(i));
             *behind = found.map(|i| (p, i));
-            if !by_order || found.is_some() {
+            if found.is_some() {
                 return Err(BEHIND_PLACED);
             }
         }
@@ -575,7 +550,7 @@ fn does_of(written: &[(usize, usize)], runs: &[&HostList]) -> (Vec<Does>, Vec<(u
 /// list ([`BEHIND_PLACED`]) is done on the card in front of a submission of
 /// its own, behind that copy.
 pub(super) fn cut_for(runs: &[&HostList]) -> Option<usize> {
-    if stage() == 0 || !relay_exact() || !placed_order() || runs.len() < 2 {
+    if !on() || runs.len() < 2 {
         return None;
     }
     // (Most submissions have none.)
@@ -601,7 +576,7 @@ pub(super) fn cut_for(runs: &[&HostList]) -> Option<usize> {
     let mut behind = None;
     // (Within the same number of steps as the submission's own plan: one
     // over it is refused there before it gets to this reason.)
-    if plan_within(&does, stage(), true, limits().0, &mut behind) != Err(BEHIND_PLACED) {
+    if plan_within(&does, limits().0, &mut behind) != Err(BEHIND_PLACED) {
         return None;
     }
     let (placed, reader) = behind?;
@@ -682,7 +657,7 @@ enum To {
     Buffer(ID3D12Resource),
 }
 
-/// Records a level of what [`stage`] describes into `list` (open): `reads`
+/// Records a level of what [`on`] describes into `list` (open): `reads`
 /// are copied into `between` (source, offset in it, offset in `between`,
 /// bytes), then `writes` out of it (destination, offset in it, offset in
 /// `between`, bytes). `between` is left readable as constants (and must be
@@ -809,13 +784,13 @@ impl Taken {
 impl Host {
     /// With flights in the air: if what keeps `runs` from being prepared
     /// now is reads of title memory that can all be done on the card
-    /// ([`stage`]), the list that does them. `None` if nothing is in the
+    /// ([`on`]), the list that does them. `None` if nothing is in the
     /// way or the old wait is due. Under the submission lock.
     ///
     /// `parts`: how many parts of submissions `runs` are ([`joins`]), for
     /// the diagnostics' line of those refused for their size.
     pub(super) fn card_steps(&self, runs: &[&HostList], parts: usize) -> Option<Taken> {
-        if stage() == 0 || !relay_exact() {
+        if !on() {
             return None;
         }
         let (written, copies) = {
@@ -850,7 +825,7 @@ impl Host {
         let mut spent = crate::timeline::span("steps on the card: chosen");
         let (does, steps) = does_of(written, runs);
         let (most, between) = limits();
-        let planned = plan_within(&does, stage(), placed_order(), most, &mut None);
+        let planned = plan_within(&does, most, &mut None);
         #[cfg(feature = "diagnostics")]
         if planned == Err(TOO_MANY) {
             sized(0, &does, None, runs.len(), parts);
@@ -983,7 +958,7 @@ impl Host {
             }
         }
         #[cfg(feature = "diagnostics")]
-        own.list.note_op(|| format!("{} copies of title memory done on the card, {end} bytes (VICTORY_CARD_STEPS)", ops.len()));
+        own.list.note_op(|| format!("{} copies of title memory done on the card, {end} bytes (steps on the card)", ops.len()));
         let levels = ops.iter().map(|op| op.level).max().unwrap_or(0);
         for level in 0..=levels {
             let mut reads = Vec::new();
@@ -1094,7 +1069,7 @@ fn sized(which: usize, does: &[Does], chosen: Option<&[(usize, u32)]>, lists: us
     // (Made once more without a limit: only for a submission that waits.)
     let all = match chosen {
         Some(chosen) => Ok(chosen.to_vec()),
-        None => plan_within(does, stage(), placed_order(), usize::MAX, &mut None),
+        None => plan_within(does, usize::MAX, &mut None),
     };
     let taken = all.map(|chosen| {
         let places: std::collections::HashSet<(usize, usize)> =
@@ -1135,14 +1110,10 @@ fn noted(ops: &[Op]) {
 
 /// For the frame-rate line.
 pub(super) fn log(frames: f64) {
-    if stage() == 0 {
-        return;
-    }
     let d: Vec<f64> = DONE.iter().map(|d| d.swap(0, Ordering::Relaxed) as f64 / frames).collect();
     tracing::info!(
-        "steps done on the card instead of waiting for flights, per frame (VICTORY_CARD_STEPS={}): {:.2} fills, {:.2} buffer \
+        "steps done on the card instead of waiting for flights, per frame: {:.2} fills, {:.2} buffer \
          copies, {:.1} KB; {:.2} submissions refused and waited",
-        stage(),
         d[0],
         d[1],
         d[2] / 1024.0,
@@ -1223,13 +1194,13 @@ mod tests {
     }
 
     /// The plan within the usual number of steps.
-    fn plan(does: &[Does], stage: u32, by_order: bool, behind: &mut Option<(usize, usize)>) -> Result<Vec<(usize, u32)>, &'static str> {
-        plan_within(does, stage, by_order, MOST, behind)
+    fn plan(does: &[Does], behind: &mut Option<(usize, usize)>) -> Result<Vec<(usize, u32)>, &'static str> {
+        plan_within(does, MOST, behind)
     }
 
-    /// What is done on the card, as (place, level), in stage 2.
+    /// What is done on the card, as (place, level).
     fn planned(does: &[Does]) -> Vec<(usize, u32)> {
-        plan(does, 2, true, &mut None).unwrap()
+        plan(does, &mut None).unwrap()
     }
 
     /// More steps than the limit are refused for their number, those asked
@@ -1237,13 +1208,13 @@ mod tests {
     #[test]
     fn more_steps_than_the_limit_are_refused() {
         let fills: Vec<Does> = (0..40).map(|i| fill(1000 + 64 * i, 64, true)).collect();
-        assert_eq!(plan_within(&fills, 2, true, 39, &mut None), Err(TOO_MANY));
-        assert_eq!(plan_within(&fills, 2, true, 40, &mut None).map(|chosen| chosen.len()), Ok(40));
+        assert_eq!(plan_within(&fills, 39, &mut None), Err(TOO_MANY));
+        assert_eq!(plan_within(&fills, 40, &mut None).map(|chosen| chosen.len()), Ok(40));
         // One copy asked for, and three fills that read what it writes.
         let mut does = vec![copy(1000, 5000, 100, true)];
         does.extend((0..3).map(|i| fill(1000 + 16 * i, 16, false)));
-        assert_eq!(plan_within(&does, 2, true, 3, &mut None), Err(TOO_MANY));
-        assert_eq!(plan_within(&does, 2, true, 4, &mut None).map(|chosen| chosen.len()), Ok(4));
+        assert_eq!(plan_within(&does, 3, &mut None), Err(TOO_MANY));
+        assert_eq!(plan_within(&does, 4, &mut None).map(|chosen| chosen.len()), Ok(4));
     }
 
     /// Only what is asked for is taken, all of it, and a step that stands
@@ -1261,8 +1232,8 @@ mod tests {
         ];
         assert_eq!(planned(&does), [(1, 0), (3, 0)]);
         // Two fills of the same bytes.
-        assert_eq!(plan(&[fill(0, 64, true), fill(32, 64, true)], 1, true, &mut None), Ok(vec![(0, 0), (1, 0)]));
-        assert_eq!(plan(&[fill(0, 64, false)], 1, true, &mut None), Ok(vec![]));
+        assert_eq!(plan(&[fill(0, 64, true), fill(32, 64, true)], &mut None), Ok(vec![(0, 0), (1, 0)]));
+        assert_eq!(plan(&[fill(0, 64, false)], &mut None), Ok(vec![]));
         // Ends that touch are apart.
         let does = [
             copy(1000, 5000, 100, true),
@@ -1314,9 +1285,8 @@ mod tests {
         let placed = Does::Placed { dst: 2000, src: 3000, len: 64, asked: false };
         let behind = |does: &[Does]| {
             let mut found = None;
-            let refused = plan(does, 2, true, &mut found);
+            let refused = plan(does, &mut found);
             assert!(refused.is_ok() || found.is_some() && refused == Err(BEHIND_PLACED));
-            assert_eq!(plan(does, 2, false, &mut None).is_err(), does.len() > 1 && !matches!(does, [_, Does::Fill { src: 5000, .. }]));
             found
         };
         assert_eq!(behind(&[fill(2032, 64, true), placed]), None);
@@ -1341,9 +1311,7 @@ mod tests {
         let waits = Does::Placed { dst: 2000, src: 3000, len: 64, asked: true };
         let apart = copy(9000, 8000, 16, true);
         for does in [vec![apart, waits], vec![waits, apart], vec![waits]] {
-            for by_order in [true, false] {
-                assert!(plan(&does, 2, by_order, &mut None).is_err(), "{does:?}");
-            }
+            assert!(plan(&does, &mut None).is_err(), "{does:?}");
         }
         // Not waiting, it is in nobody's way here.
         let free = Does::Placed { dst: 2000, src: 3000, len: 64, asked: false };
@@ -1374,7 +1342,7 @@ mod tests {
                     }
                 })
                 .collect();
-            let Ok(chosen) = plan(&does, 2, true, &mut None) else {
+            let Ok(chosen) = plan(&does, &mut None) else {
                 refused += 1;
                 continue;
             };
@@ -1428,22 +1396,20 @@ mod tests {
     #[test]
     fn steps_in_the_way_are_refused() {
         let taken = copy(1000, 5000, 100, true);
-        assert!(plan(&[taken, Does::Run], 2, true, &mut None).is_err());
+        assert!(plan(&[taken, Does::Run], &mut None).is_err());
         // A texture that itself waits for flights; a fill that cannot be
         // taken but waits.
-        assert!(plan(&[taken, Does::Read { from: 1, to: 2, asked: true }], 2, true, &mut None).is_err());
-        assert!(plan(&[Does::Fill { src: 1, len: 1, asked: true, to: false }], 2, true, &mut None).is_err());
+        assert!(plan(&[taken, Does::Read { from: 1, to: 2, asked: true }], &mut None).is_err());
+        assert!(plan(&[Does::Fill { src: 1, len: 1, asked: true, to: false }], &mut None).is_err());
         // Reads on the CPU of what it writes: behind it, not ahead of it.
         for read in [Does::Read { from: 900, to: 1001, asked: false }, stuck(1050, 3)] {
-            assert!(plan(&[taken, read], 2, true, &mut None).is_err(), "{read:?} behind");
+            assert!(plan(&[taken, read], &mut None).is_err(), "{read:?} behind");
             assert_eq!(planned(&[read, taken]), [(1, 0)], "{read:?} ahead");
         }
         // Also of what is taken along.
-        assert!(plan(&[taken, copy(3000, 1000, 10, false), stuck(3005, 1)], 2, true, &mut None).is_err());
-        // Into itself, and copies without stage 2.
-        assert!(plan(&[copy(1000, 1050, 100, true)], 2, true, &mut None).is_err());
-        assert!(plan(&[taken], 1, true, &mut None).is_err());
-        assert!(plan(&[fill(1000, 4, true), copy(1000, 5000, 100, false)], 1, true, &mut None).is_err());
+        assert!(plan(&[taken, copy(3000, 1000, 10, false), stuck(3005, 1)], &mut None).is_err());
+        // Into itself.
+        assert!(plan(&[copy(1000, 1050, 100, true)], &mut None).is_err());
     }
 
     #[test]
@@ -1530,14 +1496,14 @@ mod tests {
         large.list.close();
     }
 
-    /// The whole way, in a process of its own with the relay on:
-    /// `VICTORY_RELAY=2 VICTORY_CARD_STEPS=2 cargo test -p victory-gpu --lib
+    /// The whole way, in a process of its own:
+    /// `cargo test -p victory-gpu --lib
     /// card_steps -- --ignored --test-threads=1`. A flight's list writes
     /// part of what the next submission's copy reads, the title wrote the
     /// rest; the copy is done on the card behind the flight, and a second
     /// one reads what the first wrote. Title memory ends as on the CPU.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_CARD_STEPS=2 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn a_copy_behind_a_flight_reads_what_the_flight_wrote() {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
         const LEN: usize = 4 << 20;
@@ -1548,7 +1514,7 @@ mod tests {
         let Some(host) = host() else {
             return;
         };
-        assert!(relay_exact() && stage() == 2, "set VICTORY_RELAY=2 VICTORY_CARD_STEPS=2");
+        assert!(on(), "wants the relay: VICTORY_LATE_WAIT not 0, no VICTORY_KEEP_SNAPSHOTS");
         // Two title buffers: in the first a copy within it, from it into the
         // second, and back.
         let (title, start) = {

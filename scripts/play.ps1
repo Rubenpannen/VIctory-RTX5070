@@ -1,6 +1,5 @@
 # Starts the title with the settings this fork is played with (README.md, "How to run it").
 #   scripts\play.ps1 -Exe <path of your own copy's executable>
-# -Safe         without the newer, faster ways (the first thing to try when something is wrong)
 # -RayTracing   the title's own ray-traced indirect light: lit interiors, about a third slower
 # -Build        target\diag (the default, the build all measurements are of) or target\release
 # -Display      the title's output size (VICTORY_OUTPUT): 2560x1440 (the default), 1920x1080,
@@ -13,13 +12,13 @@
 #               scripts\get-nvidia-sdks.ps1): off (the default), dlaa, quality, balanced,
 #               performance; the scene renders at that mode's scale (-RenderScale only if DLSS
 #               turns out not to be available)
-# -FrameGen     DLSS frame generation as well (needs -Dlss, not with -Safe); -FrameGenX 2 to 6:
+# -FrameGen     DLSS frame generation as well (needs -Dlss); -FrameGenX 2 to 6:
 #               frames shown per frame rendered (2 by default)
 # -More        other settings: -More @{VICTORY_PANEL='1'}
 # -Log          also write the whole log to <data_dir>\logs\play-<date>-<time>.log (data_dir from
 #               victory.toml or VICTORY_DATA_DIR); -LogFile <path> writes it there instead. The log
 #               holds the title's data, so it may not be inside this repository .
-# -NoSaved      leave out what the F1 settings menu saved (-Safe does too)
+# -NoSaved      leave out what the F1 settings menu saved
 #
 # Saved settings: what the in-game F1 menu saved, <data_dir>\victory-settings.txt (one
 # VICTORY_NAME=value a line; an empty value: unset), applies over this script's own settings but
@@ -28,7 +27,6 @@
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
     [Parameter(Mandatory)][string]$Exe,
-    [switch]$Safe,
     [switch]$RayTracing,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [ValidateSet('2560x1440', '1920x1080', '1664x936', '1280x720', '3840x2160', 'monitor', 'console')]
@@ -64,13 +62,8 @@ if (-not $data) {
 if (-not $data -and $env:LOCALAPPDATA) { $data = Join-Path $env:LOCALAPPDATA 'victory\data' }
 if ($data -and -not [System.IO.Path]::IsPathRooted($data)) { $data = Join-Path $root $data }
 
-# What the F1 menu saved (crates\victory-gpu\src\host\menu.rs), unless -NoSaved or -Safe (the
-# first thing to try when something is wrong: none of the saved speed switches either).
+# What the F1 menu saved (crates\victory-gpu\src\host\menu.rs), unless -NoSaved.
 $savedFile = if ($data) { Join-Path $data 'victory-settings.txt' } else { $null }
-if ($Safe -and -not $NoSaved -and $savedFile -and (Test-Path $savedFile)) {
-    Write-Host "-Safe: the settings the F1 menu saved ($savedFile) are left out."
-    $NoSaved = $true
-}
 $saved = [ordered]@{}
 if (-not $NoSaved -and $savedFile -and (Test-Path $savedFile)) {
     foreach ($line in Get-Content $savedFile) {
@@ -144,55 +137,15 @@ if ($saved.Contains('VICTORY_RENDER_SCALE')) {
     } else { Skip-Saved 'VICTORY_RENDER_SCALE' 'not 0.5 to 1.0' }
 }
 
+# What this script always set as a switch is the code's only way now (thin lists, the relay, card
+# steps and the rest); what is left here are settings, which the F1 menu also changes.
 $settings = @{
-    VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_RELAY = '2'; VICTORY_WIDE_BACK = '1'; VICTORY_CARD_REHASH_RUNS = '1'
-    VICTORY_JOIN_COPIES = '1'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_RELAY_COPY = '1'; VICTORY_CARD_STEPS = '2'
-    VICTORY_INDIRECT_BATCH = '2'; VICTORY_MAP_THREADS = '1'; VICTORY_TITLE_PRIORITIES = '0'; VICTORY_CARD_AWAKE = '1'
-    VICTORY_SHOW_AFTER = '1'; VICTORY_AMBIENT = '0.8'; VICTORY_D3D12_DRED = 'light'
-    # The pipelines the title creates are written down in the cache folder, for `victory warm --used`.
-    VICTORY_PIPELINE_BOOK = '1'
-}
-if ($Safe) {
-    $settings.VICTORY_UNDER_WIDE = '0'; $settings.VICTORY_LAND_ECHO = '0'
-} else {
-    $settings.VICTORY_THIN = '1'; $settings.VICTORY_JOIN_PARTS = '8'; $settings.VICTORY_UPLOAD_AHEAD = '1'
-    # A submission is cut behind a copy at its place that later lists read on the CPU, instead of waiting for
-    # the flights: the wait 34.6 -> 2.5 ms a frame, the frame about 4 ms shorter (A/B run of 2026-11-28).
-    $settings.VICTORY_PLACED_ORDER = '1'
-    # Below 4K output, the interface on a 3840x2160 plane of its own (its menus are laid out in 4K pixels).
-    $settings.VICTORY_UI_PLANE = '1'
-    # Two presents in the line: the title records the next frame while ours sends this one
-    # (avatarmanz/VIctory-7900XTX#379). Empty texture blocks kept follow the card's headroom
-    # instead of up to 4 GiB of them on a 12 GB card (avatarmanz/VIctory-7900XTX#285).
-    $settings.VICTORY_SUBMIT_FRAMES = '2'; $settings.VICTORY_SPARES_BY_HEADROOM = '1'
-    # What VIctory-NVIDIA's launcher sets (appsictory\src\play.rs at 9ce3cf9) and this fork's code
-    # has another default for. Together, in the pair of runs of 2026-11-28 on the RTX 5070 at 1080p
-    # (about 5,700 draws a frame): the frame's median 100 -> 63 ms, copying back 46 -> 16 ms a frame,
-    # textures waiting 10,900 -> 3,600, and the picture as before; one pair of four minutes in one
-    # area, and which of them does how much is not separated.
-    # Shader writes into card copies of write-combined title memory of 1 MiB and more stay on the
-    # card: no compare, fetch or merge back.
-    $settings.VICTORY_WC_NO_BACK = '1'
+    VICTORY_AMBIENT = '0.8'; VICTORY_D3D12_DRED = 'light'
     # Title buffers from 64 KiB up get a copy in the card's memory (unset: sized from the budget).
-    $settings.VICTORY_CARD_BUFFERS_MIN_KB = '64'
-    # Textures picked by index: 16 ms a pass for making and staging them (250), no triple allowance
-    # for a backlog, uploads decided at submission and copied on the list's prelude, and textures
-    # the host writes left out of the pass's queue.
-    $settings.VICTORY_TEXTURE_STAGE_MS = '16'; $settings.VICTORY_TEXTURE_CATCHUP = '0'
-    $settings.VICTORY_PRELUDE_UPLOADS = '1'; $settings.VICTORY_QUEUE_HOST_TEXTURES = '0'
-    # A later table read in the same frame takes a slot written after the frame's first read.
-    $settings.VICTORY_TABLED_REREAD = '1'
-    # The heaps' records: a submission's round begins as soon as it holds the submission lock, and
-    # each thread is handed fewer pages at a time.
-    $settings.VICTORY_HEAP_SYNC_FIRST = '1'; $settings.VICTORY_SYNC_FINE = '1'
+    VICTORY_CARD_BUFFERS_MIN_KB = '64'
     # The light stand-in: the air scatters at most 1.5 times the light around (a change of the
     # picture, not of speed).
-    $settings.VICTORY_AMBIENT_AIR = '1.5'
-    # Not taken from there: VICTORY_RIPE_BLOCKS=0 (it was in that pair's run; the blocks made ahead
-    # are there since a page fault lost the device in runs n08 and n11, so they stay: 12),
-    # VICTORY_TEXTURE_ROOM_PERCENT with frame generation (VICTORY_FRAMEGEN_ROOM_MB keeps that room
-    # here), its memory switches (VICTORY_SLOT_EVICT, VICTORY_ALLOCATOR_TRIM, VICTORY_BUDGET_PACK:
-    # unplayed here, give them with -More)
+    VICTORY_AMBIENT_AIR = '1.5'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # The title takes its output size from its own settings (3840x2160 in a Series X dump), not from
@@ -213,11 +166,6 @@ if ($FrameGen -and $Dlss -eq 'off') {
     if ($fgSaved) { Skip-Saved 'VICTORY_FRAMEGEN' 'frame generation needs DLSS'; $FrameGen = $false } else {
         $where = if ($fromSaved.Dlss) { " DLSS is off in the saved settings ($savedFile)." } else { '' }
         Write-Host "-FrameGen needs -Dlss (frame generation alone stops the title).$where"; exit 1
-    }
-}
-if ($FrameGen -and $Safe) {
-    if ($fgSaved) { Skip-Saved 'VICTORY_FRAMEGEN' 'not with -Safe'; $FrameGen = $false } else {
-        Write-Host '-FrameGen needs the line of submissions -Safe leaves out (VICTORY_THIN).'; exit 1
     }
 }
 if ($FrameGen -and $output -in 'console', '3840x2160') {

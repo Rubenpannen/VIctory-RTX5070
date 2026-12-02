@@ -182,7 +182,6 @@ scripts\play.ps1 -Exe <path of your copy's executable>
 
 | | |
 |:-:|---|
-| `scripts\play.ps1 -Safe` | Leaves out the newest switches; try it first when something is wrong |
 | <kbd>F1</kbd> | The settings menu, in the title |
 | <kbd>F3</kbd> | The stats panel, in the title |
 

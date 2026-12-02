@@ -332,22 +332,17 @@ struct Flip {
     asked: u64,
 }
 
-/// Whether a title slot shows a texture that is new to it only once the
-/// submission with its upload has finished (`VICTORY_SHOW_AFTER=1`; off).
-/// Shown at once, the lists already on the card read it by index while it is
-/// made: all three losses whose report had the address book (n08, n11, n15)
-/// were page faults in a texture made and shown in the last tenth of a
-/// second.
-pub(crate) fn show_after() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SHOW_AFTER").is_some_and(|v| v != "0"))
-}
 
 /// Whether a title slot that would show a texture made while submissions
 /// begun before it may still run shows it only once those have finished
 /// (`VICTORY_SHOW_NEW_LATER`, on; 0: at once, as before; A/B-able).
 ///
-/// [`show_after`] left out slots made "at once" from a draw's table, the
+/// A title slot shows a texture that is new to it only once the submission
+/// with its upload has finished ([`HostHeap::texture_slot_show_after`]):
+/// shown at once, the lists already on the card read it by index while it is
+/// made (all three losses whose report had the address book, n08, n11, n15,
+/// were page faults in a texture made and shown in the last tenth of a
+/// second). That left out slots made "at once" from a draw's table, the
 /// texture pass's paths that are no upload of theirs, and the heap's own
 /// look at buffer views: the device losses of steps-ab2, start-3 and the
 /// user's play-1125-2107 (no ray tracing) were all page faults at the first
@@ -387,7 +382,8 @@ fn begun_before(view: &View) -> Option<u64> {
     crate::pool::begun_before(texture)
 }
 
-/// Slots shown late ([`show_after`]), the frames they waited, the longest;
+/// Slots shown late ([`HostHeap::texture_slot_show_after`]), the frames they
+/// waited, the longest;
 /// those that were given the neutral texture meanwhile; those not shown any
 /// more when their time came.
 static LATE: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
@@ -1066,7 +1062,7 @@ pub(crate) fn seen_since(stamp: u32, cutoff: u64, frame: u64) -> bool {
 /// Since the start: writes of texture views into slots that count as a
 /// table's (due later), and slots that left the queue because a draw read
 /// them through a table; of the latter, those a draw read again in the
-/// frame of their first read ([`tabled_reread`]).
+/// frame of their first read ([`HostHeap::tabled_in`]).
 pub(crate) static TABLED_WRITES: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
@@ -1078,27 +1074,6 @@ fn tabled_out() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_TABLED_TEXTURES").is_none_or(|v| v != "1"))
 }
 
-/// Whether a table read of a slot the queue holds leaves it out also when
-/// the slot was read through a table before in the same frame
-/// (`VICTORY_TABLED_REREAD=1`; off: once a frame, as before).
-///
-/// A slot leaves the queue at its first table read of a frame only. The
-/// title rewrites tables' slots while it records (a table per draw), so a
-/// slot written after that read waits in the queue `TABLED_GRACE` frames
-/// for a draw, and the draws that read it in the same frame do not take it
-/// out: the pass takes it 8 frames later and finds it uploaded by those
-/// draws, or nothing to do (17,000-58,000 slots in 5 s of a cutscene,
-/// coolfox-20261126-223059). On, such a read takes it out (asked by the
-/// queue's marks, [`Queued`]: needs `VICTORY_QUEUE_MARKS` on), and the
-/// draw's gate for records it told of already (`Listed::tabled`) lets a
-/// slot the queue holds through. Off by default: what a shader that picks
-/// such a slot by index sees then comes from the draw's making of it, not
-/// the pass's 8 frames later (a candidate of the flicker at scene loads).
-/// (From VIctory-NVIDIA 8625c3a, readmet3xt-lab.)
-pub(crate) fn tabled_reread() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TABLED_REREAD").is_some_and(|v| v == "1"))
-}
 
 /// What the queue of textures picked by index knows of a title slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1229,31 +1204,22 @@ fn not_taken(site: usize) {
     });
 }
 
-/// Whether a slot's record of a texture object the host renders to or writes
-/// (a target, depth or unordered access texture: not `resource::title_fills`)
-/// is queued for the pass over textures picked by index, as any texture
-/// (`VICTORY_QUEUE_HOST_TEXTURES=0`: it is not; the slot leaves the queue as
-/// a buffer view's would).
+/// Records of texture objects the host renders to or writes (a target, depth
+/// or unordered access texture: not `resource::title_fills`) left out of the
+/// queue for the pass over textures picked by index since the start, counted
+/// by each thread in batches. Such a slot leaves the queue as a buffer
+/// view's would.
 ///
-/// The pass takes such a slot and finds nothing to bring up to date: it
-/// neither makes nor uploads anything for it, and takes it out
-/// (`draw.rs` `heap_textures`, the first of its "nothing to bring up to
-/// date"). The title writes such views into its tables' slots every frame,
-/// so they are queued again and again, take the queue's lock, and stand
-/// among the slots due (58,978 of 90,699 slots the pass took in 5 s of a
-/// cutscene found nothing to do, coolfox-20261126-233017). Off by default:
-/// the slots due are fewer, so a pass reaches others sooner, the catch-up
-/// budget (`VICTORY_TEXTURE_CATCHUP`, by the count due) starts less often,
-/// and a bake's pass is asked less often (the queue's write count). (From
-/// VIctory-NVIDIA 5dda41d, readmet3xt-lab.)
-pub(crate) fn queue_host_textures() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUEUE_HOST_TEXTURES").is_none_or(|v| v != "0"))
-}
-
-/// Records of textures the host writes left out of the queue
-/// ([`queue_host_textures`]) since the start, counted by each thread in
-/// batches.
+/// Queued, the pass took such a slot and found nothing to bring up to date:
+/// it neither makes nor uploads anything for it, and took it out (`draw.rs`
+/// `heap_textures`, the first of its "nothing to bring up to date"). The
+/// title writes such views into its tables' slots every frame, so they were
+/// queued again and again, took the queue's lock, and stood among the slots
+/// due (58,978 of 90,699 slots the pass took in 5 s of a cutscene found
+/// nothing to do, coolfox-20261126-233017). Left out, the slots due are
+/// fewer, so a pass reaches others sooner, and a bake's pass is asked less
+/// often (the queue's write count). (From VIctory-NVIDIA 5dda41d,
+/// readmet3xt-lab.)
 pub(crate) static HOST_TEXTURES_LEFT_OUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn host_texture_left_out() {
@@ -2951,7 +2917,7 @@ impl HostHeap {
 
     /// The same of a slot that shows nothing of the texture the record at
     /// `handle` views, or something else: until then it shows the neutral
-    /// texture ([`show_after`]).
+    /// texture.
     pub(crate) fn texture_slot_show_after(&self, list: &crate::host::HostList, index: u32, handle: u64) {
         if self.show_later(index, handle) {
             self.flip(list, index, handle, Some(crate::frame::current()));
@@ -3012,11 +2978,10 @@ impl HostHeap {
     }
 
     /// [`HostHeap::mirror`] of a slot whose table a draw read: a texture made
-    /// a moment ago is shown after the draw's list ([`show_after`]; the draw
-    /// reads the table's dynamic slots).
+    /// a moment ago is shown after the draw's list (the draw reads the
+    /// table's dynamic slots).
     pub(crate) fn mirror_after(&self, list: &crate::host::HostList, index: u32, handle: u64) {
-        if show_after()
-            && index < self.count
+        if index < self.count
             && !self.texture_slot_made_from(index, handle)
             && let Some(view) = super::view(handle)
             && let Some(View::Shader(resource, _)) = placed_texture(&view).or(Some(view))
@@ -3116,7 +3081,7 @@ impl HostHeap {
                     let most = LATE[2].fetch_max(frames, Relaxed).max(frames);
                     if n == 1 || n.is_multiple_of(5000) {
                         tracing::info!(
-                            "slots shown after their texture's upload (VICTORY_SHOW_AFTER=1), since the start: {n}, {:.2} frames after they were asked for, the longest {most}; the neutral texture meanwhile in {}; {} not shown any more by then",
+                            "slots shown after their texture's upload, since the start: {n}, {:.2} frames after they were asked for, the longest {most}; the neutral texture meanwhile in {}; {} not shown any more by then",
                             all as f64 / n as f64,
                             LATE[3].load(Relaxed),
                             LATE[4].load(Relaxed)
@@ -3235,12 +3200,22 @@ impl HostHeap {
     }
 
     /// [`HostHeap::texture_slot_tabled`] in frame `frame`.
+    ///
+    /// A slot leaves the queue at its first table read of a frame, and also
+    /// at a later read of that frame if the queue holds it again. The title
+    /// rewrites tables' slots while it records (a table per draw), so a slot
+    /// written after its first read waits in the queue `TABLED_GRACE` frames
+    /// for a draw; were the draws that read it in the same frame not to take
+    /// it out, the pass would take it 8 frames later and find it uploaded by
+    /// those draws, or nothing to do (17,000-58,000 slots in 5 s of a
+    /// cutscene, coolfox-20261126-223059). Such a read is asked by the
+    /// queue's marks ([`Queued`]: needs `VICTORY_QUEUE_MARKS` on), and the
+    /// draw's gate for records it told of already (`Listed::tabled`) lets a
+    /// slot the queue holds through. What a shader that picks such a slot by
+    /// index sees then comes from the draw's making of it, not the pass's 8
+    /// frames later (a candidate of the flicker at scene loads). (From
+    /// VIctory-NVIDIA 8625c3a, readmet3xt-lab.)
     fn tabled_in(&self, index: u32, read: bool, frame: u64) {
-        self.tabled_in_as(index, read, frame, tabled_reread());
-    }
-
-    /// [`HostHeap::tabled_in`], with [`tabled_reread`] as `reread` says.
-    fn tabled_in_as(&self, index: u32, read: bool, frame: u64, reread: bool) {
         use std::sync::atomic::Ordering::Relaxed;
         let Some(stamp) = self.tabled.get(index as usize) else {
             return;
@@ -3267,7 +3242,7 @@ impl HostHeap {
                     TABLED_WRITES[1].fetch_add(1, Relaxed);
                 }
             }
-        } else if tabled_out() && reread && self.holds(index) == Some(true) {
+        } else if tabled_out() && self.holds(index) == Some(true) {
             // Read again in the frame of its first read, and queued since
             // that read (the title wrote it again, due `TABLED_GRACE` frames
             // on): this draw brought it up to date too. Asked by the marks
@@ -3393,9 +3368,9 @@ impl HostHeap {
             Some(View::Shader(r, _)) if crate::resource::buffer_bytes(*r as crate::object::This).is_none() => {
                 OBJECT_TEXTURE_SLOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 // A texture the host renders to or writes: nothing for the
-                // pass to bring up to date ([`queue_host_textures`]). (From
-                // VIctory-NVIDIA 5dda41d, readmet3xt-lab.)
-                queue_host_textures() || crate::resource::title_fills(*r as crate::object::This) || {
+                // pass to bring up to date ([`HOST_TEXTURES_LEFT_OUT`]).
+                // (From VIctory-NVIDIA 5dda41d, readmet3xt-lab.)
+                crate::resource::title_fills(*r as crate::object::This) || {
                     host_texture_left_out();
                     false
                 }
@@ -7496,11 +7471,10 @@ mod tests {
     }
 
     /// A slot written after its first table read of a frame waits for its
-    /// grace frames; a later read in that frame takes it out only with
-    /// `VICTORY_TABLED_REREAD=1` (`tabled_in_as`'s `reread`). (From
+    /// grace frames; a later read in that frame takes it out. (From
     /// VIctory-NVIDIA 8625c3a, readmet3xt-lab.)
     #[test]
-    fn a_slot_written_after_its_read_leaves_at_the_next_read_when_asked() {
+    fn a_slot_written_after_its_read_leaves_at_the_next_read() {
         let Some(heap) = HostHeap::new(false, 8) else {
             return; // no host GPU
         };
@@ -7509,22 +7483,19 @@ mod tests {
         }
         let frame = 200;
         let slots = |at: u64| -> Vec<u32> { heap.texture_slots_due(at, 8).0.into_iter().map(|d| d.0).collect() };
-        heap.tabled_in_as(4, true, frame, true);
+        heap.tabled_in(4, true, frame);
         heap.queue_texture(4, true, false, frame);
         assert_eq!(slots(frame + TABLED_GRACE - 1), []);
         assert_eq!(slots(frame + TABLED_GRACE), [4]);
-        // Read again in that frame, as before: it stays.
-        heap.tabled_in_as(4, true, frame, false);
-        assert_eq!(slots(frame + TABLED_GRACE), [4]);
-        // With the re-read: out, and counted.
+        // Read again in that frame: out, and counted.
         let before = TABLED_WRITES[2].load(std::sync::atomic::Ordering::Relaxed);
-        heap.tabled_in_as(4, true, frame, true);
+        heap.tabled_in(4, true, frame);
         assert_eq!(slots(u64::MAX), []);
         assert!(TABLED_WRITES[2].load(std::sync::atomic::Ordering::Relaxed) > before);
         assert!(!heap.texture_slot_queued(4));
         // A slot not queued: nothing to take out.
-        heap.tabled_in_as(5, true, frame, true);
-        heap.tabled_in_as(5, true, frame, true);
+        heap.tabled_in(5, true, frame);
+        heap.tabled_in(5, true, frame);
         assert_eq!(slots(u64::MAX), []);
     }
 

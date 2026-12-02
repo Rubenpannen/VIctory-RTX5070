@@ -169,7 +169,7 @@ struct Card {
 /// compares each declared range, by 64 KiB piece, with the card side's
 /// bytes from before (`Card::before`), and only the pieces that differ are
 /// fetched and merged into title memory, byte by byte as
-/// [`Shadow::copy_back`] does (`Host::card_back`, [`Shadow::card_merge`]).
+/// [`Shadow::copy_back_with`] does (`Host::card_back`, [`Shadow::card_merge`]).
 /// No snapshot is taken and nothing is compared on the CPU for such a copy.
 ///
 /// What it assumes is what [`keeps`] assumes: shaders write a copy only in
@@ -1205,10 +1205,10 @@ mod card_tests {
 }
 
 /// Whether the copy-back of what shaders wrote runs on a thread of its own,
-/// beside the submitting thread and outside the submission lock
-/// (`VICTORY_RELAY=1` or `2`; off by default; not with kept snapshots,
-/// [`keeps`]). `crate::host::relay` says what it does; here it changes
-/// what a copy keeps:
+/// beside the submitting thread and outside the submission lock: always,
+/// but not with kept snapshots ([`keeps`]). `crate::host::relay` says what
+/// it does (and what else turns it off there); here it changes what a copy
+/// keeps:
 ///
 /// - the ranges shaders may be writing are counted per submission
 ///   ([`Flights`]): a range two flights declared stays closed to refreshes
@@ -1221,13 +1221,7 @@ mod card_tests {
 ///   ([`card_dirty`]), so that a merge can tell the title's bytes the card
 ///   had not received from bytes the card wrote.
 pub(crate) fn relay() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    // On by default (stage 2, `crate::host::relay_exact`); `VICTORY_RELAY=0`
-    // turns it off, `=1` asks for the first stage.
-    // The crate's own tests run without it unless they ask: several of
-    // them look at title memory right after a submission, which the
-    // relay's landing thread may still be writing.
-    *ON.get_or_init(|| std::env::var("VICTORY_RELAY").map_or(!cfg!(test), |v| v == "1" || v == "2") && !keeps())
+    !keeps()
 }
 
 /// The submission being prepared (its number among those started): what
@@ -1653,40 +1647,9 @@ fn last_difference(a: &[u8], b: &[u8]) -> Option<usize> {
         .map(|i| chunk * DIFF_CHUNK + i)
 }
 
-/// Where a parallel compare's cut near `at` falls: back to a piece boundary
-/// of title memory, but never below the scanned span's start `from`. For the
-/// first cut of a span that does not start on a piece, subtracting its offset
-/// into the piece ran below `from` and wrapped, so the first thread's slice
-/// was never compared (after Kelvaroq's patch 0009).
-fn scan_boundary(start: usize, from: usize, at: usize) -> usize {
-    at.saturating_sub((start + at) % PIECE).max(from)
-}
-
 #[cfg(test)]
 mod difference_tests {
-    use super::{PIECE, first_difference, last_difference, scan_boundary};
-
-    /// The cuts of an unaligned span start at the span, rise, and fall on
-    /// pieces of title memory.
-    #[test]
-    fn unaligned_parallel_scan_covers_the_first_piece() {
-        let span = 48 << 20;
-        for start in [0, 1, 31, PIECE - 1] {
-            for from in [0, 1, 31, PIECE - 1, PIECE + 3] {
-                let end = from + span;
-                let cuts = [
-                    scan_boundary(start, from, from),
-                    scan_boundary(start, from, from + span / 3),
-                    scan_boundary(start, from, from + 2 * span / 3),
-                    end,
-                ];
-                assert_eq!(cuts[0], from);
-                assert!(cuts.windows(2).all(|pair| pair[0] < pair[1]));
-                assert_eq!((start + cuts[1]) % PIECE, 0);
-                assert_eq!((start + cuts[2]) % PIECE, 0);
-            }
-        }
-    }
+    use super::{first_difference, last_difference};
 
     /// The chunk searches agree with a byte-wise scan across chunk boundaries.
     #[test]
@@ -1736,60 +1699,6 @@ fn for_pieces_of(from: usize, to: usize, mut f: impl FnMut(usize, usize)) {
         f(at, next);
         at = next;
     }
-}
-
-/// Copies `len` bytes, on several threads if they are many: a snapshot of
-/// the world's big heap is 100-170 MB per submission, 2-4 GB a frame, and
-/// one thread copies some 8 GB/s.
-///
-/// # Safety
-/// Both ranges are valid for `len` bytes and do not overlap.
-unsafe fn copy_wide(src: *const u8, dst: *mut u8, len: usize) {
-    const PER_THREAD: usize = 16 << 20;
-    let threads = (len / PER_THREAD).clamp(1, 6);
-    if threads == 1 {
-        // SAFETY: the caller's.
-        unsafe { std::ptr::copy_nonoverlapping(src, dst, len) };
-        return;
-    }
-    let (src, dst, each) = (src as usize, dst as usize, len.div_ceil(threads));
-    std::thread::scope(|s| {
-        for i in 0..threads {
-            let at = (i * each).min(len);
-            let n = each.min(len - at);
-            s.spawn(move || {
-                // SAFETY: a part of the caller's ranges.
-                unsafe { std::ptr::copy_nonoverlapping((src + at) as *const u8, (dst + at) as *mut u8, n) };
-            });
-        }
-    });
-}
-
-/// Whether the snapshots of a submission's shader-written ranges, and the
-/// compare that finds what the shaders wrote, run on several threads
-/// across ranges (`VICTORY_WIDE_BACK=1`; off by default).
-///
-/// Both ran range by range on the submitting thread, a range on several
-/// threads only if it was 16 MiB or more. The ranges left on the CPU's side
-/// since the big buffers went to the card are small and many: in run 86,
-/// 7,024 declared ranges a frame, 375 MB of them compared after the card
-/// ran in 563 pieces of work, none of 16 MiB: 51 ms a frame of snapshots
-/// and 35 ms of comparing, one thread, bound by one core's memory speed.
-///
-/// With the switch a submission's snapshots are noted as it is prepared
-/// and taken together when its refreshes are done, just before it goes to
-/// the card ([`take_snapshots`]), and the compares of everything declared
-/// run together after the card ([`find_all`]), both cut into pieces of
-/// work of about 1 MiB for a few threads that are kept ([`wide`]). The
-/// bytes taken and the bytes compared are the same ones: a range's bytes
-/// cannot change between the moment it is declared and the end of the
-/// preparing (a declared range is left alone by every refresh, the title's
-/// own copies write title memory and not the copy, and the card runs the
-/// lists only afterwards).
-pub(crate) fn wide_back() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    // On by default; `VICTORY_WIDE_BACK=0` turns it off.
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WIDE_BACK").is_none_or(|v| v != "0"))
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -2201,13 +2110,32 @@ fn claim(next: &std::sync::atomic::AtomicUsize, n: usize, single: usize, chunk: 
 /// About this many bytes to a piece of work for [`wide`].
 const WIDE_JOB: usize = 1 << 20;
 
-/// With [`wide_back`]: the snapshots noted while a submission is prepared
-/// (from, to, bytes), taken by [`take_snapshots`].
+/// The snapshots noted while a submission is prepared (from, to, bytes),
+/// taken by [`take_snapshots`].
+///
+/// The snapshots of a submission's shader-written ranges, and the compare
+/// that finds what the shaders wrote, run on several threads across ranges.
+/// Range by range on the submitting thread, a range on several threads only
+/// if it was 16 MiB or more, they were bound by one core's memory speed: the
+/// ranges left on the CPU's side since the big buffers went to the card are
+/// small and many (run 86: 7,024 declared ranges a frame, 375 MB of them
+/// compared after the card ran in 563 pieces of work, none of 16 MiB: 51 ms
+/// a frame of snapshots and 35 ms of comparing).
+///
+/// So a submission's snapshots are noted as it is prepared and taken
+/// together when its refreshes are done, just before it goes to the card
+/// ([`take_snapshots`]), and the compares of everything declared run
+/// together after the card ([`find_all`]), both cut into pieces of work of
+/// about 1 MiB for a few threads that are kept ([`wide`]). The bytes taken
+/// and the bytes compared are the same ones: a range's bytes cannot change
+/// between the moment it is declared and the end of the preparing (a
+/// declared range is left alone by every refresh, the title's own copies
+/// write title memory and not the copy, and the card runs the lists only
+/// afterwards).
 static SNAPS: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
 
-/// With [`wide_back`], when a submission's refreshes are done and before
-/// its lists go to the card: takes the snapshots [`Shadow::writing`] noted.
-/// Nothing to do without the switch.
+/// When a submission's refreshes are done and before its lists go to the
+/// card: takes the snapshots [`Shadow::writing`] noted.
 pub(crate) fn take_snapshots() {
     let snaps = std::mem::take(&mut *SNAPS.lock().unwrap_or_else(|e| e.into_inner()));
     if snaps.is_empty() {
@@ -2251,7 +2179,7 @@ fn copy_jobs(copies: Vec<(usize, usize, usize)>) -> Vec<Job> {
     jobs
 }
 
-/// With [`wide_back`]: for each of `work` (a copy not in the card's memory
+/// For each of `work` (a copy not in the card's memory
 /// and a range `[address, end)` its shaders may have written, declared and
 /// not yet done), the 64 KiB pieces that differ from the snapshot, as
 /// [`Shadow::copy_back_with`] takes them; found on several threads.
@@ -2486,7 +2414,7 @@ mod wide_tests {
     }
 }
 
-/// What [`Shadow::copy_back`] does with a piece that differs from the
+/// What [`Shadow::copy_back_with`] does with a piece that differs from the
 /// snapshot: `host` is the copy's bytes there, `old` the snapshot's. From
 /// the first byte that differs to the last, title memory is read into
 /// `title` (scratch, sized to that stretch) by `read` (the stretch's offset
@@ -2676,29 +2604,14 @@ fn changed_runs(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
 /// The kernel's page.
 const KERNEL_PAGE: usize = 4096;
 
-/// Whether a refresh looks if what counts as written is only what a landing
-/// put there, and then sends nothing of it up (`VICTORY_LAND_ECHO=0`: it copies
-/// and sends it, as before).
-///
-/// What shaders wrote comes down, goes into title memory and into the CPU's
-/// side of the copy alike. In memory the kernel watches that is a write like
-/// any other (it cannot be told as the guards' blocks can, `crate::land`), and
-/// the next refresh of it copied the pages and sent them up again: in the dorm
-/// 14.4 MB a frame of one copy of 90 MB whose 263 pieces were all fetched and
-/// all sent, 28 of 72 MB over the bus in all (run submit-2). Only pages a
-/// landing was noted in are compared, 4 KiB at a time: a page that is not the
-/// same goes up whole, as before, and so does every other.
-fn land_echo() -> bool {
-    crate::toggled!("VICTORY_LAND_ECHO")
-}
-
 /// Since the last frame-rate line: bytes found to be a landing's alone, and
-/// bytes a landing was noted in that were the title's too.
+/// bytes a landing was noted in that were the title's too
+/// ([`Shadow::take_landed`]).
 pub(crate) static ECHO: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 /// Title memory the title asked for write-combined (the console's 0x400
 /// protection bit), as `[start, end)` ([`title_memory_write_combined`]).
-/// (From VIctory-NVIDIA 50c15a1, readmet3xt-lab, with [`wc_no_back`] and
+/// (From VIctory-NVIDIA 50c15a1, readmet3xt-lab, with [`wc_no_back_min`] and
 /// [`wc_bar`].)
 static WRITE_COMBINED: RwLock<Vec<(u64, u64)>> = RwLock::new(Vec::new());
 
@@ -2741,10 +2654,10 @@ fn is_write_combined(start: u64, len: u64) -> bool {
         .any(|&(from, to)| from <= start && start + len <= to)
 }
 
-/// Whether what shaders write into copies in the card's memory of
-/// write-combined title memory stays on the card and is not compared,
-/// fetched and merged into title memory (`VICTORY_WC_NO_BACK=1`; off by
-/// default: an experiment).
+/// What shaders write into copies in the card's memory of write-combined
+/// title memory stays on the card and is not compared, fetched and merged
+/// into title memory, for copies of at least this many bytes
+/// (`VICTORY_WC_NO_BACK_MIN_KB`, in KiB; 1024 when unset, 0: every copy).
 ///
 /// The write-back of shader writes (`Shadow::gpu_writes`: hashes after
 /// sends, compare passes after the lists, fetches of the pieces that differ
@@ -2766,22 +2679,15 @@ fn is_write_combined(start: u64, len: u64) -> bool {
 ///   value it wrote before (a counter set to 0 again) would not go up.
 /// - Another host copy of the same bytes (a texture placed there) does not
 ///   see what shaders wrote through title memory.
-fn wc_no_back() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WC_NO_BACK").is_some_and(|v| v == "1"))
-}
-
-/// The smallest copy whose shader writes [`wc_no_back`] leaves on the card,
-/// in bytes (`VICTORY_WC_NO_BACK_MIN_KB`, in KiB; 1024 when unset, 0: every
-/// copy). With every copy left, the 4070 SUPER's cutscenes went near black
+///
+/// Why not every copy: with every copy left, the 4070 SUPER's cutscenes went near black
 /// (run xd-wcnoback, 2026-11-26: small results the title reads back, such
 /// as exposure, came back stale) while most of the saving is in a few
 /// ranges of hundreds of MB: of 3,245 write-combined copies (median 4 KB)
 /// 82 were of 1 MB or more. Leaving only those on the card kept the image
 /// and the saving (gameplay 38.3 -> 33.3 ms, cutscenes 47.3 -> 36.3 ms;
-/// 16 MB: 35.3 ms). NV's default is 0; the fork's is 1024 so that
-/// `VICTORY_WC_NO_BACK=1` alone is the setting NV measured as safe. It also
-/// bounds the copies `VICTORY_WC_BAR` makes ([`wc_bar`]), which have no
+/// 16 MB: 35.3 ms). NV's default is 0; the fork's is 1024, the setting NV
+/// measured as safe. It also bounds the copies `VICTORY_WC_BAR` makes ([`wc_bar`]), which have no
 /// write-back at all.
 /// (From VIctory-NVIDIA 2f81d0c, readmet3xt-lab; the default is the fork's.)
 fn wc_no_back_min() -> u64 {
@@ -2792,7 +2698,7 @@ fn wc_no_back_min() -> u64 {
 }
 
 /// Bytes shaders were declared to write in write-combined copies and that
-/// were left on the card ([`wc_no_back`]), since the last frame-rate line.
+/// were left on the card ([`wc_no_back_min`]), since the last frame-rate line.
 pub(crate) static WC_LEFT: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a title buffer in write-combined memory gets one copy, in card
@@ -2804,7 +2710,7 @@ pub(crate) static WC_LEFT: AtomicU64 = AtomicU64::new(0);
 /// write a CPU's side now); shaders read and write the card's memory; there
 /// is no CPU's side, no send of what changed (a copy on the card before each
 /// submission), no hashes and no compare, and what shaders write stays
-/// there as with [`wc_no_back`], whose risks it takes: the CPU reading the
+/// there as in the copies [`wc_no_back_min`] tells of, whose risks it takes: the CPU reading the
 /// mapping would cross the bus a few bytes at a time, so nothing of ours
 /// reads it for shader writes. A refresh writes whole pages, so a page the
 /// title writes takes back what shaders wrote in it.
@@ -3056,12 +2962,6 @@ unsafe fn word_runs_put_avx2(title: &[u8], held: &mut [u8]) -> Vec<(usize, usize
         i += 4;
     }
     runs
-}
-
-/// Whether the pages of [`Shadow::merge_under_writes`] are compared on several
-/// threads (`VICTORY_UNDER_WIDE=0`: on the submitting one).
-fn under_wide() -> bool {
-    crate::toggled!("VICTORY_UNDER_WIDE")
 }
 
 /// What shaders wrote goes into title memory from `at` on: `title` is what
@@ -3449,7 +3349,7 @@ impl Drop for Shadow {
 /// 100 MB changed. Kept, a piece of it is taken again only after something
 /// changed the copy there: a refresh from title memory ([`Shadow::copy`]),
 /// shader writes found after a submission, or the bytes put back then
-/// ([`Shadow::copy_back`]).
+/// ([`Shadow::copy_back_with`]).
 ///
 /// What it assumes, and why it is not on by default: that nothing else
 /// writes a copy. A shader that writes a buffer through a view we did not
@@ -3533,7 +3433,7 @@ mod piece_tests {
 /// copy never took, and the title had not written lately, was neither
 /// merged nor a reason to settle; the refresh leaves such ranges alone, and
 /// shaders read zeros there (fxceless/victory-fork#206: missing geometry
-/// with `VICTORY_LATE_WAIT`/`VICTORY_RELAY`).
+/// with `VICTORY_LATE_WAIT` and the relay).
 fn stale_pages_in(base: usize, copied: &[u64], a: usize, e: usize, written: &[(usize, u64)]) -> Vec<usize> {
     (a / PAGE..e.div_ceil(PAGE))
         .filter(|&page| page >= base)
@@ -4036,10 +3936,10 @@ impl Shadow {
             return;
         }
         // Write-combined title memory, which the title's CPU does not read
-        // (`VICTORY_WC_NO_BACK`, and always for `VICTORY_WC_BAR`'s copies,
+        // (copies of at least `wc_no_back_min`, and all of `VICTORY_WC_BAR`'s,
         // which the CPU would read through the bus): what shaders write stays
         // on the card. (From VIctory-NVIDIA 50c15a1 and 2f81d0c, readmet3xt-lab.)
-        if (self.card.is_some() && wc_no_back() && self.len >= wc_no_back_min() || self.mapped && !self.window)
+        if (self.card.is_some() && self.len >= wc_no_back_min() || self.mapped && !self.window)
             && self.write_combined()
         {
             self.written.store(true, Ordering::Relaxed);
@@ -4065,7 +3965,7 @@ impl Shadow {
                     tracing::info!(
                         start = format_args!("{:#x}", self.start),
                         len = format_args!("{:#x}", self.len),
-                        "write-combined title memory: what shaders write in its copy is not copied back (VICTORY_WC_NO_BACK)"
+                        "write-combined title memory: what shaders write in its copy is not copied back"
                     );
                 }
                 wc
@@ -4163,26 +4063,14 @@ impl Shadow {
             }
             return;
         }
-        if wide_back() {
-            // Noted, and taken with the submission's other snapshots when
-            // its refreshes are done (`take_snapshots`): the range is
-            // declared from here on, so nothing changes its bytes before
-            // then. The snapshot's memory stays where it is until the
-            // range is done with (`copy_back_done`).
-            let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
-            let (data, snapshot) = (self.data as usize, snapshot.as_mut_ptr() as usize);
-            snaps.extend(parts.into_iter().filter(|&(from, to)| from < to).map(|(from, to)| (data + from, snapshot + from, to - from)));
-            return;
-        }
-        for (from, to) in parts {
-            if from < to {
-                // SAFETY: the copy's mapping and the snapshot's allocation
-                // (`pooled`) both hold `total` bytes, and `to <= total`.
-                unsafe {
-                    copy_wide(self.data.add(from), snapshot.as_mut_ptr().add(from), to - from);
-                }
-            }
-        }
+        // Noted, and taken with the submission's other snapshots when
+        // its refreshes are done (`take_snapshots`): the range is
+        // declared from here on, so nothing changes its bytes before
+        // then. The snapshot's memory stays where it is until the
+        // range is done with (`copy_back_done`).
+        let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
+        let (data, snapshot) = (self.data as usize, snapshot.as_mut_ptr() as usize);
+        snaps.extend(parts.into_iter().filter(|&(from, to)| from < to).map(|(from, to)| (data + from, snapshot + from, to - from)));
     }
 
     /// After the submission ran: copies the bytes its shaders wrote back
@@ -4194,14 +4082,9 @@ impl Shadow {
     /// written. The range must lie in ranges declared with
     /// [`Shadow::writing`] and not yet done: `Host::execute` passes the
     /// union of a submission's ranges, each byte once, then calls
-    /// [`Shadow::copy_back_done`].
-    pub(crate) fn copy_back(&self, address: usize, len: usize) -> usize {
-        self.copy_back_with(address, len, None)
-    }
-
-    /// [`Shadow::copy_back`]; `found`, if given, is the pieces of the range
+    /// [`Shadow::copy_back_done`]. `differing` is the pieces of the range
     /// that differ from the snapshot, found beforehand ([`find_all`]).
-    pub(crate) fn copy_back_with(&self, address: usize, len: usize, found: Option<Vec<(usize, usize)>>) -> usize {
+    pub(crate) fn copy_back_with(&self, address: usize, len: usize, differing: Vec<(usize, usize)>) -> usize {
         if self.place.is_some() {
             return 0;
         }
@@ -4216,19 +4099,12 @@ impl Shadow {
             // SAFETY: `writing` set the snapshot's bytes of every declared
             // range, at the copy's offsets.
             let before = unsafe { std::slice::from_raw_parts(before.as_ptr().add(from), to - from) };
-            // By 64 KiB piece: the copy compared with its bytes before the
-            // submission (on several threads: gigabytes a frame, bound by
-            // memory speed), title memory read only where the GPU wrote.
-            #[cfg(feature = "diagnostics")]
-            let scanning = std::time::Instant::now();
-            let differing = match found {
-                Some(found) => found,
-                None => self.differing(from, to, before),
-            };
+            // By 64 KiB piece: the copy was compared with its bytes before
+            // the submission (`find_all`), title memory is read only where
+            // the GPU wrote.
             #[cfg(feature = "diagnostics")]
             let syncing = {
                 use crate::copystat::{C, add};
-                add(C::BackScanUs, scanning.elapsed().as_micros() as u64);
                 add(C::BackDiffer, differing.len() as u64);
                 std::time::Instant::now()
             };
@@ -4345,59 +4221,7 @@ impl Shadow {
         put_changed(start + at, &was, title)
     }
 
-    /// The 64 KiB pieces (cut at multiples of 64 KiB of title memory) of
-    /// `[from, to)` of the copy that differ from `before` (the bytes from
-    /// `from` on), as (offset, bytes) in order; compared on several threads
-    /// when the range is big.
-    fn differing(&self, from: usize, to: usize, before: &[u8]) -> Vec<(usize, usize)> {
-        let (start, data) = (self.start as usize, self.data as usize);
-        let scan = |a: usize, b: usize| -> Vec<(usize, usize)> {
-            let mut found = Vec::new();
-            let mut at = a;
-            while at < b {
-                let n = (PIECE - (start + at) % PIECE).min(b - at);
-                // SAFETY: inside the mapping, which nothing writes while a
-                // submission's results are compared.
-                let host = unsafe { std::slice::from_raw_parts((data + at) as *const u8, n) };
-                if host != &before[at - from..at - from + n] {
-                    found.push((at, n));
-                }
-                at += n;
-            }
-            found
-        };
-        const PER_THREAD: usize = 16 << 20;
-        let threads = ((to - from) / PER_THREAD).clamp(1, 8);
-        if threads == 1 {
-            return scan(from, to);
-        }
-        // Cut on piece boundaries, so that every thread sees whole pieces.
-        let cut = |i: usize| {
-            if i == threads {
-                return to;
-            }
-            let at = from + (to - from) / threads * i;
-            scan_boundary(start, from, at)
-        };
-        let scan = &scan;
-        std::thread::scope(|s| {
-            let parts: Vec<_> = (0..threads)
-                .map(|i| {
-                    let (a, b) = (cut(i), cut(i + 1));
-                    s.spawn(move || scan(a, b))
-                })
-                .collect();
-            parts
-                .into_iter()
-                .flat_map(|part| match part.join() {
-                    Ok(found) => found,
-                    Err(panic) => std::panic::resume_unwind(panic),
-                })
-                .collect()
-        })
-    }
-
-    /// After [`Shadow::copy_back`] of a submission's ranges: every submitted
+    /// After [`Shadow::copy_back_with`] of a submission's ranges: every submitted
     /// step that declared one of `ranges` (`(address, end)`, as declared) is
     /// done with it (one submission runs at a time), and the snapshot with
     /// the last range.
@@ -4631,9 +4455,10 @@ impl Shadow {
                     }
                 }
             };
-            // (Not on the threads of `wide`: the thread that waits there
-            // takes whatever work comes, and a landing's takes the lock.)
-            if stale.len() > 2 && under_wide() {
+            // More than two pages are compared on several threads. (Not on
+            // the threads of `wide`: the thread that waits there takes
+            // whatever work comes, and a landing's takes the lock.)
+            if stale.len() > 2 {
                 crate::land::each_under(stale.len(), &one);
             } else {
                 (0..stale.len()).for_each(one);
@@ -5070,7 +4895,16 @@ impl Shadow {
     /// [`Shadow::take`] of `[from, to)`, which the copy held before and which
     /// is written since: where it may be only the landing that wrote it, the
     /// 4 KiB that title memory and the CPU's side have alike are left as they
-    /// are, and nothing of them is sent ([`land_echo`]).
+    /// are, and nothing of them is sent.
+    ///
+    /// What shaders wrote comes down, goes into title memory and into the CPU's
+    /// side of the copy alike. In memory the kernel watches that is a write like
+    /// any other (it cannot be told as the guards' blocks can, `crate::land`), and
+    /// the next refresh of it copied the pages and sent them up again: in the dorm
+    /// 14.4 MB a frame of one copy of 90 MB whose 263 pieces were all fetched and
+    /// all sent, 28 of 72 MB over the bus in all (run submit-2). Only pages a
+    /// landing was noted in are compared, 4 KiB at a time: a page that is not the
+    /// same goes up whole, and so does every other.
     fn take_landed(&self, from: usize, to: usize) -> usize {
         thread_local! {
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -5137,7 +4971,7 @@ impl Shadow {
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
         let Some(card) = self.card.as_ref().filter(|_| self.changes_only.load(Ordering::Relaxed) || send_changed()) else {
-            if known && self.card.is_some() && self.landing.load(Ordering::Acquire) && land_echo() && !crate::host::upcheck::on() {
+            if known && self.card.is_some() && self.landing.load(Ordering::Acquire) && !crate::host::upcheck::on() {
                 return self.take_landed(from, to);
             }
             return self.copy(from, to);
@@ -5422,7 +5256,7 @@ impl Shadow {
     /// found differing. The bytes shaders wrote (those that differ from the
     /// CPU's side, which is what the card's side held when they started)
     /// go into title memory, from the first to the last of them, as
-    /// [`Shadow::copy_back`] puts them; the CPU's side takes the result and
+    /// [`Shadow::copy_back_with`] puts them; the CPU's side takes the result and
     /// sends it up before the next submission. `title` is scratch memory.
     /// Returns the bytes written to title memory.
     pub(crate) fn card_merge(&self, at: usize, gpu: &[u8], title: &mut Vec<u8>) -> usize {

@@ -701,8 +701,8 @@ mod tests {
         assert!(known.is_empty());
     }
 
-    /// The tests below want processes of their own with the relay on: each
-    /// `VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_UPCOPY_CHECK=1 cargo
+    /// The tests below want processes of their own (the relay is on in
+    /// them, as everywhere): each `VICTORY_UPCOPY_CHECK=1 cargo
     /// test -p victory-gpu --lib upcheck -- --ignored --test-threads=1
     /// <name>`.
     ///
@@ -737,7 +737,7 @@ mod tests {
         assert!(!base.is_null());
         crate::shadow::register(resource, base as u64, len as u64);
         let shadow = crate::shadow::find(base as u64, 64).expect("a copy");
-        assert!(super::super::relay_exact() && super::super::relay_copy(), "set VICTORY_RELAY=2 VICTORY_RELAY_COPY=1");
+        assert!(super::super::relay(), "wants the relay: VICTORY_LATE_WAIT not 0, no VICTORY_KEEP_SNAPSHOTS");
         // SAFETY: `len` bytes just committed.
         (unsafe { std::slice::from_raw_parts_mut(base, len) }, base as usize, shadow)
     }
@@ -790,7 +790,7 @@ mod tests {
     /// what it found. Without `VICTORY_FETCH_CHECK` title memory keeps what
     /// was in between, and the next refresh of the 64 KiB sends it up.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_FETCH_CHECK=1 and a process of its own"]
+    #[ignore = "wants VICTORY_FETCH_CHECK=1 and a process of its own"]
     fn a_result_caught_in_between_is_put_right() {
         let Some(host) = host() else {
             return;
@@ -842,7 +842,7 @@ mod tests {
     /// not known. The title writes another byte of the piece: it goes up
     /// whole, with title memory's older bytes, and the check says so.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_UPCOPY_CHECK=1 and a process of its own"]
+    #[ignore = "wants VICTORY_UPCOPY_CHECK=1 and a process of its own"]
     fn the_check_finds_an_undeclared_write_undone() {
         let Some(host) = host() else {
             return;
@@ -875,7 +875,7 @@ mod tests {
     /// A shader that writes through views it picks: its buffer is found when
     /// it comes to it in turn, and what it writes from then on is landed.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_PICKED_WRITES=2 VICTORY_PICKED_MB=1 and a process of its own"]
+    #[ignore = "wants VICTORY_PICKED_WRITES=2 VICTORY_PICKED_MB=1 and a process of its own"]
     fn writes_through_picked_views_come_back() {
         let Some(host) = host() else {
             return;
@@ -1001,7 +1001,7 @@ mod tests {
     /// At submission into a copy with two sides: what goes up to the card side
     /// is the submission's own (`crate::host::send`).
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn each_submission_reads_its_own_copy_on_the_card() {
         each_reads_its_own(LEN, 256, 0x7777, true, false);
     }
@@ -1011,7 +1011,7 @@ mod tests {
     /// it under the submissions in the air: every one of them read the last
     /// one's value, unless `VICTORY_CARD_ALL=1` gives it two sides.)
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_CARD_ALL=1 and a process of its own"]
+    #[ignore = "wants VICTORY_CARD_ALL=1 and a process of its own"]
     fn each_submission_reads_its_own_copy_in_pc_memory() {
         each_reads_its_own(256 << 10, 256, 0x8888, std::env::var_os("VICTORY_CARD_ALL").is_some_and(|v| v == "1"), true);
     }
@@ -1020,7 +1020,7 @@ mod tests {
     /// side, which was done at submission (`place::MOST`): on cards with a
     /// budget of 12 GiB or less every copy under 16 MiB has one side.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_CARD_BUFFERS_MIN_MB=64 and a process of its own"]
+    #[ignore = "wants VICTORY_CARD_BUFFERS_MIN_MB=64 and a process of its own"]
     fn a_big_copy_into_pc_memory_is_read_in_order() {
         each_reads_its_own(12 << 20, 9 << 20, 0x8899, false, true);
     }
@@ -1175,7 +1175,7 @@ mod tests {
 
     /// Two buffers with two sides.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn copies_stand_where_the_list_has_them_on_the_card() {
         in_order(0x9100, [LEN, LEN, LEN]);
     }
@@ -1183,13 +1183,13 @@ mod tests {
     /// One in the card's memory, one in the PC's (one side without
     /// `VICTORY_CARD_ALL`).
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn copies_stand_where_the_list_has_them_mixed() {
         in_order(0x9200, [LEN, 256 << 10, 256 << 10]);
     }
 
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn copies_stand_where_the_list_has_them_in_pc_memory() {
         in_order(0x9300, [256 << 10, 256 << 10, LEN]);
     }
@@ -1197,7 +1197,7 @@ mod tests {
     /// As the title records it: copy, draw, copy, draw in one list; a source
     /// a shader writes first; a counter copied to zero and counted up.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn copy_draw_copy_draw() {
         let Some(host) = host() else {
             return;
@@ -1265,7 +1265,7 @@ mod tests {
     /// the end title memory and the card hold what each wrote last. (A byte
     /// is written by flights or by the title, not both at a time.)
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn declared_writes_beside_the_titles_own_stay() {
         let Some(host) = host() else {
             return;

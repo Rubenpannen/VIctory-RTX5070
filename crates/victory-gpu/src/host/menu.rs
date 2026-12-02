@@ -63,8 +63,6 @@ struct Item {
 }
 
 const UNSET_ON: &[(&str, &str)] = &[("", "OFF"), ("1", "ON")];
-const ON_UNSET: &[(&str, &str)] = &[("1", "ON"), ("", "OFF")];
-const STAGES: &[(&str, &str)] = &[("2", "2"), ("1", "1"), ("0", "0 OFF")];
 
 const DLSS: &str = "VICTORY_DLSS";
 const DLSS_MODE: &str = "VICTORY_DLSS_MODE";
@@ -129,11 +127,6 @@ const ITEMS: &[Item] = &[
     item("VICTORY_BVH_BUILDER", "RAY TRACING (SLOW)", UNSET_ON),
     // Speed.
     item("VICTORY_EARLY_DEPTH", "EARLY DEPTH TEST", &[("", "ON"), ("0", "OFF")]),
-    item("VICTORY_WC_NO_BACK", "SKIP BIG COPY-BACKS", UNSET_ON),
-    item("VICTORY_TEXTURE_NO_WAIT", "TEXTURE NO WAIT", ON_UNSET),
-    item("VICTORY_RELAY", "RELAY", STAGES),
-    item("VICTORY_CARD_STEPS", "CARD STEPS", STAGES),
-    item("VICTORY_INDIRECT_BATCH", "INDIRECT BATCH", STAGES),
     item("VICTORY_CARD_BUFFERS_MIN_KB", "CARD COMPARES FROM (KB)", &[
         ("", "DEFAULT"), ("64", "64"), ("1024", "1024"),
     ]),

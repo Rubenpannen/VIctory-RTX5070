@@ -15,10 +15,10 @@
 //!   proxies; every present tags the depth and motion vectors of the last
 //!   upscaling submitted before it, with constants made from it, and sends
 //!   the latency markers Frame Generation needs (Reflex on). It runs only
-//!   with DLSS (frame generation alone crashed at 1440p), the line of
-//!   submissions (`VICTORY_THIN=1` or `VICTORY_ASYNC_SUBMIT=1`) and our
-//!   interface plane (`VICTORY_UI_PLANE=1`), whose scene plane is the colour
-//!   without the interface.
+//!   with DLSS (frame generation alone crashed at 1440p) and our
+//!   interface plane ([`ui_plane_asked`]), whose scene plane is the colour
+//!   without the interface. It presents from the thread of the line of
+//!   submissions, in order with them.
 //! - `VICTORY_STREAMLINE_DIR`: the folder of `sl.interposer.dll`, its plugins
 //!   and NGX's DLLs (else the folder the caller names, under the data folder).
 //!   Every one of them present must carry a valid signature of NVIDIA
@@ -514,7 +514,7 @@ fn framegen_off(why: &str) {
 }
 
 /// `for_title`: frame generation is held to what the title's run needs (the
-/// line of submissions, the interface plane); [`check`] presents on its own.
+/// interface plane); [`check`] presents on its own.
 fn load_and_init(asked: &Asked, for_title: bool) -> Result<Available, String> {
     let path = std::path::absolute(asked.dir.join(INTERPOSER)).map_err(|e| e.to_string())?;
     if !path.is_file() {
@@ -528,15 +528,9 @@ fn load_and_init(asked: &Asked, for_title: bool) -> Result<Available, String> {
         None
     } else if !asked.dlss {
         Some("it needs DLSS (VICTORY_DLSS=1); frame generation alone crashed at 1440p")
-    } else if for_title && !line_asked() {
-        // It presents from the line's thread, in order with the submissions.
-        Some("it needs the line of submissions (VICTORY_THIN=1 or VICTORY_ASYNC_SUBMIT=1)")
     } else if for_title && !ui_plane_asked() {
         // The colour without the interface is our scene plane.
-        Some(
-            "it needs the interface plane (VICTORY_UI_PLANE=1, VICTORY_PLANES not 0, and a \
-             VICTORY_OUTPUT smaller than 3840x2160)",
-        )
+        Some("it needs the interface plane (VICTORY_PLANES not 0, and a VICTORY_OUTPUT smaller than 3840x2160)")
     } else {
         None
     };
@@ -715,19 +709,10 @@ fn zeroed_requirements() -> abi::FeatureRequirements {
     r
 }
 
-/// Whether the switches turn the line of submissions on (frame generation
-/// presents from its thread, in order with the submissions). Read from the
-/// environment: `crate::queue::line_on` would start the line before the host
-/// device is made.
-fn line_asked() -> bool {
-    let on = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
-    on("VICTORY_THIN") || on("VICTORY_ASYNC_SUBMIT")
-}
-
-/// Whether our interface plane is asked for: `VICTORY_UI_PLANE=1` (read by
-/// `victory-game`, which has the title lay its interface out on a plane of
-/// its own; read here for frame generation, whose colour without the
-/// interface is then the scene plane) with the plane compositor on
+/// Whether there is an interface plane of ours (`victory-game` has the title
+/// lay its interface out on a plane of its own; for frame generation the
+/// colour without the interface is then the scene plane): with the plane
+/// compositor on
 /// (`VICTORY_PLANES` not 0, [`crate::compose::on`]), at an output smaller
 /// than the interface's 3840x2160 (`VICTORY_OUTPUT`; unset, the title's own
 /// 3840x2160): at that size the title makes no interface plane, and frame
@@ -737,9 +722,7 @@ fn ui_plane_asked() -> bool {
         let v = v.trim();
         !v.is_empty() && v != "3840x2160"
     });
-    std::env::var("VICTORY_UI_PLANE").is_ok_and(|v| v.trim() == "1")
-        && smaller
-        && crate::compose::on()
+    smaller && crate::compose::on()
 }
 
 unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
@@ -1860,7 +1843,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
                 camera.motion_size(),
             ),
         ];
-        // Two planes (`VICTORY_UI_PLANE=1`): the scene is the colour without
+        // Two planes ([`ui_plane_asked`]): the scene is the colour without
         // the interface. The interface plane is not tagged as the interface's
         // colour and alpha: it is 3840x2160 over a smaller back buffer.
         let hudless = plan.asked.hudless && planes.overlay.is_some();
