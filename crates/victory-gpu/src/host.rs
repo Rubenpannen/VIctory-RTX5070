@@ -568,7 +568,6 @@ pub(crate) fn references(object: &impl Interface) -> u32 {
 fn sweep() {
     // The in-place probe and census, if asked for (`VICTORY_INPLACE_PROBE`).
     crate::inplace::tick();
-    crate::one_pool::probe::tick();
     static ON: OnceLock<bool> = OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP").is_none_or(|v| v != "0")) {
         return;
@@ -4933,15 +4932,6 @@ fn continues(last: (usize, usize, usize), next: (usize, usize, usize)) -> bool {
         && (d.checked_add(all).is_some_and(|end| end <= s) || s.checked_add(all).is_some_and(|end| end <= d))
 }
 
-/// Whether a copy on the card may be one with no buffer for its CPU's side
-/// (the one pool's copies, `Shadow::arena`): what such a copy sends up is
-/// taken out of its CPU's side into the submission's own memory, so that
-/// must be on (`VICTORY_SEND_OWN`) and its pass made. There is no buffer the
-/// card itself could copy from.
-pub(crate) fn sends_title() -> bool {
-    send::own() && host().is_some_and(send::ready)
-}
-
 /// See [`HostList::defer_gpu_write`].
 fn declare_once() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -4959,10 +4949,7 @@ fn declared_writes(runs: &[&HostList]) -> Vec<Declared> {
     for list in runs {
         for step in &list.deferred().copies {
             if let Step::GpuWrite(shadow, address, len) = step {
-                // (Of the copy that holds the state: a view of the one
-                // pool's copy declares for that copy, `Shadow::state`.)
-                let shadow = shadow.state();
-                let key = std::sync::Arc::as_ptr(&shadow) as usize;
+                let key = std::sync::Arc::as_ptr(shadow) as usize;
                 if !seen.insert((key, *address, *len)) {
                     continue;
                 }
@@ -5526,54 +5513,23 @@ impl Host {
                     if own.is_none() && looks.is_none() && upq::on() {
                         let sides: Vec<_> = dirty.iter().map(|(shadow, _)| shadow.card_sides()).collect();
                         let mut ranges: Vec<upq::Range<'_>> = Vec::new();
-                        // (Where each range's copy begins on the card's side:
-                        // not at its buffer's first byte in the one pool.)
-                        let mut begins: Vec<u64> = Vec::new();
                         for ((shadow, rs), side) in dirty.iter().zip(&sides) {
-                            if let Some((Some(staging), _, _)) = side {
+                            if let Some((staging, _, _)) = side {
                                 ranges.extend(rs.iter().map(|&(a, b)| (&shadow.buffer, a as u64, *staging, (b - a) as u64)));
-                                begins.resize(ranges.len(), shadow.card_at(0));
                             }
                         }
                         up = upq::send(self, &self.queue, &ranges, |i, bounce, at| {
                             let (card, offset, _, bytes) = ranges[i];
-                            list.CopyBufferRegion(card, begins[i] + offset, bounce, at, bytes);
+                            list.CopyBufferRegion(card, offset, bounce, at, bytes);
                         });
                     }
-                    // The buffers something is copied into here: one that
-                    // several copies share (the one pool's) is left for
-                    // copying by any of them, and a hashed copy in it reads
-                    // it afterwards whether or not its own bytes went up.
-                    let copied: Vec<*mut std::ffi::c_void> =
-                        dirty.iter().filter(|(_, ranges)| !ranges.is_empty()).map(|(shadow, _)| shadow.buffer.as_raw()).collect();
                     for (shadow, ranges) in &dirty {
                         let Some((staging, before, _)) = shadow.card_sides() else {
                             continue;
                         };
                         if own.is_none() && up.is_none() {
-                            match staging {
-                                Some(staging) => {
-                                    for &(a, b) in ranges {
-                                        list.CopyBufferRegion(&shadow.buffer, shadow.card_at(a), staging, a as u64, (b - a) as u64);
-                                    }
-                                }
-                                // Title memory for its CPU's side, and no
-                                // memory of the submission's own to take its
-                                // bytes to: they go up with the next one.
-                                None => {
-                                    for &(a, b) in ranges {
-                                        shadow.resend(a, b);
-                                    }
-                                    if !ranges.is_empty() {
-                                        static ONCE: std::sync::Once = std::sync::Once::new();
-                                        ONCE.call_once(|| {
-                                            tracing::warn!(
-                                                "the one pool: a submission had no memory of its own for what windows send up; \
-                                                 their bytes wait for the next one"
-                                            )
-                                        });
-                                    }
-                                }
+                            for &(a, b) in ranges {
+                                list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
                             }
                         }
                         let bytes: u64 = ranges.iter().map(|&(a, b)| (b - a) as u64).sum();
@@ -5583,7 +5539,7 @@ impl Host {
                         traffic::moved(traffic::UP, shadow.span(), ranges.iter().copied());
                         // (Once for each buffer, however many copies lie in
                         // it: codec-d/cool_fox 641835a4.)
-                        if own.is_none() && before.is_some() && copied.contains(&shadow.buffer.as_raw()) {
+                        if own.is_none() && before.is_some() && !ranges.is_empty() {
                             let raw = shadow.buffer.as_raw();
                             if !transitioned.contains(&raw) {
                                 transitioned.push(raw);
@@ -5650,7 +5606,7 @@ impl Host {
                                 list.SetComputeRootUnorderedAccessView(4, differs_gpu);
                                 bound_batch = Some(true);
                             }
-                            list.SetComputeRootShaderResourceView(1, shadow.card_gpu());
+                            list.SetComputeRootShaderResourceView(1, shadow.buffer.GetGPUVirtualAddress());
                             list.SetComputeRootUnorderedAccessView(3, before.GetGPUVirtualAddress());
                             let first_job = work.jobs_taken;
                             let mut out = (work.jobs.1 as *mut [u32; 2]).add(first_job as usize);
@@ -5670,7 +5626,7 @@ impl Host {
                                 list.SetComputeRootUnorderedAccessView(3, differs_gpu);
                                 bound_batch = Some(false);
                             }
-                            list.SetComputeRootShaderResourceView(1, shadow.card_gpu());
+                            list.SetComputeRootShaderResourceView(1, shadow.buffer.GetGPUVirtualAddress());
                             list.SetComputeRootUnorderedAccessView(2, before.GetGPUVirtualAddress());
                             CARD_PASSES[0].fetch_add(runs.len() as u64, Ordering::Relaxed);
                             for run in runs {
@@ -5789,7 +5745,7 @@ impl Host {
                             // (What is only looked at keeps its hashes: what
                             // changed there is the next declared range's to land.)
                             let key = card_batch::Key {
-                                buf_gpu: r.shadow.card_gpu(),
+                                buf_gpu: r.shadow.buffer.GetGPUVirtualAddress(),
                                 before_gpu: before.GetGPUVirtualAddress(),
                                 skew: r.span.skew,
                                 size: size as u32,
@@ -5865,7 +5821,7 @@ impl Host {
                             let (Some((_, Some(before), _)), size) = (r.shadow.card_sides(), r.shadow.card_hash_size()) else {
                                 continue;
                             };
-                            list.SetComputeRootShaderResourceView(1, r.shadow.card_gpu());
+                            list.SetComputeRootShaderResourceView(1, r.shadow.buffer.GetGPUVirtualAddress());
                             list.SetComputeRootUnorderedAccessView(2, before.GetGPUVirtualAddress());
                             // (What is only looked at keeps its hashes: what
                             // changed there is the next declared range's to land.)
@@ -5999,10 +5955,10 @@ impl Host {
         // have run, and their dwords are given to no other plan before these
         // are done with (`card_done`).
         let differs = differs.map(|(differs, dwords)| unsafe { std::slice::from_raw_parts(differs as *const u32, dwords) });
-        let mut seen = std::collections::HashSet::new();
         if let Some(differs) = differs {
             // Pieces caught while a later flight was at them (`torn`).
             let suspects = fetch.as_ref().map(|f| &f.suspects);
+            let mut seen = std::collections::HashSet::new();
             for &(plan, behind) in plans {
                 plan.picked_found(differs);
                 let flags: Vec<(usize, u32, bool)> = plan
@@ -6028,11 +5984,6 @@ impl Host {
                             continue;
                         }
                         let (lo, hi) = r.shadow.card_piece(&r.span, p);
-                        // (A piece the title leaves alone stays on the card
-                        // until it is touched: `one_pool::need`.)
-                        if lo < hi && crate::one_pool::need::skips(&r.shadow, lo, hi) {
-                            continue;
-                        }
                         if lo < hi && !seen.contains(&(copy, lo, hi)) {
                             let key = (r.shadow.id(), r.shadow.span().0 as usize + lo, hi - lo);
                             if fetch.as_ref().is_some_and(|f| f.had.holds(behind, key)) {
@@ -6053,18 +6004,6 @@ impl Host {
                     crate::shadow::CARD_STATS[2].fetch_add(u64::from(r.span.pieces), Ordering::Relaxed);
                 }
             }
-        }
-        // Pieces that were left on the card and were touched since: they
-        // come down with this fetch (`one_pool::need`).
-        let needed = crate::one_pool::need::wanted();
-        for (shadow, lo, hi) in &needed {
-            // (One a plan fetches already, written again since it was
-            // opened: once.)
-            if !seen.insert((std::sync::Arc::as_ptr(shadow) as usize, *lo, *hi)) {
-                continue;
-            }
-            pieces.push((shadow.clone(), *lo, *hi, total));
-            total += (*hi - *lo) as u64;
         }
         if land::on() {
             // In the order they are landed, each byte of a copy once.
@@ -6138,7 +6077,7 @@ impl Host {
                 allocator.Reset()?;
                 list.Reset(&allocator, None)?;
                 for (shadow, lo, hi, at) in check.as_ref().map_or(&pieces, |c| &c.copies) {
-                    list.CopyBufferRegion(&buffer, *at, &shadow.buffer, shadow.card_at(*lo), (*hi - *lo) as u64);
+                    list.CopyBufferRegion(&buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64);
                 }
                 list.Close()?;
                 let lists = [Some(list.cast::<ID3D12CommandList>()?)];
@@ -6238,7 +6177,6 @@ impl Host {
                 pieces.iter().map(|(shadow, lo, hi, _)| (shadow.id(), shadow.span().0 as usize + lo, hi - lo)),
             );
         }
-        crate::one_pool::need::brought_back(&needed);
         // Sends up to `after` are of no use to any later merge.
         crate::shadow::relay_fetched(after);
     }
@@ -6449,8 +6387,7 @@ impl Host {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
                     for &(i, lo, hi, at) in &pieces {
-                        let shadow = &plan.ranges[i].shadow;
-                        list.CopyBufferRegion(fetched, at, &shadow.buffer, shadow.card_at(lo), (hi - lo) as u64);
+                        list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                     }
                     list.Close()?;
                     self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
@@ -11118,11 +11055,6 @@ impl Meter {
                 "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame; {refused:.2} indirect records a frame ran empty for want of their list's budget (2^27), the largest cost of one {biggest} (0: under 2^22)"
             );
             crate::shadow::exact_line(frames);
-            crate::one_pool::census::line(frames);
-            crate::one_pool::arena::line(frames);
-            crate::one_pool::constants_line(frames);
-            crate::one_pool::reads::line(frames);
-            crate::one_pool::need::line(frames);
             upload_pool_line();
             place::between_line();
             batch_pool_line();

@@ -62,22 +62,6 @@
 //! A packed structure is gone when title memory has no header of it any more
 //! (looked at over [`SWEEP`] frames); the pages it alone has are given back.
 //!
-//! **In the one pool** (`VICTORY_ONE_POOL_ADDRESSES=1` with the pool's copies,
-//! [`crate::one_pool::arena::addresses`]; off by default): a page outside
-//! buffers has no page in an arena of ours but its own place in the pool's
-//! copy of its GiB of title memory, held there as a window's pages are. The
-//! directory names that copy and the page's offset in it, so the bytes a
-//! window or a title buffer shows are the bytes found by address, as on the
-//! console; the copy's CPU side is what an arena's page was (the bytes last
-//! taken), and only the dwords the title changes go up, for every view of that
-//! GiB ([`Shadow::keep_stores`]). Kept in arenas as before: a page the pool has
-//! no room for, a page under a window shaders were declared to write, and the
-//! pages a builder's dispatch is given to write through a view (what is
-//! declared written comes back to title memory, and the builder's stores by
-//! address would come back with it).
-//! shortcut: a view declared written later over a page that is in the pool
-//! by then brings what the builder stored there back with its own.
-//!
 //! shortcut: a page held for anything else is kept for the rest of the run.
 //! shortcut: pages a list does not name are looked at again in turn, over
 //! [`SWEEP`] frames.
@@ -134,16 +118,11 @@ pub(crate) enum Use {
     Builds { back: bool },
 }
 
-/// A page of title memory in an arena, or in the one pool.
+/// A page of title memory in an arena.
 struct Held {
-    /// Where in the arena's memory, and the arena's place in `copies`. Of a
-    /// page in the one pool: the page's title address, and the place of the
-    /// pool's copy of its GiB (either way `at` less the copy's start is the
-    /// page's offset in the copy).
+    /// Where in the arena's memory, and the arena's place in `copies`.
     at: usize,
     copy: usize,
-    /// Of a page in the one pool: what holds it there.
-    pool: Option<crate::one_pool::arena::Held>,
     /// The write-watch asking after which it was last taken (0: never).
     taken: u64,
     /// The frame it was last looked at in, and the one it came in.
@@ -199,15 +178,6 @@ struct Memory {
     frame: u64,
     /// Pages asked for this frame that are not the title's memory.
     refused: std::collections::HashSet<u64>,
-    /// Pages given a place now stay out of the one pool: a builder's
-    /// dispatch is given them to write through a view (the module's notes).
-    apart: bool,
-    /// A page that came at a submission found no free page in an arena
-    /// ([`Memory::place`], which can make none): spare pages are made from
-    /// the next list on, also while no arena was needed otherwise.
-    short: bool,
-    /// Pages in the one pool.
-    pooled: usize,
     stats: Stats,
     #[cfg(feature = "diagnostics")]
     dump: dump::Dump,
@@ -352,9 +322,6 @@ impl Memory {
             heaps: HashMap::new(),
             frame: u64::MAX,
             refused: Default::default(),
-            apart: false,
-            short: false,
-            pooled: 0,
             stats: Stats::default(),
             #[cfg(feature = "diagnostics")]
             dump: Default::default(),
@@ -476,13 +443,6 @@ impl Memory {
             ONCE.call_once(|| tracing::warn!(MOST, "title memory by address: no more pages are taken; others read zeros"));
             return false;
         }
-        // Its own place in the one pool, where that may be.
-        if !self.apart
-            && let Some((copy, held)) = self.in_pool(page, false)
-        {
-            self.hold_in_pool(page, copy, held);
-            return true;
-        }
         if let Some((copy, at)) = self.free.pop() {
             self.hold(page, at, copy);
             return true;
@@ -549,66 +509,9 @@ impl Memory {
 
     /// `page` is held at `at` in the arena that is `copy`.
     fn hold(&mut self, page: u64, at: usize, copy: usize) {
-        let held = Held { at, copy, pool: None, taken: 0, looked: u64::MAX, born: self.frame, owners: 0, theirs: false };
-        self.pages.insert(page, held);
+        self.pages.insert(page, Held { at, copy, taken: 0, looked: u64::MAX, born: self.frame, owners: 0, theirs: false });
         self.order.push(page);
         fill(self.entry(page), copy, at as u64 - self.copies[copy].span().0);
-    }
-
-    /// With `VICTORY_ONE_POOL_ADDRESSES=1`: `page`'s own place in the one
-    /// pool, held, and the number of the pool's copy of its GiB of title
-    /// memory. None where the pool has no room, where shaders were declared
-    /// to write a window over the page (the module's notes), and, with
-    /// `known`, where that copy has no number yet: a list recorded before
-    /// has no view of it (at a submission, [`Memory::place`]).
-    fn in_pool(&mut self, page: u64, known: bool) -> Option<(usize, crate::one_pool::arena::Held)> {
-        use crate::one_pool::arena;
-        if !arena::addresses() {
-            return None;
-        }
-        let start = page * PAGE;
-        if known && !arena::copy_of(start).is_some_and(|whole| self.numbers.contains_key(&(Arc::as_ptr(&whole) as usize))) {
-            return None;
-        }
-        if crate::shadow::window_written_over(start, PAGE) {
-            return None;
-        }
-        let held = arena::page(start)?;
-        let whole = held.whole.clone()?;
-        let fresh = !self.numbers.contains_key(&(Arc::as_ptr(&whole) as usize));
-        let n = self.number(whole.clone())?;
-        if fresh {
-            // What shaders store in it by address is declared nowhere: from
-            // here on only the dwords the title changes go up, in all of it.
-            whole.keep_stores();
-            let (first, len) = whole.span();
-            tracing::info!(
-                start = format_args!("{first:#x}"),
-                len,
-                "title memory by address: pages of this GiB are their own place in the one pool (VICTORY_ONE_POOL_ADDRESSES=1)"
-            );
-        }
-        Some((n, held))
-    }
-
-    /// `page` is held in the one pool by `held`, in the pool's copy that is
-    /// `copy`.
-    fn hold_in_pool(&mut self, page: u64, copy: usize, held: crate::one_pool::arena::Held) {
-        let start = page * PAGE;
-        let held = Held {
-            at: start as usize,
-            copy,
-            pool: Some(held),
-            taken: 0,
-            looked: u64::MAX,
-            born: self.frame,
-            owners: 0,
-            theirs: false,
-        };
-        self.pages.insert(page, held);
-        self.order.push(page);
-        self.pooled += 1;
-        fill(self.entry(page), copy, start - self.copies[copy].span().0);
     }
 
     /// The packed structure at `address` is gone: the pages it alone had are
@@ -619,13 +522,7 @@ impl Memory {
             let Some(held) = self.pages.get_mut(&page) else { continue };
             held.owners = held.owners.saturating_sub(1);
             if held.owners == 0 && held.theirs {
-                // (A page in the one pool is no arena's: its hold goes with
-                // it, and the pool keeps its bytes for the lists in the air.)
-                if held.pool.is_some() {
-                    self.pooled -= 1;
-                } else {
-                    self.free.push((held.copy, held.at));
-                }
+                self.free.push((held.copy, held.at));
                 self.pages.remove(&page);
                 // SAFETY: an entry of the directory, under the mutex.
                 unsafe { self.entry(page).write_volatile(0) };
@@ -716,38 +613,6 @@ impl Memory {
             return;
         }
         let started = std::time::Instant::now();
-        // Pages in the one pool: the pool's copy takes what the title wrote
-        // there itself, run by run, and sends up the dwords that changed
-        // (`Shadow::update` of a copy that keeps stores). A page that comes
-        // for the first time goes up whole after that.
-        let mut runs: Vec<(u64, u64, usize)> = Vec::new();
-        let mut never: Vec<(u64, usize)> = Vec::new();
-        for page in first..end {
-            let Some(held) = self.pages.get_mut(&page).filter(|h| h.pool.is_some() && h.looked != frame) else {
-                continue;
-            };
-            held.looked = frame;
-            if std::mem::replace(&mut held.taken, 1) == 0 {
-                never.push((page, held.copy));
-            }
-            match runs.last_mut() {
-                Some(run) if run.1 == page && run.2 == held.copy => run.1 = page + 1,
-                _ => runs.push((page, page + 1, held.copy)),
-            }
-        }
-        for &(from, to, copy) in &runs {
-            self.stats.looked += to - from;
-            self.stats.changed += self.copies[copy].update((from * PAGE) as usize, ((to - from) * PAGE) as usize) as u64;
-        }
-        for &(page, copy) in &never {
-            let shadow = &self.copies[copy];
-            let base = (page * PAGE - shadow.span().0) as usize;
-            shadow.resend(base, base + PAGE as usize);
-        }
-        if !(first..end).any(|page| self.pages.get(&page).is_some_and(|h| h.looked != frame)) {
-            self.stats.micros += started.elapsed().as_micros() as u64;
-            return;
-        }
         let answer = crate::watch::writes((first * PAGE) as usize, (end * PAGE) as usize, true);
         for page in first..end {
             let Some(held) = self.pages.get_mut(&page) else {
@@ -861,19 +726,10 @@ impl Memory {
         {
             return false;
         }
-        // (In the one pool only where the list has a view of the pool's copy
-        // of the page's GiB: one that had its number when it was recorded.)
-        if let Some((copy, held)) = self.in_pool(page, true) {
-            self.hold_in_pool(page, copy, held);
-        } else {
-            let Some((copy, at)) = self.free.pop() else {
-                // (None can be made here. With pages in the one pool there
-                // may be no arena yet: `ready` makes spare pages from now on.)
-                self.short = true;
-                return false;
-            };
-            self.hold(page, at, copy);
-        }
+        let Some((copy, at)) = self.free.pop() else {
+            return false;
+        };
+        self.hold(page, at, copy);
         crate::watch::wrote(self.entry(page) as usize, 8);
         self.take(page, 0, PAGE as usize, true);
         true
@@ -886,16 +742,6 @@ impl Memory {
         let Some(held) = self.pages.get(&page) else { return };
         let shadow = &self.copies[held.copy];
         let base = held.at - shadow.span().0 as usize;
-        if held.pool.is_some() {
-            // In the one pool: the pool's copy takes them itself (it asks
-            // the write watch as a refresh at a submission does), and they
-            // go up before this submission's lists as an arena's do.
-            shadow.update(held.at + from, to - from);
-            if whole {
-                shadow.resend(base + from, base + to);
-            }
-            return;
-        }
         let mut title = [0u8; PIECE];
         let mut at = from;
         while at < to {
@@ -1006,10 +852,7 @@ impl Memory {
         let _timed = timing::Timed::new(&timing::BRING_UP);
         let (start, len) = self.directory.1.span();
         self.directory.1.refresh(list, start, len);
-        // (Not the one pool's copies: their pages of ours are taken where
-        // they are looked at, `Memory::bring` and `Memory::take`, and the
-        // rest of their GiB is their views' to bring up.)
-        for shadow in self.copies.iter().filter(|s| !s.is_arena()) {
+        for shadow in &self.copies {
             let (start, len) = shadow.span();
             shadow.refresh(list, start, len);
         }
@@ -1034,7 +877,7 @@ impl Memory {
             timing::take(&timing::BRING_UP),
         );
         tracing::info!(
-            "title memory by address: {} pages ({} MB), {} of them in the one pool, in {} arenas, {} copies in all; per frame {:.0} dispatches that read, {:.0} that build, \
+            "title memory by address: {} pages ({} MB) in {} arenas, {} copies in all; per frame {:.0} dispatches that read, {:.0} that build, \
              {:.1} pages that had no copy, {:.1} pages turned down, {:.1} results brought back; {:.0} pages looked at, {:.1} KB changed, \
              {:.1} packed structures ({} there), {:.2} ms; {} windows; since the last line {} KB of packed structures came and {} of them went, \
              and pages for constants {}, views written {}, others {}, upload memory {}, faults in all {}; \
@@ -1042,7 +885,6 @@ impl Memory {
              {:.3} ms making arenas ({:.2} tried), {:.3} ms in bring-ups ({:.1}), {:.3} ms landing at submissions ({:.0})",
             self.pages.len(),
             (self.pages.len() as u64 * PAGE) >> 20,
-            self.pooled,
             self.arenas.len(),
             self.copies.len(),
             s.uses[0] as f64 / frames,
@@ -1212,11 +1054,7 @@ pub(crate) fn ready(
     if builds && sizes_wait() && asks_size(written, constants, threads) {
         list.first_use(SIZES);
     }
-    // (With pages in the one pool, spare pages of arenas only once an arena
-    // was needed: for a page the pool turned down or that stays out of it,
-    // or for one that came at a submission and found none, `Memory::place`.)
-    let spares = !crate::one_pool::arena::addresses() || !m.arenas.is_empty() || m.short;
-    while builds && spares && m.free.len() < SPARE && m.pages.len() + m.free.len() < MOST && m.another() {}
+    while builds && m.free.len() < SPARE && m.pages.len() + m.free.len() < MOST && m.another() {}
     m.stats.uses[usize::from(builds)] += 1;
     // Once per list and page named: the builder dispatches hundreds of times
     // a frame with the same arguments.
@@ -1247,11 +1085,6 @@ pub(crate) fn ready(
     }
     let mut came = [held(m) - before, 0, 0, 0];
     for &at in addresses.iter().filter(|&&a| a >= 1 << 32) {
-        // What the builder is given to write through a view is declared
-        // written with that view and comes back to title memory: the pages
-        // that come for it stay out of the one pool, where its stores by
-        // address would come back with it.
-        m.apart = builds && written.contains(&at);
         // (Several structures to a page.)
         let mut packed = false;
         if builds
@@ -1318,7 +1151,6 @@ pub(crate) fn ready(
             }
         }
     }
-    m.apart = false;
     for (sum, n) in m.stats.came.iter_mut().zip(came) {
         *sum += n;
     }
@@ -1336,9 +1168,8 @@ pub(crate) fn ready(
         }
     };
     for (n, shadow) in m.copies.iter().enumerate().skip(made as usize) {
-        // (From the copy's first byte, wherever that lies in its buffer.)
-        let (start, len) = shadow.span();
-        heap.raw_uav_at(base + 1 + n as u32, &shadow.buffer, shadow.offset(start), len);
+        let (_, len) = shadow.span();
+        heap.raw_uav_at(base + 1 + n as u32, &shadow.buffer, 0, len);
     }
     m.heaps.insert(key, (base, m.copies.len() as u32));
     // Every copy by every list that has come to by-address memory, whoever
@@ -1533,12 +1364,7 @@ mod dump {
                 }
                 text += &format!("frame {}\n", self.frame);
                 for (page, held) in &self.pages {
-                    // (A page in the one pool is in no arena that is written
-                    // out: said with its copy's number.)
-                    let Some(arena) = self.arenas.iter().position(|a| a.0 == held.copy) else {
-                        text += &format!("{:#x} pool {}\n", page * PAGE, held.copy);
-                        continue;
-                    };
+                    let arena = self.arenas.iter().position(|a| a.0 == held.copy).unwrap_or(usize::MAX);
                     let at = held.at - self.arenas[arena].1;
                     text += &format!("{:#x} {arena} {at:#x}\n", page * PAGE);
                 }
