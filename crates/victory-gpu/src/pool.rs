@@ -106,13 +106,6 @@ fn spares(memory: Option<[u64; 4]>, keep: bool) -> usize {
     ((headroom / 2 / u128::from(BLOCK)) as usize).clamp(SPARE, SPARE_KEPT)
 }
 
-/// Milliseconds a block stays marked to be emptied ([`Pool::drain`]): three
-/// walks of a play's 300,000 textures by the pass that empties it
-/// (`crate::resource::drain_sparse`, 16,384 a second). And milliseconds it
-/// is not marked again after that.
-const MARKED_MS: u64 = 60_000;
-const PASSED_MS: u64 = 120_000;
-
 /// Milliseconds until a piece given back is used again. (It was three
 /// frames, a tenth of a second while the title shows a loading screen at 30
 /// a second, with up to 18 submissions in the air.)
@@ -258,13 +251,6 @@ struct Block<B> {
     /// When that was (ms).
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     since: u64,
-    /// Being emptied ([`Pool::drain`]): no piece is cut from it while
-    /// another block has room.
-    draining: bool,
-    /// When it was marked so, and until when it is not marked again after
-    /// a mark that did not empty it (ms).
-    marked_at: u64,
-    passed_until: u64,
 }
 
 struct Pool<B> {
@@ -358,30 +344,22 @@ impl<B: Clone> Pool<B> {
             return None;
         }
         self.rested(now);
-        // Blocks being emptied ([`Pool::drain`]) are passed over while
-        // another has room: a piece cut from one would keep it. They are
-        // still taken before a new block is made.
-        // A ripe block comes before any that is not, marked or not.
         let mut found = None;
-        'ripe: for draining in [false, true] {
-            for (i, block) in self.blocks.iter_mut().enumerate() {
-                if let Some(block) = block
-                    && block.draining == draining
-                    && ripe.is(block)
-                    && let Some(start) = block.free.take(len, align)
-                {
-                    found = Some((i, start));
-                    break 'ripe;
-                }
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            if let Some(block) = block
+                && ripe.is(block)
+                && let Some(start) = block.free.take(len, align)
+            {
+                found = Some((i, start));
+                break;
             }
         }
         if found.is_none() && ripe.ahead > 0 {
-            // The one that has been there the longest, of those not being
-            // emptied first.
-            let mut unripe: Vec<(bool, u64, usize)> =
-                self.blocks.iter().enumerate().filter_map(|(i, b)| b.as_ref().map(|b| (b.draining, b.made, i))).collect();
+            // The one that has been there the longest.
+            let mut unripe: Vec<(u64, usize)> =
+                self.blocks.iter().enumerate().filter_map(|(i, b)| Some((b.as_ref()?.made, i))).collect();
             unripe.sort_unstable();
-            found = unripe.into_iter().find_map(|(.., i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
+            found = unripe.into_iter().find_map(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
         }
         Some(found)
     }
@@ -449,7 +427,7 @@ impl<B: Clone> Pool<B> {
                 self.blocks.len() - 1
             }
         };
-        self.blocks[i] = Some(Block { memory, free: Ranges::new(BLOCK), used_to: 0, made, since: crate::host::now_ms(), draining: false, marked_at: 0, passed_until: 0 });
+        self.blocks[i] = Some(Block { memory, free: Ranges::new(BLOCK), used_to: 0, made, since: crate::host::now_ms() });
         i
     }
 
@@ -491,62 +469,6 @@ impl<B: Clone> Pool<B> {
                 }
             }
         }
-    }
-
-    /// Marks blocks to be emptied, so that they can be given back whole:
-    /// the emptiest of those at most half full, until the marked ones are
-    /// `need` bytes of blocks (0: none, and every mark goes). A mark stays
-    /// while its block holds something and something is needed: picked anew
-    /// each time, the marks would wander with every piece given back. But
-    /// not for ever: what a marked block has free is kept from new pieces,
-    /// and a block whose last pieces the caller cannot let go would keep it
-    /// from them for good, while the pool grew by new blocks beside it. A
-    /// mark [`MARKED_MS`] old goes, and its block is passed over for
-    /// [`PASSED_MS`], so that others get their turn. The marks by block,
-    /// and the bytes the marked ones still hold (pieces that rest among
-    /// them).
-    ///
-    /// Emptying is the caller's: the pool only keeps new pieces out of the
-    /// marked blocks ([`Pool::cut`]); a block that has come empty goes as
-    /// any spare one does ([`Pool::reclaim`]).
-    fn drain(&mut self, need: u64, now: u64) -> (Vec<bool>, u64) {
-        fn held<B>(block: &Block<B>) -> u64 {
-            BLOCK - block.free.0.values().sum::<u64>()
-        }
-        let mut marked = 0u64;
-        for block in self.blocks.iter_mut().flatten() {
-            if block.draining && now >= block.marked_at + MARKED_MS {
-                block.draining = false;
-                block.passed_until = now + PASSED_MS;
-            }
-            block.draining &= need > 0 && !block.free.whole(BLOCK);
-            marked += u64::from(block.draining);
-        }
-        if marked * BLOCK < need {
-            let mut sparse: Vec<(u64, usize)> = self
-                .blocks
-                .iter()
-                .enumerate()
-                .filter_map(|(i, b)| {
-                    let b = b.as_ref().filter(|b| !b.draining && now >= b.passed_until && !b.free.whole(BLOCK))?;
-                    Some((held(b), i)).filter(|&(held, _)| held <= BLOCK / 2)
-                })
-                .collect();
-            sparse.sort_unstable();
-            for (_, i) in sparse {
-                if marked * BLOCK >= need {
-                    break;
-                }
-                if let Some(block) = self.blocks[i].as_mut() {
-                    block.draining = true;
-                    block.marked_at = now;
-                    marked += 1;
-                }
-            }
-        }
-        let marks = self.blocks.iter().map(|b| b.as_ref().is_some_and(|b| b.draining)).collect();
-        let bytes = self.blocks.iter().flatten().filter(|b| b.draining).map(held).sum();
-        (marks, bytes)
     }
 
     fn blocks(&self) -> usize {
@@ -703,49 +625,6 @@ fn take_from<B: Clone + 'static>(
 /// contiguous allocation of that size fits.
 pub(crate) fn texture_room() -> u64 {
     lock(&TEXTURES).reusable_bytes(now())
-}
-
-/// Marks sparse blocks of textures to be emptied until `need` bytes of
-/// blocks are marked ([`Pool::drain`]; 0: none are). Which blocks are
-/// marked, by their number ([`block_of`]), the bytes the marked ones still
-/// hold, and how many blocks there are.
-///
-/// The textures of a play leave their blocks one here, one there, and a
-/// block goes back whole or not at all: after a peak of 5.2 GB of them
-/// 1.9 GB were left, in 93 blocks (5,952 MB) of which 56 were under a
-/// quarter full and 2 empty, and the card went past its budget with the
-/// render targets made next (run of 2026-12-02 21:11, with
-/// `VICTORY_SLOT_EVICT=1`; the run of 20:55 without it ended with 1.8 GB
-/// free in its blocks and the card at 10,779 MB of 10,826).
-pub(crate) fn drain(need: u64) -> (Vec<bool>, u64, usize) {
-    let mut pool = lock(&TEXTURES);
-    let (marks, held) = pool.drain(need, now());
-    (marks, held, pool.blocks())
-}
-
-/// The key of the object a texture cut from a block holds
-/// ([`give_back_with`]).
-const KEY: GUID = GUID::from_u128(0x6f0e2f0c_5a59_4b1e_9a3f_7f4d2c9be713);
-
-/// The number of the block `texture` was cut from; `None`: from none.
-pub(crate) fn block_of(texture: &ID3D12Resource) -> Option<usize> {
-    let mut object: *mut c_void = std::ptr::null_mut();
-    let mut size = std::mem::size_of::<*mut c_void>() as u32;
-    // SAFETY: a live texture and room for one pointer: the object
-    // [`give_back_with`] set under this key, with a reference of ours, or
-    // an error and nothing written.
-    unsafe { texture.GetPrivateData(&KEY, &mut size, Some((&raw mut object).cast())) }.ok()?;
-    if object.is_null() {
-        return None;
-    }
-    // SAFETY: one of ours (nothing else is set under the key), alive by the
-    // reference just taken, which is given back; the texture holds its own,
-    // so this is never the last one.
-    unsafe {
-        let block = (*object.cast::<Reclaim>()).piece.block;
-        release(object);
-        Some(block)
-    }
 }
 
 /// Whether the texture blocks are counted in the log every five seconds
@@ -1113,6 +992,7 @@ pub(crate) fn begun_before(texture: &ID3D12Resource) -> Option<u64> {
 
 /// Makes `texture` give `piece` back when the last reference to it goes.
 fn give_back_with(texture: &ID3D12Resource, piece: Piece, small: u64) {
+    const KEY: GUID = GUID::from_u128(0x6f0e2f0c_5a59_4b1e_9a3f_7f4d2c9be713);
     let made = Box::into_raw(Box::new(Reclaim { methods: &RECLAIM.0, references: AtomicU32::new(1), piece, small }));
     // SAFETY: a COM object of ours with one reference, which this takes and
     // drops at the end; the texture takes its own.
@@ -1352,65 +1232,6 @@ mod tests {
         pool.give(held, REST);
         pool.reclaim(2 * REST, 0, true);
         assert_eq!(pool.blocks(), 0);
-    }
-
-    /// Blocks to be emptied: the emptiest at most half full, as many as are
-    /// needed; a mark stays until its block is empty or nothing is needed,
-    /// and no piece is cut from a marked block while another has room.
-    #[test]
-    fn sparse_blocks_are_marked_and_kept_out_of_new_pieces() {
-        let mut pool = Pool::new(SPARE_KEPT);
-        // Block 0 three quarters full, 1 a quarter, 2 an eighth, 3 empty.
-        // (Pieces of more than half a block are not pooled.)
-        pool.take(BLOCK / 2, 1, 0, || Some(0)).unwrap();
-        pool.take(BLOCK / 4, 1, 0, || None).unwrap();
-        for i in 1..4 {
-            pool.add(i, 0);
-        }
-        let mut cut = |block: usize, len: u64| {
-            let start = pool.blocks[block].as_mut().unwrap().free.take(len, 1).unwrap();
-            pool.unavailable += len;
-            Piece { block, start, len }
-        };
-        let quarter = cut(1, BLOCK / 4);
-        let eighth = cut(2, BLOCK / 8);
-        // Nothing needed: nothing marked.
-        assert_eq!(pool.drain(0, 0), (vec![false; 4], 0));
-        // One block's worth: the emptiest that holds something.
-        assert_eq!(pool.drain(BLOCK, 0), (vec![false, false, true, false], BLOCK / 8));
-        // The same need again: the same block, no other.
-        assert_eq!(pool.drain(BLOCK, 0), (vec![false, false, true, false], BLOCK / 8));
-        // More than the sparse ones are: both of them, never the dense one.
-        assert_eq!(pool.drain(8 * BLOCK, 0), (vec![false, true, true, false], BLOCK / 4 + BLOCK / 8));
-        // A new piece that fits the dense block goes there, not in a
-        // marked one.
-        let (piece, ..) = pool.take(BLOCK / 8, 1, 0, || None).unwrap();
-        assert_eq!(piece.block, 0);
-        // Those that do not fit it take the empty one.
-        for _ in 0..2 {
-            let (piece, ..) = pool.take(BLOCK / 2, 1, 0, || None).unwrap();
-            assert_eq!(piece.block, 3);
-        }
-        // And with no other room, a marked one before a new block.
-        let (piece, ..) = pool.take(BLOCK / 2, 1, 0, || panic!("a block was made")).unwrap();
-        assert_eq!(piece.block, 1);
-        pool.give(piece, 0);
-        // A marked block that came empty loses its mark and goes as a spare.
-        pool.give(eighth, 0);
-        pool.reclaim(REST, 0, true);
-        assert!(pool.blocks[2].is_none());
-        assert_eq!(pool.drain(BLOCK, REST), (vec![false, true, false, false], BLOCK / 4));
-        // A mark that did not empty its block goes after a while, and the
-        // block is passed over for a while more (the others are too full
-        // to be marked); then it is marked again.
-        assert_eq!(pool.drain(BLOCK, MARKED_MS - 1), (vec![false, true, false, false], BLOCK / 4));
-        assert_eq!(pool.drain(BLOCK, MARKED_MS), (vec![false; 4], 0));
-        assert_eq!(pool.drain(BLOCK, MARKED_MS + PASSED_MS - 1), (vec![false; 4], 0));
-        assert_eq!(pool.drain(BLOCK, MARKED_MS + PASSED_MS), (vec![false, true, false, false], BLOCK / 4));
-        // Nothing needed any more: the mark goes, the block stays.
-        assert_eq!(pool.drain(0, MARKED_MS + PASSED_MS), (vec![false; 4], 0));
-        assert_eq!(pool.blocks(), 3);
-        pool.give(quarter, REST);
     }
 
     #[test]

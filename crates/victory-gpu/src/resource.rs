@@ -2464,22 +2464,41 @@ pub(crate) fn let_go_idle() {
         if used == 0 || !fills(&r.desc) || !crate::host::long_ago(used, idle_ms, IDLE_FRAMES) || crate::texture::host_wrote(at) {
             continue;
         }
-        if let Some(gone) = let_go_copy(r, at, idle_ms, IDLE_FRAMES) {
+        let gone = {
+            let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+            let idle = made.as_ref().is_some_and(|(host, _)| {
+                crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, IDLE_FRAMES)
+                    && std::sync::Arc::strong_count(host) == 1
+                    && crate::host::references(&host.texture) == 1
+            });
+            if idle {
+                // Under the lock: the next use must not find the staging
+                // state of the texture let go (it says "uploaded").
+                crate::texture::unstage(at as This);
+                r.host.wanted.store(u32::MAX, Relaxed);
+                made.take()
+            } else {
+                None
+            }
+        };
+        if let Some((host, _)) = gone {
+            r.host.gone.store(true, Relaxed);
+            KINDS[2].fetch_add(1, Relaxed);
+            KINDS[3].fetch_add(host.bytes, Relaxed);
             went += 1;
-            bytes += gone;
+            bytes += host.bytes;
             if first.is_none() {
                 first = Some(at);
             }
+            crate::host::retire(host);
         }
     }
-    // The table of textures is let go first: `drain_sparse` and
-    // `slot_evict` take it themselves, and a lock taken twice by one thread
-    // waits for ever.
+    // The table of textures is let go first: `slot_evict` takes it itself,
+    // and a lock taken twice by one thread waits for ever.
     drop(all);
     SWEPT_US[0].fetch_add(1, Relaxed);
     SWEPT_US[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
-    drain_sparse(memory, IDLE_FRAMES);
     // `VICTORY_SLOT_EVICT=1`; without it, nothing.
     slot_evict(memory, idle_ms, IDLE_FRAMES);
     if went > 0 {
@@ -2490,186 +2509,6 @@ pub(crate) fn let_go_idle() {
                 first.unwrap_or(0)
             )
         });
-    }
-}
-
-/// Lets go of the host copy of the title texture `r` (at `at`, which the
-/// title fills) if nothing but `r` holds it, no list and no slot, and
-/// nothing asked for it for `idle_ms` and `frames` frames, as
-/// [`let_go_idle`] says. Its bytes, if it went.
-///
-/// The caller holds the table of textures.
-#[cfg(windows)]
-fn let_go_copy(r: &Resource, at: usize, idle_ms: u64, frames: u64) -> Option<u64> {
-    use std::sync::atomic::Ordering::Relaxed;
-    let (host, _) = {
-        let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
-        let idle = made.as_ref().is_some_and(|(host, _)| {
-            crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, frames)
-                && std::sync::Arc::strong_count(host) == 1
-                && crate::host::references(&host.texture) == 1
-        });
-        if !idle {
-            return None;
-        }
-        // Under the lock: the next use must not find the staging state of
-        // the texture let go (it says "uploaded").
-        crate::texture::unstage(at as This);
-        r.host.wanted.store(u32::MAX, Relaxed);
-        made.take()
-    }?;
-    r.host.gone.store(true, Relaxed);
-    KINDS[2].fetch_add(1, Relaxed);
-    KINDS[3].fetch_add(host.bytes, Relaxed);
-    let bytes = host.bytes;
-    crate::host::retire(host);
-    Some(bytes)
-}
-
-/// How many bytes of texture blocks are to be emptied, with the card's
-/// `used` bytes (the free bytes of our blocks among them) against the
-/// texture queue's `line` of a budget of `budget`; `draining`: some were
-/// after the last look; `free`: the bytes free in the blocks. Nothing
-/// until the card is at the line; from there what it has over 3 % of the
-/// budget under the line, until it is under that; never more than the
-/// blocks have free (what a block holds has to fit the others, or go), nor
-/// than 1 GiB at a time.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn drain_need(draining: bool, budget: u64, used: u64, line: u64, free: u64) -> u64 {
-    const MOST: u64 = 1 << 30;
-    if !draining && used < line {
-        return 0;
-    }
-    used.saturating_sub(line.saturating_sub(budget / 100 * 3)).min(free).min(MOST)
-}
-
-/// Counts of [`drain_sparse`] since the start: passes that had blocks
-/// marked; host copies it let go and their bytes; and of the copies it met
-/// in marked blocks and left, those asked for lately, those a list holds,
-/// those a descriptor slot shows, and those the host wrote.
-#[cfg(windows)]
-static DRAINED: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
-
-/// Empties sparse blocks of texture memory while the card is at the
-/// texture queue's line, so that they go back to the card whole.
-///
-/// The room test and the sweep above count the free bytes of our blocks as
-/// room (`crate::pool::texture_room`), which they are for a texture that
-/// fits a hole, and not for anything else on the card: after a peak the
-/// blocks stayed, each held by a few textures, the sweep kept idle copies
-/// for its ten minutes, and the card went past its budget (5,952 MB of
-/// blocks for 1,855 MB of textures, 11.0 GB in use of 10.9; run of
-/// 2026-12-02 21:11, with `VICTORY_SLOT_EVICT=1`). Here the card's use
-/// counts whole.
-///
-/// The emptiest blocks are marked (`crate::pool::drain`), new textures are
-/// kept out of them, and of the copies in them those go that the sweep
-/// would let go ([`let_go_copy`]: held by no list, shown by no slot),
-/// after a second and a half idle instead of minutes. A copy that is
-/// needed again is made again from title memory, in another block.
-///
-/// shortcut: a copy a list holds or a slot shows stays, and so does its
-/// block. The log says every ten seconds how many of each kind were left
-/// (`sparse texture blocks`): whether those have to be moved is not known.
-///
-/// A part of the textures at each look (the sweep runs once a second),
-/// the next part at the next. Takes the table of textures itself.
-#[cfg(windows)]
-fn drain_sparse(video: Option<[u64; 4]>, frames: u64) {
-    use std::sync::atomic::Ordering::Relaxed;
-    /// As the sweep's shortest time (`crate::host::vram_keep_below`).
-    const IDLE_MS: u64 = 1_500;
-    const PART: usize = 16_384;
-    static DRAINING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let Some([budget, used, ..]) = video else {
-        return;
-    };
-    let was = DRAINING.load(Relaxed);
-    // (Before the pool is asked: nothing is marked and nothing was.)
-    let used = used + crate::shadow::card_room_kept() + targets_room_kept();
-    let line = room_line(budget);
-    if !was && used < line {
-        return;
-    }
-    let need = drain_need(was, budget, used, line, crate::pool::texture_room());
-    let (marks, held, blocks) = crate::pool::drain(need);
-    let marked = marks.iter().filter(|&&m| m).count();
-    DRAINING.store(marked > 0, Relaxed);
-    if marked == 0 {
-        return;
-    }
-    DRAINED[0].fetch_add(1, Relaxed);
-    let began = std::time::Instant::now();
-    let all = textures();
-    let from = FROM.load(Relaxed);
-    let mut looked = 0;
-    for &at in all.range(from..).take(PART) {
-        looked += 1;
-        FROM.store(if looked == PART { at + 1 } else { 0 }, Relaxed);
-        // SAFETY: a texture leaves the table before it is freed, under the
-        // lock held here (`Drop for Resource`).
-        let r = unsafe { &*(at as *const Resource) };
-        let stamp = r.host.used.load(Relaxed);
-        if stamp == 0 || !fills(&r.desc) {
-            continue;
-        }
-        // Why it stays, if it does (its count of [`DRAINED`]: 3 lately
-        // asked for, 4 a list, 5 a slot, 6 host-written), under its lock;
-        // let go without.
-        let stays = {
-            let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
-            let Some((host, _)) = made.as_ref() else {
-                continue;
-            };
-            if !crate::pool::block_of(&host.texture).is_some_and(|block| marks.get(block) == Some(&true)) {
-                continue;
-            }
-            if !crate::host::long_ago(stamp, IDLE_MS, frames) {
-                Some(3)
-            } else if std::sync::Arc::strong_count(host) > 1 {
-                Some(4)
-            } else if crate::host::references(&host.texture) > 1 {
-                Some(5)
-            } else {
-                None
-            }
-        };
-        // (Asked without the copy's lock, as the sweep asks.)
-        match if crate::texture::host_wrote(at) { Some(6) } else { stays } {
-            Some(why) => {
-                DRAINED[why].fetch_add(1, Relaxed);
-            }
-            None => {
-                if let Some(bytes) = let_go_copy(r, at, IDLE_MS, frames) {
-                    DRAINED[1].fetch_add(1, Relaxed);
-                    DRAINED[2].fetch_add(bytes, Relaxed);
-                }
-            }
-        }
-    }
-    drop(all);
-    let now = crate::host::now_ms();
-    if now >= SAID.load(Relaxed) + 10_000 {
-        SAID.store(now, Relaxed);
-        let d: Vec<u64> = DRAINED.iter().map(|n| n.load(Relaxed)).collect();
-        tracing::info!(
-            "sparse texture blocks: {marked} of {blocks} are being emptied ({} MB still in them) with the card {} MB over the texture \
-             queue's line; since the start, in {} passes: {} host copies let go ({} MB); copies met in such blocks and left (each \
-             counted at every pass that meets it): {} asked for lately, {} held by a list, {} shown by a descriptor slot, {} the \
-             host wrote; this pass looked at {looked} textures in {} us",
-            held >> 20,
-            used.saturating_sub(line) >> 20,
-            d[0],
-            d[1],
-            d[2] >> 20,
-            d[3],
-            d[4],
-            d[5],
-            d[6],
-            began.elapsed().as_micros()
-        );
     }
 }
 
@@ -4229,27 +4068,6 @@ mod tests {
         // Under the low line: off, and it stays off until the high one again.
         assert_eq!(slot_plan(true, budget, 750, high, low, cap), (false, 0));
         assert_eq!(slot_plan(false, budget, 840, high, low, cap), (false, 0));
-    }
-
-    /// Sparse blocks are emptied from the texture queue's line on, down to
-    /// 3 % of the budget under it, never by more than the blocks have free
-    /// or than 1 GiB at a time.
-    #[test]
-    fn sparse_blocks_are_emptied_from_the_line_down() {
-        const MIB: u64 = 1 << 20;
-        let (budget, line, free) = (10_000 * MIB, 9_232 * MIB, 3_000 * MIB);
-        // Under the line: nothing starts.
-        assert_eq!(drain_need(false, budget, 9_231 * MIB, line, free), 0);
-        // At it: what the card has over 3 % of the budget under the line.
-        assert_eq!(drain_need(false, budget, 9_232 * MIB, line, free), 300 * MIB);
-        assert_eq!(drain_need(false, budget, 9_500 * MIB, line, free), 568 * MIB);
-        // Begun, under the line: it goes on down to that mark, and stops.
-        assert_eq!(drain_need(true, budget, 9_000 * MIB, line, free), 68 * MIB);
-        assert_eq!(drain_need(true, budget, 8_932 * MIB, line, free), 0);
-        // Not more than the blocks have free, nor than 1 GiB.
-        assert_eq!(drain_need(false, budget, 9_500 * MIB, line, 100 * MIB), 100 * MIB);
-        assert_eq!(drain_need(false, budget, 11_000 * MIB, line, free), 1024 * MIB);
-        assert_eq!(drain_need(true, budget, 9_500 * MIB, line, 0), 0);
     }
 
     #[test]

@@ -1277,6 +1277,28 @@ fn fair_due() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_FAIR_DUE").is_none_or(|v| v != "0"))
 }
 
+impl Waiting {
+    /// Whether the slot waits or has waited for its memory: a look found
+    /// nothing to upload, or it was uploaded in part. Not so a slot uploaded
+    /// whole that is only looked at again ([`TextureQueue::recheck`], which
+    /// counts its look in `looks` too): that one is shown.
+    fn waits(&self) -> bool {
+        self.waited || self.mapped > 0 || (self.looks > 0 && self.checked.2 == 0)
+    }
+
+    /// The slot was brought up to date and stays in the queue: what it
+    /// waits for from here on is timed from now (`crate::texlate`,
+    /// `crate::texmiss`). The time was kept from its first write, so a
+    /// texture uploaded again, after the title wrote more of it, counted as
+    /// one that had waited all that while for its memory: 73,403 of 79,843
+    /// waits of a second and more with nothing that held them up were such
+    /// uploads (run of 2026-12-02 22:22), and the log's mean wait for
+    /// memory was 10 s where the first uploads' median was about one.
+    fn shown(&mut self) {
+        (self.since, self.waited, self.away) = (crate::host::now_ms(), false, 0);
+    }
+}
+
 impl TextureQueue {
     /// Slot `index` holds `waiting` now (and its mark that write).
     fn insert(&mut self, index: u32, waiting: Waiting) {
@@ -1312,16 +1334,13 @@ impl TextureQueue {
 
     /// What a slot written again keeps of its wait.
     fn kept(&self, index: u32) -> (u64, bool, u64) {
-        self.slots.get(&index).map_or_else(
-            || (crate::host::now_ms(), false, 0),
-            |w| (w.since, w.waited || w.looks > 0 || w.mapped > 0, w.away),
-        )
+        self.slots.get(&index).map_or_else(|| (crate::host::now_ms(), false, 0), |w| (w.since, w.waits(), w.away))
     }
 
     /// When slot `index` began to wait, whether it waited for its memory, and
     /// when a look last found that away.
     fn since(&self, index: u32) -> Option<(u64, bool, u64)> {
-        self.slots.get(&index).map(|w| (w.since, w.waited || w.looks > 0 || w.mapped > 0, w.away))
+        self.slots.get(&index).map(|w| (w.since, w.waits(), w.away))
     }
 
     fn remove(&mut self, index: u32) {
@@ -1538,6 +1557,7 @@ impl TextureQueue {
     fn partly(&mut self, index: u32, write: u64, due: u64, mapped: u64) {
         if let Some(w) = self.same(index, write) {
             (w.due, w.looks, w.mapped) = (due, 0, mapped.max(1));
+            w.shown();
         }
     }
 
@@ -1561,6 +1581,7 @@ impl TextureQueue {
         if let Some(w) = self.same(index, write) {
             (w.due, w.looks, w.mapped) = (due, 1, 0);
             w.checked = (at.0, at.1, print, looks, uploaded, lively);
+            w.shown();
         }
     }
 
@@ -1597,7 +1618,7 @@ impl TextureQueue {
         let mut waiting: Vec<(u32, u64, u8, u64)> = self
             .slots
             .iter()
-            .filter(|(_, w)| w.since != 0 && (w.looks > 0 || w.mapped > 0))
+            .filter(|(_, w)| w.since != 0 && (w.mapped > 0 || (w.looks > 0 && w.checked.2 == 0)))
             .map(|(&index, w)| (index, w.since, w.looks, w.mapped))
             .collect();
         waiting.sort_unstable_by_key(|&(index, since, ..)| (since, index));
