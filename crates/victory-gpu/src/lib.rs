@@ -24,6 +24,8 @@ mod lightprobe;
 #[cfg(windows)]
 mod texlate;
 #[cfg(windows)]
+mod texmiss;
+#[cfg(windows)]
 mod texstore;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;

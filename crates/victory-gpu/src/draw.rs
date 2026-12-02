@@ -2629,6 +2629,23 @@ impl State {
         for (count, now) in HEAP_TEXTURES_QUEUE.iter().zip(census) {
             count.store(now, Ordering::Relaxed);
         }
+        // The slots that still wait for their memory, a line each every
+        // few seconds (`VICTORY_TEXTURE_MISS`).
+        if crate::texmiss::waiting_due() {
+            let now = crate::host::now_ms();
+            for (index, since, looks, mapped) in host.texture_slots_still_waiting(crate::texmiss::WAITING_MOST) {
+                let view = heap.handle(index).and_then(crate::descriptor::view);
+                let line = crate::texmiss::Line {
+                    waited_ms: Some(now.saturating_sub(since)),
+                    looks: Some(u64::from(looks)),
+                    mapped: Some(mapped),
+                    room: Some(room),
+                    ..Default::default()
+                };
+                crate::texmiss::line("waiting", index, view.as_ref(), line, true);
+            }
+            crate::texmiss::waiting_all(census[0], census[2] + census[3]);
+        }
         // Where the card's memory is, and what the due slots would need
         // (`VICTORY_CARD_ACCOUNTING=1`; a line when the card first has no
         // room, and every five seconds after it).
@@ -2832,8 +2849,12 @@ impl State {
                 if mapped == 0 {
                     HEAP_TEXTURES_AWAY.fetch_add(1, Ordering::Relaxed);
                     outcome(slot_outcome::AWAY);
+                    crate::texmiss::why(index, crate::texmiss::Why::Away);
                     // Streamed out: what the slot showed is let go.
-                    rest(0, || host.texture_slot_gone(index));
+                    if rest(0, || host.texture_slot_gone(index)) {
+                        let line = crate::texmiss::Line { mapped: Some(0), room: Some(room), ..Default::default() };
+                        crate::texmiss::line("made_null", index, held.as_ref(), line, true);
+                    }
                     tells.tell(index, write, Told::Later(frame, most));
                     continue;
                 }
@@ -2843,6 +2864,7 @@ impl State {
                     if mapped <= rest(0, || host.texture_slot_mapped(index)) {
                         HEAP_TEXTURES_PARTLY[0].fetch_add(1, Ordering::Relaxed);
                         outcome(slot_outcome::NO_MORE);
+                        crate::texmiss::why(index, crate::texmiss::Why::NoMore);
                         tells.tell(index, write, Told::Later(frame, most));
                         continue;
                     }
@@ -2884,6 +2906,7 @@ impl State {
                 if !has_its_texture {
                     refused += 1;
                     outcome(slot_outcome::HELD);
+                    crate::texmiss::why(index, crate::texmiss::Why::NoRoom);
                     if full_card_pass() {
                         // Held back for the frames of about four seconds
                         // (`most`), or until the card has room; the pass
@@ -3041,6 +3064,18 @@ impl State {
                 use crate::texlate::{Kind, note};
                 note(if waited { Kind::Waited } else { Kind::Ready }, since);
                 note(Kind::Noticed, away);
+                if crate::texmiss::on() {
+                    let now = crate::host::now_ms();
+                    let ago = |then: u64| (then != 0).then(|| now.saturating_sub(then));
+                    let line = crate::texmiss::Line {
+                        waited_ms: ago(since),
+                        noticed_ms: ago(away),
+                        mapped: there,
+                        room: Some(room),
+                        ..Default::default()
+                    };
+                    crate::texmiss::line("up_to_date", index, view.as_ref(), line, false);
+                }
             }
             if shows_other && let Some(handle) = heap.handle(index) {
                 shown(2, || host.texture_slot_flip(list, index, handle));

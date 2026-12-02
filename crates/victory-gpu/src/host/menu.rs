@@ -148,6 +148,11 @@ static SETTINGS_FILE: OnceLock<PathBuf> = OnceLock::new();
 /// which `scripts\play.ps1` reads at every start. Set by the program once
 /// it knows the data folder; without it the menu cannot save.
 pub fn set_settings_file(path: PathBuf) {
+    // The data folder, for the file of textures shown late
+    // (`VICTORY_TEXTURE_MISS`, `crate::texmiss`).
+    if let Some(folder) = path.parent() {
+        crate::texmiss::set_folder(folder.to_path_buf());
+    }
     let _ = SETTINGS_FILE.set(path);
 }
 

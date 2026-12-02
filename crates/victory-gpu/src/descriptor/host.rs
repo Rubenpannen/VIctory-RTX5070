@@ -1588,6 +1588,23 @@ impl TextureQueue {
         self.slots.get(&index).map_or(0, |w| w.mapped)
     }
 
+    /// For `crate::texmiss`'s lines: the slots that wait for their memory
+    /// (looked at and not uploaded, or uploaded in part), the longest
+    /// waiting first, `most` at most: each with when it began to wait, the
+    /// looks that found nothing to upload, and the bytes mapped at its last
+    /// upload in part.
+    fn still_waiting(&self, most: usize) -> Vec<(u32, u64, u8, u64)> {
+        let mut waiting: Vec<(u32, u64, u8, u64)> = self
+            .slots
+            .iter()
+            .filter(|(_, w)| w.since != 0 && (w.looks > 0 || w.mapped > 0))
+            .map(|(&index, w)| (index, w.since, w.looks, w.mapped))
+            .collect();
+        waiting.sort_unstable_by_key(|&(index, since, ..)| (since, index));
+        waiting.truncate(most);
+        waiting
+    }
+
     /// For the frame line: slots in the queue; of them due at `frame`;
     /// waiting for their memory (looked at, never uploaded); uploaded in
     /// part; and the frames the oldest due one has waited since its write.
@@ -2518,6 +2535,11 @@ impl HostHeap {
         self.queue(super::queue_site::TELL).since(index)
     }
 
+    /// The slots that wait for their memory ([`TextureQueue::still_waiting`]).
+    pub(crate) fn texture_slots_still_waiting(&self, most: usize) -> Vec<(u32, u64, u8, u64)> {
+        self.queue(super::queue_site::TELL).still_waiting(most)
+    }
+
     /// The texture view of title slot `index` (as handed out with `write`)
     /// was brought up to date: see [`HostHeap::texture_slot_done`].
     pub(crate) fn texture_slot_done(&self, index: u32, write: u64, again: Option<(u64, u64)>) {
@@ -2954,6 +2976,9 @@ impl HostHeap {
                 self.put(index);
                 self.clear_twin(index);
                 LATE[3].fetch_add(u64::from(kept.is_some()), Relaxed);
+                if kept.is_some() {
+                    crate::texmiss::why(index, crate::texmiss::Why::Neutral);
+                }
                 self.keep(index, kept);
             }
             stale
@@ -3041,9 +3066,13 @@ impl HostHeap {
             // (A slot shown late is null until now.)
             let view = view_at(f.key as u32, (f.key >> 32) as u32);
             let there = shown != 0 || f.late.is_some();
+            // (For `crate::texmiss`'s lines: how long since it was asked.)
+            let asked_ms = Some(crate::host::now_ms().saturating_sub(f.asked));
             let (true, true, Some(view)) = (f.key != 0 && record_key(f.handle) == f.key, there, view) else {
                 FLIPPED[1].fetch_add(1, Relaxed);
                 LATE[4].fetch_add(u64::from(f.late.is_some()), Relaxed);
+                let line = crate::texmiss::Line { waited_ms: asked_ms, ..Default::default() };
+                crate::texmiss::line("not_shown", f.index, None, line, false);
                 continue;
             };
             // Its memory went meanwhile: the texture pass finds that.
@@ -3054,6 +3083,8 @@ impl HostHeap {
                 let len = crate::resource::placed_bytes(resource).unwrap_or(1);
                 if crate::texture::mapped_bytes(address as *const u8, len as usize) == 0 {
                     LATE[4].fetch_add(1, Relaxed);
+                    let line = crate::texmiss::Line { waited_ms: asked_ms, mapped: Some(0), ..Default::default() };
+                    crate::texmiss::line("not_shown", f.index, Some(&view), line, false);
                     continue;
                 }
             }
@@ -3074,6 +3105,12 @@ impl HostHeap {
                     if f.late.is_some() { crate::texlate::Kind::New } else { crate::texlate::Kind::Sharper },
                     f.asked,
                 );
+                {
+                    let frames = f.late.map(|since| crate::frame::current().saturating_sub(since));
+                    let line = crate::texmiss::Line { waited_ms: asked_ms, frames, ..Default::default() };
+                    let event = if f.late.is_some() { "shown_new" } else { "shown_sharper" };
+                    crate::texmiss::line(event, f.index, Some(&view), line, false);
+                }
                 if let Some(since) = f.late {
                     let frames = crate::frame::current().saturating_sub(since);
                     let n = LATE[0].fetch_add(1, Relaxed) + 1;
