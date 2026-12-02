@@ -43,9 +43,11 @@
 //!   of `away` (its memory was not mapped at a look), `no_more` (in part,
 //!   and no more of it had come), `no_room` (the card had no room for a
 //!   new texture), `neutral` (it was given the neutral texture meanwhile),
-//!   each with the number of times. A slot held up by one of the first
-//!   three gets its `up_to_date` line however short the wait; the neutral
-//!   texture alone does not make a line.
+//!   each with the number of times; and `turn` with the frames the slot
+//!   was due before the pass took it, if two or more (it waited for its
+//!   turn: the pass has a time for each frame). A slot held up by one of
+//!   the first three or by its turn gets its `up_to_date` line however
+//!   short the wait; the neutral texture alone does not make a line.
 //! - `kind`: `placed` for a texture the title placed in memory, `object`
 //!   for a texture object, `-` where the slot's view is not known any more.
 //! - `address`, `width`, `height`, `depth`, `levels`, `format`, `layout`,
@@ -208,6 +210,8 @@ pub(crate) struct Line {
     pub(crate) noticed_ms: Option<u64>,
     pub(crate) frames: Option<u64>,
     pub(crate) looks: Option<u64>,
+    /// Frames the slot was due before the pass took it.
+    pub(crate) turn: Option<u64>,
     pub(crate) mapped: Option<u64>,
     pub(crate) room: Option<bool>,
 }
@@ -276,15 +280,21 @@ pub(crate) fn line(event: &str, slot: u32, view: Option<&View>, line: Line, alwa
     // that for a moment, and one 32x32 texture that 81,303 slots showed
     // made 42 % of a file's lines so, 55 MB in five minutes.)
     let long = line.waited_ms.is_some_and(|ms| ms >= least().unwrap_or(0)) || line.frames.is_some_and(|frames| frames >= 2);
-    let held_up = held.is_some_and(|counts| counts[..Why::Neutral as usize].iter().any(|&n| n > 0));
+    // Due for two frames or more before the pass took it: it waited for its
+    // turn (the pass has a time for each frame, and takes slots it looks at
+    // again in turns with those never looked at).
+    let turn = line.turn.filter(|&frames| frames >= 2);
+    let held_up = turn.is_some() || held.is_some_and(|counts| counts[..Why::Neutral as usize].iter().any(|&n| n > 0));
     if !(always || long || (ends && held_up)) {
         return;
     }
-    let why = held.map_or(String::new(), |held| {
-        let parts: Vec<String> =
-            WHYS.iter().zip(held).filter(|&(_, n)| n > 0).map(|(name, n)| format!("{name}:{n}")).collect();
+    let why = {
+        let mut parts: Vec<String> = held.map_or(Vec::new(), |held| {
+            WHYS.iter().zip(held).filter(|&(_, n)| n > 0).map(|(name, n)| format!("{name}:{n}")).collect()
+        });
+        parts.extend(turn.map(|frames| format!("turn:{frames}")));
         parts.join(" ")
-    });
+    };
     let (_, [h, m, s, ms]) = clock();
     let number = |n: Option<u64>| n.map_or(String::new(), |n| n.to_string());
     let _ = writeln!(

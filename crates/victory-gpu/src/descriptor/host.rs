@@ -1332,9 +1332,20 @@ impl TextureQueue {
         self.insert(index, Waiting { due, written: frame, write, looks: 0, mapped: 0, checked: (0, 0, 0, 0, 0, 0), since, waited, away });
     }
 
-    /// What a slot written again keeps of its wait.
+    /// What a slot written again keeps of its wait: nothing if it was up to
+    /// date and only looked at again ([`TextureQueue::recheck`]): what it
+    /// is written with now begins to wait now. (It kept the time of its
+    /// last upload, and the title's next write of a texture already shown
+    /// counted as a wait since then: 9,202 of 37,037 waits of a second and
+    /// more with nothing that held them up, run of 2026-12-02 23:03.)
     fn kept(&self, index: u32) -> (u64, bool, u64) {
-        self.slots.get(&index).map_or_else(|| (crate::host::now_ms(), false, 0), |w| (w.since, w.waits(), w.away))
+        let anew = || (crate::host::now_ms(), false, 0);
+        self.slots.get(&index).map_or_else(anew, |w| if w.checked.2 != 0 && !w.waits() { anew() } else { (w.since, w.waits(), w.away) })
+    }
+
+    /// The frame from which slot `index` is due.
+    fn due_from(&self, index: u32) -> Option<u64> {
+        self.slots.get(&index).map(|w| w.due)
     }
 
     /// When slot `index` began to wait, whether it waited for its memory, and
@@ -2556,6 +2567,13 @@ impl HostHeap {
     /// slot is written again.
     pub(crate) fn texture_slot_since(&self, index: u32) -> Option<(u64, bool, u64)> {
         self.queue(super::queue_site::TELL).since(index)
+    }
+
+    /// The frame from which slot `index` has been due, for
+    /// `crate::texmiss`: the frames since are those it waited for its turn
+    /// in the pass.
+    pub(crate) fn texture_slot_due_from(&self, index: u32) -> Option<u64> {
+        self.queue(super::queue_site::TELL).due_from(index)
     }
 
     /// The slots that wait for their memory ([`TextureQueue::still_waiting`]).

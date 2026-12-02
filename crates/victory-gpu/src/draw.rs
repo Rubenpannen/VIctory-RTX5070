@@ -3070,6 +3070,7 @@ impl State {
                     let line = crate::texmiss::Line {
                         waited_ms: ago(since),
                         noticed_ms: ago(away),
+                        turn: host.texture_slot_due_from(index).map(|due| frame.saturating_sub(due)),
                         mapped: there,
                         room: Some(room),
                         ..Default::default()
