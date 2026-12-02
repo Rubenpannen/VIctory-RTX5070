@@ -433,6 +433,22 @@ impl Work for Job {
         }
     }
 
+    fn met(ask: &Ask) -> bool {
+        match ask {
+            &Ask::Wait(fence, value) => crate::fence::completed(fence as This) >= value,
+            Ask::Value(wait) => super::value_met(wait),
+            Ask::Lists(recordings) => recordings.iter().all(|r| r.done()),
+        }
+    }
+
+    fn shows(&self) -> bool {
+        matches!(self, Job::Present(..))
+    }
+
+    fn runs(&self) -> bool {
+        matches!(self, Job::Run(..) | Job::Joined(..) | Job::Lists(..))
+    }
+
     fn folded(&self) -> bool {
         matches!(self, Job::Lists(..))
     }
@@ -455,22 +471,6 @@ impl Work for Job {
         if let Ask::Lists(recordings) = ask {
             recordings.iter().for_each(|r| r.wait());
         }
-    }
-
-    fn met(ask: &Ask) -> bool {
-        match ask {
-            &Ask::Wait(fence, value) => crate::fence::completed(fence as This) >= value,
-            Ask::Value(wait) => super::value_met(wait),
-            Ask::Lists(recordings) => recordings.iter().all(|r| r.done()),
-        }
-    }
-
-    fn shows(&self) -> bool {
-        matches!(self, Job::Present(..))
-    }
-
-    fn runs(&self) -> bool {
-        matches!(self, Job::Run(..) | Job::Joined(..) | Job::Lists(..))
     }
 
     fn take_along(&mut self, next: Job) -> Result<bool, Job> {

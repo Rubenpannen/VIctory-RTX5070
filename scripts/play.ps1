@@ -75,6 +75,27 @@ if (-not $NoSaved -and $savedFile -and (Test-Path $savedFile)) {
     }
 }
 $given = @($PSBoundParameters.Keys)
+# The command line as given, for the top of the log (before the saved settings change any value).
+function Format-Value($value) {
+    if ($value -is [System.Collections.IDictionary]) {
+        $pairs = foreach ($k in ($value.Keys | Sort-Object)) { "$k=$(Format-Value $value[$k])" }
+        return '@{' + ($pairs -join '; ') + '}'
+    }
+    "'" + ("$value" -replace "'", "''") + "'"
+}
+$typed = foreach ($name in $PSBoundParameters.Keys) {
+    $value = $PSBoundParameters[$name]
+    if ($value -is [System.Management.Automation.SwitchParameter]) {
+        if ($value.IsPresent) { "-$name" } else { "-${name}:`$false" }
+    } else { "-$name $(Format-Value $value)" }
+}
+$commandLine = (@('scripts\play.ps1') + @($typed)) -join ' '
+# What this script says before the title starts, shown at once and written to the log as well.
+$notes = New-Object System.Collections.Generic.List[string]
+function Write-Note([string]$text) {
+    Write-Host $text
+    $notes.Add($text)
+}
 $applied = New-Object System.Collections.Generic.List[string]
 $overruled = New-Object System.Collections.Generic.List[string]
 $fromSaved = @{}
@@ -85,7 +106,7 @@ function Register-Saved([string]$name, [bool]$taken) {
 }
 function Skip-Saved([string]$name, [string]$why) {
     $applied.Remove("$name=$($saved[$name])") | Out-Null
-    Write-Host "Saved $name=$($saved[$name]) left out: $why ($savedFile; -NoSaved: without saved settings)."
+    Write-Note "Saved $name=$($saved[$name]) left out: $why ($savedFile; -NoSaved: without saved settings)."
 }
 
 # The saved switches this script has options for set those options, unless they were given.
@@ -163,7 +184,7 @@ if ($Display -eq 'monitor') {
     $screen = Get-CimInstance Win32_VideoController | Where-Object CurrentHorizontalResolution | Select-Object -First 1
     $size = if ($screen) { "$($screen.CurrentHorizontalResolution)x$($screen.CurrentVerticalResolution)" }
     $output = if ($size -in $modes) { $size } else { '2560x1440' }
-    if ($size -notin $modes) { Write-Host "This screen ($size) is no size the title has a mode for: $output." }
+    if ($size -notin $modes) { Write-Note "This screen ($size) is no size the title has a mode for: $output." }
 }
 if ($output -ne 'console') { $settings.VICTORY_OUTPUT = $output }
 # Frame generation from the saved settings that cannot run is left out (with a line saying so);
@@ -189,12 +210,16 @@ if ($Dlss -ne 'off') {
     if ($FrameGen) { $settings.VICTORY_FRAMEGEN = '1'; $settings.VICTORY_FRAMEGEN_X = $fgTimes }
 }
 if ($RenderScale -ne 'title') { $settings.VICTORY_RENDER_SCALE = $RenderScale }
+# A run whose log is kept is one that is looked at afterwards: a diagnostics build then also writes
+# the file of the textures shown late or not at all, beside the log (lines for waits of a second
+# and more). -More @{VICTORY_TEXTURE_MISS=''} leaves it out, another number there sets the wait.
+if ($Log -or $LogFile) { $settings.VICTORY_TEXTURE_MISS = '1000' }
 $shown = if ($output -eq 'console') { 'the title''s own (3840x2160)' } else { $output }
 $scale = if ($Dlss -ne 'off') {
     $fg = if (-not $FrameGen) { '' } elseif ($fgTimes -eq '0') { ', frame generation ready (off)' } else { ", frame generation ${fgTimes}x" }
     "DLSS $Dlss$fg"
 } elseif ($RenderScale -eq 'title') { 'its own 2/3' } else { $RenderScale }
-Write-Host "Output size: $shown; render scale: $scale"
+Write-Note "Output size: $shown; render scale: $scale"
 # The other saved switches, over this script's own; an empty value removes one.
 $options = 'VICTORY_DLSS', 'VICTORY_DLSS_MODE', 'VICTORY_FRAMEGEN', 'VICTORY_FRAMEGEN_X', 'VICTORY_OUTPUT', 'VICTORY_RENDER_SCALE'
 # What the F1 menu saved of switches that are none since 2026-12-02 (nothing reads them).
@@ -208,12 +233,8 @@ foreach ($k in $saved.Keys) {
 }
 if ($saved.Count) {
     $kept = if ($overruled.Count) { "; the command line's kept over $($overruled -join ', ')" } else { '' }
-    Write-Host "Saved settings (F1 menu, $savedFile): $($applied -join ', ')$kept. -NoSaved: without them."
+    Write-Note "Saved settings (F1 menu, $savedFile): $($applied -join ', ')$kept. -NoSaved: without them."
 }
-# A run whose log is kept is one that is looked at afterwards: a diagnostics build then also writes
-# the file of the textures shown late or not at all, beside the log (lines for waits of a second
-# and more). -More @{VICTORY_TEXTURE_MISS=''} leaves it out, another number there sets the wait.
-if ($Log -or $LogFile) { $settings.VICTORY_TEXTURE_MISS = '1000' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
 $victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"
@@ -227,7 +248,7 @@ $discarded = $inherited | Where-Object {
     $_.Name -notin $More.Keys -and -not $_.Value.Equals([Environment]::GetEnvironmentVariable($_.Name))
 } | Sort-Object Name
 if ($discarded) {
-    Write-Host "Discarded inherited values for $($discarded.Name -join ', '). Use -More to pass them explicitly."
+    Write-Note "Discarded inherited values for $($discarded.Name -join ', '). Use -More to pass them explicitly."
 }
 $Exe = (Resolve-Path $Exe).Path
 
@@ -247,6 +268,16 @@ if ($LogFile) {
     $writer = New-Object System.IO.StreamWriter($LogFile, $false, (New-Object System.Text.UTF8Encoding($false)))
     $writer.AutoFlush = $true
     Write-Host "Log: $LogFile"
+    # What this run was started with: the command line, what the script said, every switch it set
+    # and the path switches kept from this window.
+    $writer.WriteLine("Command: $commandLine")
+    foreach ($note in $notes) { $writer.WriteLine($note) }
+    $set = $settings.Keys | Sort-Object | ForEach-Object { "$_=$($settings[$_])" }
+    $writer.WriteLine("Switches: $($set -join ' ')")
+    $fromWindow = $paths | Where-Object { [Environment]::GetEnvironmentVariable($_) } |
+        ForEach-Object { "$_=$([Environment]::GetEnvironmentVariable($_))" }
+    if ($fromWindow) { $writer.WriteLine("Paths from this window: $($fromWindow -join ' ')") }
+    $writer.WriteLine("Running: $victory run $Exe --execute --console $Console")
 }
 
 Push-Location $root   # victory.toml is looked for here

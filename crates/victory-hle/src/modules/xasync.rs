@@ -1194,7 +1194,9 @@ mod tests {
             match op {
                 // SAFETY: the runtime passes valid provider data.
                 OP_BEGIN => XAsyncComplete(unsafe { (*data).block }, S_OK, 1),
-                OP_CLEANUP => drop(CLEANED.fetch_add(1, Ordering::SeqCst)),
+                OP_CLEANUP => {
+                    CLEANED.fetch_add(1, Ordering::SeqCst);
+                }
                 _ => {}
             }
             S_OK

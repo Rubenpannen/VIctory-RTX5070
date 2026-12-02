@@ -131,7 +131,9 @@ fn verbatim(root: &[u16], tail: &[u16]) -> Vec<u16> {
         match part {
             [] => {}
             [d] if *d == dot => {}
-            [d, e] if [*d, *e] == [dot; 2] => drop(parts.pop()),
+            [d, e] if [*d, *e] == [dot; 2] => {
+                parts.pop();
+            }
             _ => parts.push(part),
         }
     }

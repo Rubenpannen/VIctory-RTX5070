@@ -185,7 +185,7 @@ fn loads_binds_and_calls_probe() {
         assert_eq!(unimplemented_call_count(), before + 1);
 
         // Once attached, every thread start reaches its TLS callback and
-        // DllMain (other tests may start threads too, hence at least one).
+        // dll_main (other tests may start threads too, hence at least one).
         assert!(
             image
                 .info()

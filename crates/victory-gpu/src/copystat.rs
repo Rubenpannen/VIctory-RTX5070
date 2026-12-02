@@ -456,6 +456,13 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
         at
     }
 
+    unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) {
+        own(layout.size(), false);
+        big(at, layout.size(), false);
+        // SAFETY: the caller's contract, passed on.
+        unsafe { std::alloc::System.dealloc(at, layout) };
+    }
+
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
         let at = unsafe { std::alloc::System.alloc_zeroed(layout) };
@@ -464,13 +471,6 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
             big(at, layout.size(), true);
         }
         at
-    }
-
-    unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) {
-        own(layout.size(), false);
-        big(at, layout.size(), false);
-        // SAFETY: the caller's contract, passed on.
-        unsafe { std::alloc::System.dealloc(at, layout) };
     }
 
     unsafe fn realloc(&self, at: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
