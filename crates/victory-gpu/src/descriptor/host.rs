@@ -1357,9 +1357,12 @@ impl TextureQueue {
         self.slots.get(&index).map_or_else(anew, |w| if w.checked.2 != 0 && !w.waits() { anew() } else { (w.since, w.waits(), w.away) })
     }
 
-    /// The frame from which slot `index` is due.
+    /// The frame from which slot `index` is due: not before the frame it
+    /// was written in (a slot due at once is written with frame 0 for that,
+    /// which made every such slot's wait for its turn the frame's number:
+    /// 124,782 of 157,974 `turn` notes in the file of 2026-12-02 23:39).
     fn due_from(&self, index: u32) -> Option<u64> {
-        self.slots.get(&index).map(|w| w.due)
+        self.slots.get(&index).map(|w| w.due.max(w.written))
     }
 
     /// When slot `index` began to wait, whether it waited for its memory, and
