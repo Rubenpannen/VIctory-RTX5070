@@ -5,7 +5,7 @@
 //! be, and what was written.
 //!
 //! The work runs where the title's list is translated
-//! (`crate::list::external`, also with `VICTORY_THIN=1`). (From
+//! (`crate::list::external`: by threads of ours, `crate::list::thin`). (From
 //! VIctory-NVIDIA fc8b9ca, readmet3xt-lab, who ported it from DexNom's fork,
 //! DexNom/VIctory `crates/victory-gpu/src/external.rs`.)
 

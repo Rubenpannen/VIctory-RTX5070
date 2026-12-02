@@ -1,5 +1,5 @@
-//! Keeps the card's clocks up between submissions (`VICTORY_CARD_AWAKE=1`; off
-//! by default). The card stands idle half of every frame, some thirty times for
+//! Keeps the card's clocks up between submissions.
+//! The card stands idle half of every frame, some thirty times for
 //! a millisecond or two each, while the CPU prepares the next submission. The
 //! driver takes that for a light load and lowers the clocks, and what comes
 //! next starts slow: a captured frame whose lists take 30 ms sent in one go
@@ -47,46 +47,12 @@ static LAST: AtomicU64 = AtomicU64::new(0);
 
 fn wanted() -> bool {
     let (last, now) = (LAST.load(Ordering::Relaxed), now_ms());
-    last != 0 && now + 1 < last + QUIET_MS && (mode() != Mode::ByTurns || now / TURN_MS % 2 == 1)
-}
-
-/// With `VICTORY_CARD_AWAKE=turns`: this long on, this long off.
-const TURN_MS: u64 = 20_000;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Off,
-    On,
-    /// On and off by turns, to compare the two in one run (the log says when).
-    ByTurns,
-}
-
-fn mode() -> Mode {
-    fn of(value: Option<&str>) -> Mode {
-        match value {
-            Some("1") => Mode::On,
-            Some("turns") => Mode::ByTurns,
-            _ => Mode::Off,
-        }
-    }
-    // `VICTORY_HOT_AB` file: read at each submission (the thread starts at the first one that finds it on).
-    if let Some(v) = crate::hot::over("VICTORY_CARD_AWAKE") {
-        return of(Some(&v));
-    }
-    static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| of(std::env::var("VICTORY_CARD_AWAKE").ok().as_deref()))
+    last != 0 && now + 1 < last + QUIET_MS
 }
 
 /// A submission of the title's goes to `device`'s drawing queue.
 pub(super) fn sent(device: &ID3D12Device) {
-    if mode() == Mode::Off {
-        return;
-    }
-    let now = now_ms();
-    let before = LAST.swap(now + 1, Ordering::Relaxed);
-    if mode() == Mode::ByTurns && before.saturating_sub(1) / TURN_MS != now / TURN_MS {
-        tracing::info!(on = now / TURN_MS % 2 == 1, "the card is kept awake, by turns");
-    }
+    LAST.store(now_ms() + 1, Ordering::Relaxed);
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         // Runs as long as the process does.

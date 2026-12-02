@@ -1853,16 +1853,6 @@ fn placeholder(block: usize) -> bool {
     status >= 0 && region.region_type & PLACEHOLDER_RESERVATION != 0
 }
 
-/// The title is about to commit memory of its own at `[at, at + len)` again,
-/// or to change how it may be reached (its `VirtualProtect`): what was left
-/// on the card there and closed (`crate::one_pool::need`) is opened first, as
-/// by a touch. The call would open it with nothing told, and the piece would
-/// be held for closed from then on: what shaders write of it never fetched,
-/// and no fault to ask for it.
-pub fn title_memory_protecting(at: usize, len: usize) {
-    crate::one_pool::need::open(at, len, crate::one_pool::need::Why::Changed);
-}
-
 /// The runtime gave the title memory at `[at, at + len)`, allocated or
 /// committed: what was known of holes there is asked again.
 pub fn title_memory_allocated(at: usize, len: usize) {
@@ -2974,7 +2964,6 @@ fn unguard(g: &Guards, blocks: &[usize]) {
 /// The runtime calls it (as `kernel_will_write`) before the title's kernel
 /// reads into its own memory.
 pub fn writing(at: usize, len: usize) {
-    crate::one_pool::need::open(at, len, crate::one_pool::need::Why::Written);
     // The length is the title's (`fread`'s size times count, saturated).
     let last = at.saturating_add(len).div_ceil(BLOCK);
     if !light() || PROTECTED.any(at / BLOCK, last) {
@@ -3002,7 +2991,6 @@ pub struct KernelWrite(usize, usize);
 /// write fail (the kernel does not fault into our handler): a read cut
 /// short, which the title takes for what the file holds.
 pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
-    crate::one_pool::need::open(at, len, crate::one_pool::need::Why::Written);
     let (first, last) = (at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     {
         let mut g = guards_timed();
@@ -3412,14 +3400,6 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
-    // Pieces left on the card there (`crate::one_pool::need`) are forgotten.
-    // With no length, the allocation and no more: a length made up for it
-    // would open every piece that lies above it. (Windows is asked for its
-    // end only where there are pieces to look at.)
-    if crate::one_pool::need::any() {
-        let end = if len != 0 { at.saturating_add(len) } else { allocation_end(at, at) };
-        crate::one_pool::need::open(at, end.saturating_sub(at), crate::one_pool::need::Why::Freed);
-    }
     // Write-combined regions there (from VIctory-NVIDIA 50c15a1,
     // readmet3xt-lab) and texture read-backs still waiting to be written
     // there (`VICTORY_TEXBACK_ASYNC`: the title was told the card is done
@@ -3533,15 +3513,6 @@ pub(crate) fn install() {
         // A fault of our own copies (`crate::safecopy`): whatever it is, if
         // it is not a block we guard, the copy fails and goes on from there.
         let ours = crate::safecopy::failing_exit(r.ExceptionAddress as usize);
-        // A touch of title memory whose shader-written bytes were left on the
-        // card (`crate::one_pool::need`): it is open now, and the access is
-        // made again. A copy of ours does not wait for the bytes.
-        if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
-            && r.NumberParameters >= 2
-            && crate::one_pool::need::fault(r.ExceptionInformation[1], ours.is_none())
-        {
-            return EXCEPTION_CONTINUE_EXECUTION;
-        }
         // SAFETY: as above.
         let context = unsafe { (*info).ContextRecord };
         let fail = move |exit: usize| {
@@ -3671,7 +3642,7 @@ fn not_rearmed(at: Option<usize>) {
 }
 
 /// Whether `at` is committed read-write memory now.
-pub(crate) fn writable(at: usize) -> bool {
+fn writable(at: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery,
     };

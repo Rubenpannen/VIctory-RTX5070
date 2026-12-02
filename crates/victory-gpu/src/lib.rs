@@ -63,8 +63,6 @@ pub mod port_descriptors;
 mod land;
 #[cfg(windows)]
 mod laps;
-#[cfg(windows)]
-mod one_pool;
 pub mod list;
 pub mod object;
 pub mod pipeline;
@@ -136,13 +134,6 @@ pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool =
 #[cfg(windows)]
 pub use upload::reserve_space as reserve_upload_space;
 
-/// Whether `switch` is on now, if it is one of those `VICTORY_AB` turns on and
-/// off while the title runs (`ab`).
-#[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]
-pub fn switched(switch: &str) -> Option<bool> {
-    ab::pick(switch)
-}
-
 /// What the frame is at (`copystat::phase`), for the sampling profiler.
 #[cfg(all(windows, feature = "diagnostics"))]
 pub fn frame_phase() -> u32 {
@@ -185,8 +176,8 @@ pub use inplace::{title_memory_freeing, title_memory_section, title_memory_secti
 pub use shadow::title_memory_write_combined;
 #[cfg(windows)]
 pub use watch::{
-    kernel_writing, title_memory_allocated, title_memory_freed, title_memory_protecting, title_memory_reading,
-    title_memory_remapped, title_memory_remapping, title_memory_splitting, title_memory_unmapping, title_memory_written,
+    kernel_writing, title_memory_allocated, title_memory_freed, title_memory_reading, title_memory_remapped,
+    title_memory_remapping, title_memory_splitting, title_memory_unmapping, title_memory_written,
     writing as kernel_will_write,
 };
 

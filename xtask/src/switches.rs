@@ -95,10 +95,10 @@ fn finds_whole_names_only() {
 
 #[test]
 fn a_longer_name_does_not_read_a_shorter_one() {
-    let documented = names("VICTORY_LATE_WAIT and VICTORY_WIDE_BACK");
+    let documented = names("VICTORY_LATE_WAIT and VICTORY_WIDE_FILLS");
     let sources = [
         "std::env::var_os(\"VICTORY_LATE_WAITS\")".to_owned(),
-        "on(\"VICTORY_WIDE_BACK\")".to_owned(),
+        "on(\"VICTORY_WIDE_FILLS\")".to_owned(),
     ];
     assert_eq!(unread(&documented, &sources), ["VICTORY_LATE_WAIT"]);
 }

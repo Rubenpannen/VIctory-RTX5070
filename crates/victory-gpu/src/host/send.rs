@@ -4,7 +4,7 @@
 //!
 //! The sends were copies out of the copies' CPU sides, which the card makes
 //! when it comes to the submission. By then later submissions are prepared
-//! (two frames of them with `VICTORY_RELAY`), and their refreshes have
+//! (two frames of them with the relay), and their refreshes have
 //! written the same CPU sides: the earlier submission's shaders then read a
 //! later one's bytes. For what the title's CPU writes that is as on the
 //! console (it does not write what the card still reads). But the title's
@@ -25,12 +25,6 @@ use crate::shadow::Shadow;
 pub(super) fn own() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_SEND_OWN").is_none_or(|v| v != "0"))
-}
-
-/// Whether the pass that stores pairs is made: without it nothing is taken
-/// to a submission's own memory ([`take`]).
-pub(super) fn ready(host: &Host) -> bool {
-    pass(host).is_some()
 }
 
 /// Runs up to this many bytes go as pairs.
@@ -282,58 +276,24 @@ impl Own {
         let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         let dest = D3D12_RESOURCE_STATE_COPY_DEST;
         let (mut first, mut last) = (Vec::new(), Vec::new());
-        // By buffer, not by copy: the windows of the one pool share theirs,
-        // and a buffer changes its state once however many copies lie in
-        // it. Of each buffer: whether something is copied into it here (or
-        // it stands in `COPY_DEST` already), whether pairs are stored into
-        // it, whether a hashed copy in it had bytes sent, whether one had
-        // none, and the copies in it.
-        struct Sent<'a> {
-            buffer: &'a ID3D12Resource,
-            copied: bool,
-            stored: bool,
-            hashed_sent: bool,
-            hashed_idle: bool,
-            copies: u32,
-        }
-        let mut buffers: Vec<Sent<'_>> = Vec::new();
         for ((shadow, _), copy) in dirty.iter().zip(&self.copies) {
             for &(a, from, n) in &copy.runs {
                 // SAFETY: the caller's; live buffers, ranges inside them.
-                unsafe { list.CopyBufferRegion(&shadow.buffer, shadow.card_at(a), source, from, n as u64) };
+                unsafe { list.CopyBufferRegion(&shadow.buffer, a as u64, source, from, n as u64) };
             }
-            let raw = shadow.buffer.as_raw();
-            let at = match buffers.iter().position(|b| b.buffer.as_raw() == raw) {
-                Some(at) => at,
-                None => {
-                    buffers.push(Sent { buffer: &shadow.buffer, copied: false, stored: false, hashed_sent: false, hashed_idle: false, copies: 0 });
-                    buffers.len() - 1
-                }
-            };
-            let sent = !copy.runs.is_empty() || copy.pairs.1 > 0;
-            let hashed = shadow.card_sides().is_some_and(|(_, before, _)| before.is_some());
-            let b = &mut buffers[at];
-            b.copied |= looked(shadow) || !copy.runs.is_empty();
-            b.stored |= copy.pairs.1 > 0;
-            b.hashed_sent |= hashed && sent;
-            b.hashed_idle |= hashed && !sent;
-            b.copies += 1;
-        }
-        for b in &buffers {
-            let mut state = b.copied.then_some(dest);
-            if b.stored {
+            let mut state = (looked(shadow) || !copy.runs.is_empty()).then_some(dest);
+            if copy.pairs.1 > 0 {
                 if let Some(was) = state {
-                    first.push(transition(b.buffer, was, write));
+                    first.push(transition(&shadow.buffer, was, write));
                 }
                 state = Some(write);
             }
-            // A copy alone in its buffer is left as it was where nothing of
-            // it went up (the hash pass promotes it); one that shares its
-            // buffer reads it after whatever the others' sends left it in.
+            let hashed = shadow.card_sides().is_some_and(|(_, before, _)| before.is_some());
             if let Some(was) = state
-                && (b.hashed_sent || (b.copies > 1 && b.hashed_idle))
+                && hashed
+                && (!copy.runs.is_empty() || copy.pairs.1 > 0)
             {
-                last.push(transition(b.buffer, was, read));
+                last.push(transition(&shadow.buffer, was, read));
             }
         }
         // SAFETY: the caller's; live objects.
@@ -348,7 +308,7 @@ impl Own {
                 list.SetPipelineState(&pass.pso);
                 list.SetComputeRootShaderResourceView(1, source.GetGPUVirtualAddress());
                 for ((shadow, _), copy) in dirty.iter().zip(&self.copies).filter(|(_, c)| c.pairs.1 > 0) {
-                    list.SetComputeRootUnorderedAccessView(2, shadow.card_gpu());
+                    list.SetComputeRootUnorderedAccessView(2, shadow.buffer.GetGPUVirtualAddress());
                     const MOST: u32 = 64 * D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
                     let (at, words) = copy.pairs;
                     let mut done = 0;

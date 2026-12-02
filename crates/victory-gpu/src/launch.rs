@@ -9,7 +9,7 @@
 //! of records a frame in heavy scenes. Each is bounded by a compute
 //! dispatch of ours between two waits for every earlier shader write
 //! (`crate::indirect::bound`), or by a batched clamp
-//! (`VICTORY_INDIRECT_BATCH`), so the card goes from drawing to compute and
+//! (`crate::indirect::batch`), so the card goes from drawing to compute and
 //! back. In the other forks' runs that was most of the frame's full waits;
 //! Kelvaroq measured a heavy scene's frame at 198 ms with the clamp and
 //! 120 ms with this launch (RTX 5080), fxceless the wait for the card

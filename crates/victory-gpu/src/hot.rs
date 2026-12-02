@@ -41,12 +41,6 @@ pub(crate) fn over(name: &str) -> Option<String> {
     lock(&TABLE).iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
 }
 
-/// What `name` is now: the file's value, else the environment's.
-#[allow(dead_code)]
-pub(crate) fn var(name: &str) -> Option<String> {
-    over(name).or_else(|| std::env::var(name).ok())
-}
-
 /// The lines of the file as `(name, value)`: `NAME=value`, split at the first
 /// `=`, both trimmed; only names that begin with `VICTORY_`; the last line
 /// for a name wins.
@@ -208,13 +202,12 @@ mod tests {
     }
 
     #[test]
-    fn table_overrides_then_environment() {
+    fn table_overrides() {
         // Names no other test uses.
         ACTIVE.store(true, Relaxed);
         *lock(&TABLE) = vec![("VICTORY_HOT_TEST_X".into(), "7".into())];
         assert_eq!(over("VICTORY_HOT_TEST_X").as_deref(), Some("7"));
-        assert_eq!(var("VICTORY_HOT_TEST_X").as_deref(), Some("7"));
-        assert_eq!(var("VICTORY_HOT_TEST_NONE"), None);
+        assert_eq!(over("VICTORY_HOT_TEST_NONE"), None);
         *lock(&TABLE) = Vec::new();
         assert_eq!(over("VICTORY_HOT_TEST_X"), None);
         ACTIVE.store(false, Relaxed);

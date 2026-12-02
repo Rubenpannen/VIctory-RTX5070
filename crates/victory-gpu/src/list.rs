@@ -130,7 +130,7 @@ struct List {
     /// at them before it runs `host`.
     #[cfg(windows)]
     gate: Vec<ValueWait>,
-    /// With `VICTORY_THIN=1`, of a list the title has: what it wrote down
+    /// Of a list the title has, where calls are only written down: what it wrote down
     /// ([`thin`]; then there is no `host`).
     #[cfg(windows)]
     thin: thin::Front,
@@ -168,8 +168,9 @@ fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::dra
 #[cfg(windows)]
 pub(crate) type External = Box<dyn FnOnce(&crate::host::HostList) -> bool + Send>;
 
-/// Runs `work` at this place of title list `this`: now, or, with
-/// `VICTORY_THIN=1`, when the list's calls are translated (in their order).
+/// Runs `work` at this place of title list `this`: now, or, where calls
+/// are only written down ([`thin`]), when the list's calls are translated (in
+/// their order).
 /// False if the list records nowhere.
 #[cfg(windows)]
 pub(crate) fn external(this: This, work: External) -> bool {

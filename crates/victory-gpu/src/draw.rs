@@ -259,7 +259,7 @@ fn write_skip() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_WRITE_SKIP").is_none_or(|v| v != "0"))
 }
 
-/// A run of indirect records clamped in one pass ([`windows`]): the host
+/// A run of indirect records clamped in one pass ([`WINDOW_MOST`]): the host
 /// copy they came from (its number), their kind and stride, the offset of
 /// the first in that copy, how many, and the list's scratch buffer that
 /// holds them clamped, record `i` at `i * step`.
@@ -269,19 +269,16 @@ struct Window {
     kind: u32,
     stride: u32,
     /// How far apart the records are in the copy, and in the scratch
-    /// buffer: what the title walks them by ([`windows`]).
+    /// buffer: what the title walks them by ([`WINDOW_MOST`]).
     step: u32,
     base: u64,
     records: u32,
     scratch: ID3D12Resource,
 }
 
-/// The most records clamped in one pass ([`windows`]).
-const WINDOW_MOST: u64 = 64;
-
-/// Whether indirect draws that read record after record of one argument
-/// buffer are clamped a window at a time (`VICTORY_INDIRECT_WINDOW=1`; off
-/// by default).
+/// The most records clamped in one pass, a window: indirect draws that read
+/// record after record of one argument buffer are clamped a window at a
+/// time.
 ///
 /// The title issues its mesh draws one record per call, each from the next
 /// slot of the same argument buffer: 3,460 a frame in gameplay, and before
@@ -290,7 +287,7 @@ const WINDOW_MOST: u64 = 64;
 /// the timing run of the lit scene (run 79) a shadow draw of next to
 /// nothing cost 14-16 microseconds, 4,126 records a frame.
 ///
-/// With the switch, when a draw asks for a record a short step after the
+/// When a draw asks for a record a short step after the
 /// one drawn before, the clamp takes that record and the ones that step
 /// apart after it (16, then twice as many each time, [`WINDOW_MOST`] at
 /// most, never past the buffer) into
@@ -308,8 +305,7 @@ const WINDOW_MOST: u64 = 64;
 /// words of a mesh dispatch) for records it keeps 32 bytes apart (2,173 of
 /// a frame's 3,349 mesh records in run 87's listed frame; 283 are 16
 /// apart, which ends a window). Walked by the named stride the window
-/// never opened: run 87, with the switch, still clamped 5,068 records a
-/// frame one at a time.
+/// never opened: run 87 still clamped 5,068 records a frame one at a time.
 ///
 /// What it costs the guard against garbage records: nothing against a
 /// hang (every record is bounded as before and charged to the list's
@@ -321,14 +317,11 @@ const WINDOW_MOST: u64 = 64;
 /// (`crate::indirect::bound_ahead`); a tail record that looks real is
 /// charged what it asks, a few thousand of 2^27. And arguments the title's CPU side changes are seen as
 /// before, at the next submission.
-fn windows() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_INDIRECT_WINDOW").is_some_and(|v| v == "1"))
-}
+const WINDOW_MOST: u64 = 64;
 
-/// Whether indirect executions of one record are clamped in batches
-/// (`crate::indirect::batch`; `VICTORY_INDIRECT_BATCH=0`: each on its own,
-/// or in windows ([`windows`])).
+/// The records clamped by the pass opened last: indirect executions of one
+/// record are clamped in batches (`crate::indirect::batch`), and in windows
+/// ([`WINDOW_MOST`]) where a batch cannot take one.
 ///
 /// A frame of gameplay has 4,809 indirect executions (a capture: 3,523 mesh
 /// draws, 948 dispatches, 338 draws), and with the windows still 2,355
@@ -347,27 +340,16 @@ fn windows() -> bool {
 /// ours: there is nothing between them to wait for but draws that store to
 /// no buffer.
 ///
-/// `VICTORY_INDIRECT_BATCH=2`: a dispatch does not end the batch before the
-/// title waits for it (a barrier, or a pipeline sync) or draws: what a
-/// dispatch writes is not there for a later command without a wait, and
-/// dispatches the title runs side by side (its tile classes, up to 92 at a
-/// time) are not held up by waits of ours. Off: whether the title has ways
-/// to wait that do not pass through its lists' methods is not known.
-fn batches() -> u8 {
-    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("VICTORY_INDIRECT_BATCH").as_deref() {
-        Ok("0") => 0,
-        Ok("2") => 2,
-        _ => 1,
-    })
-}
-
-/// The records clamped by the pass opened last ([`batches`]).
+/// A dispatch does not end the batch before the title waits for it (a
+/// barrier, or a pipeline sync) or draws: what a dispatch writes is not
+/// there for a later command without a wait, and dispatches the title runs
+/// side by side (its tile classes, up to 92 at a time) are not held up by
+/// waits of ours. (Whether the title has ways to wait that do not pass
+/// through its lists' methods is not known.)
 struct Batch {
     table: crate::indirect::batch::Table,
     scratch: ID3D12Resource,
-    /// Dispatches since, which may have written arguments
-    /// (`VICTORY_INDIRECT_BATCH=2`).
+    /// Dispatches since, which may have written arguments.
     wrote: bool,
 }
 
@@ -435,10 +417,10 @@ pub(crate) struct State {
     stencil: Option<u32>,
     depth_bounds: Option<[f32; 2]>,
     /// The indirect records clamped last, if later draws may still read
-    /// them ([`windows`]).
+    /// them ([`WINDOW_MOST`]).
     window: Option<Window>,
     /// The records clamped in a batch, if later executions may still read
-    /// them ([`batches`]).
+    /// them ([`Batch`]).
     batch: Option<Batch>,
     /// The user data bound last, of the last stage that has some (for the
     /// report of a removed device, `crate::host::indirects`).
@@ -1081,9 +1063,6 @@ fn root_view(list: &HostList, address: u64, srv: bool) -> Option<u64> {
         .left(address)
         .min(if srv { limit } else { 1 << 16 });
     let gpu = shadow.gpu(address);
-    if !srv {
-        crate::one_pool::census::root_constant(address);
-    }
     if srv || gpu % 256 == 0 {
         shadow.refresh(list, address, len);
         #[cfg(feature = "diagnostics")]
@@ -2627,7 +2606,6 @@ impl State {
         let (mut due, mut known, census) =
             before(2, || host.texture_slots_due_known(frame, if baking { 1 << 16 } else { 4096 }));
         // (Those that are due later after all that are due.)
-        let on_time = due.len();
         if baking {
             before(2, || {
                 let taken: std::collections::HashSet<u32> = due.iter().map(|&(index, _)| index).collect();
@@ -2677,20 +2655,8 @@ impl State {
             user_data: 0,
             slot: 0,
         };
-        // Also within a time per pass: the pass runs on a thread that
-        // records the frame, and making and staging 192 MB of textures took
-        // 1.6-2.2 s of each of the world's first twenty frames (run 20).
-        // The rest waits for the next frames, as it does past the bytes.
-        static SPAN_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-        let span = std::time::Duration::from_millis(*SPAN_MS.get_or_init(|| {
-            std::env::var("VICTORY_TEXTURE_STAGE_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(250)
-        }));
-        // A backlog (a scene's first minutes: 22,000 slots due, 2-3 minutes of black
-        // surfaces at 192 MB a frame) gets three times the bytes and the time until it
-        // drains; `VICTORY_TEXTURE_CATCHUP=0` keeps the plain budget.
-        static CATCHUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let catchup = *CATCHUP.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_CATCHUP").is_none_or(|v| v != "0"));
-        let (per_frame, span) = if catchup && on_time >= 1024 { (per_frame * 3, span * 3) } else { (per_frame, span) };
+        // Also within a time per pass.
+        let span = std::time::Duration::from_millis(TEXTURE_STAGE_MS);
         // A run made early (`State::early_textures`) has a budget of its
         // own: its bytes on top of what the frame has spent so far.
         // (Not `most`: that is the longest wait between looks, used below.)
@@ -2701,7 +2667,7 @@ impl State {
             None => (span, per_frame),
         };
         // (`VICTORY_RESIDENCY=1`, codec-d/cool_fox: the frame's ceiling while
-        // the system is short of memory, after the catch-up and early budgets;
+        // the system is short of memory, after the early budget;
         // not for a bake, which samples its textures at once.)
         let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
         let bytes_at_most = if required || asked.is_some() {
@@ -2951,7 +2917,6 @@ impl State {
             // when the upload has run too.
             let late = !shows_other
                 && !baking
-                && crate::descriptor::host::show_after()
                 && rest(1, || heap.handle(index).is_some_and(|handle| !host.texture_slot_made_from(index, handle)));
             let view = timed(6, || {
                 if shows_other || late {
@@ -4139,16 +4104,14 @@ impl State {
                             }
                         }
                     }
-                    // (Told once per record and recording; with
-                    // `VICTORY_TABLED_REREAD=1` also of a slot the queue
-                    // holds again since: written after its first read. From
-                    // VIctory-NVIDIA 8625c3a, readmet3xt-lab.)
+                    // (Told once per record and recording, and also of a
+                    // slot the queue holds again since: written after its
+                    // first read. From VIctory-NVIDIA 8625c3a,
+                    // readmet3xt-lab.)
                     if let Some(title) = title_first
                         && listed.texture
                         && (listed.tabled != Some((title + k, kind.is_some()))
-                            || (crate::descriptor::host::tabled_reread()
-                                && kind.is_some()
-                                && host.texture_slot_queued(title + k)))
+                            || (kind.is_some() && host.texture_slot_queued(title + k)))
                     {
                         listed.tabled = Some((title + k, kind.is_some()));
                         host.texture_slot_tabled(title + k, kind.is_some());
@@ -4165,22 +4128,6 @@ impl State {
                 match crate::descriptor::view(table + u64::from(k) * 32) {
                     Some(View::Constant(address, size)) => {
                         crate::lap!(TABLES_CONSTANTS);
-                        crate::one_pool::census::constant(address, size);
-                        // With `VICTORY_ONE_POOL_CONSTANTS=1`: read where it
-                        // lies in the copy its title buffer has on the card,
-                        // as raw bytes through the slot's twin. Nothing is
-                        // copied; the copy is brought up to date like any
-                        // range a draw reads, and holds what a copy at its
-                        // place wrote there. (A copy the card would read over
-                        // the bus is not taken: it is slower than the fill.)
-                        if victory_shader::emit::constants_raw()
-                            && let Some(shadow) = crate::one_pool::constants_copy(address, size)
-                            && host.constant_raw_at(index, &shadow.buffer, shadow.gpu(address), size)
-                        {
-                            shadow.refresh(list, address, u64::from(size));
-                            crate::one_pool::constant_read(size);
-                            continue;
-                        }
                         // Written by a copy at its place earlier in the
                         // list: filled on the card here, behind it.
                         if let Some((buffer, gpu)) = list.placed_constants(address, size) {
@@ -4459,9 +4406,8 @@ impl State {
     /// Shaders that can write buffers were recorded: arguments may be others
     /// from here on.
     fn buffers_written(&mut self) {
-        match &mut self.batch {
-            Some(batch) if batches() == 2 => batch.wrote = true,
-            batch => *batch = None,
+        if let Some(batch) = &mut self.batch {
+            batch.wrote = true;
         }
     }
 
@@ -4492,7 +4438,7 @@ impl State {
     }
 
     /// Where the clamped record of `kind` at `arguments` of the copy `args`
-    /// is, from the open batch or a new one ([`batches`]). `None` if it
+    /// is, from the open batch or a new one ([`Batch`]). `None` if it
     /// cannot be clamped in one.
     fn batched(
         &mut self,
@@ -4503,7 +4449,7 @@ impl State {
     ) -> Option<(ID3D12Resource, u64)> {
         const BATCH_USE: usize = usize::MAX - 0x78;
         const DISPATCH: u32 = 2;
-        // Another host list, or this one after its reset ([`windows`]).
+        // Another host list, or this one after its reset (as for windows).
         if list.first_use(BATCH_USE) {
             self.batch = None;
         }
@@ -4681,7 +4627,7 @@ impl State {
         let mut second = None;
         crate::lap!(BATCH_PLACE);
         // Other single records can still be clamped in a batch.
-        let batch = if group_base.is_none() && batches() > 0 && max == 1 && count.is_none() {
+        let batch = if group_base.is_none() && max == 1 && count.is_none() {
             args.refresh(list, arguments, len);
             self.batched(list, &args, arguments, kind)
         } else {
@@ -4691,14 +4637,13 @@ impl State {
             self.window = None;
         }
         crate::lap!(CLAMP);
-        // A window of records clamped in one pass (`windows`): for single
+        // A window of records clamped in one pass (`WINDOW_MOST`): for single
         // records without a count buffer, drawn by shaders that store to no
         // buffer. Anything else ends the window: it uses the scratch buffer
         // or may write the arguments.
         const WINDOW_USE: usize = usize::MAX - 0x77;
         let offset = args.offset(arguments);
-        let windowed = windows()
-            && kind != DISPATCH
+        let windowed = kind != DISPATCH
             && max == 1
             && count.is_none()
             && !p.stages.iter().any(|stage| stage.translated().stores);
@@ -5388,6 +5333,13 @@ fn frame_ms(frame: u64, now: u64) -> u64 {
     (last.2 as u64).max(1)
 }
 
+/// The milliseconds one run of the pass over textures picked by index takes
+/// at most: the pass runs on a thread that records the frame, and making and
+/// staging 192 MB of textures took 1.6-2.2 s of each of the world's first
+/// twenty frames (run 20). The rest waits for the next frames, as it does
+/// past the bytes.
+const TEXTURE_STAGE_MS: u64 = 16;
+
 /// The frame [`PASS_FRAME_NANOS`] counts for, and the nanoseconds its runs
 /// of the pass over textures picked by index took ([`texspk_pass_ms`]).
 static PASS_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -5395,7 +5347,7 @@ static PASS_FRAME_NANOS: AtomicU64 = AtomicU64::new(0);
 
 /// The milliseconds a frame's runs of the pass over textures picked by index
 /// take together at most (`VICTORY_TEXSPK_PASS_MS=<n>`, 1 to 1000; unset or
-/// 0: each run within `VICTORY_TEXTURE_STAGE_MS` alone, as before). The
+/// 0: each run within [`TEXTURE_STAGE_MS`] alone, as before). The
 /// slots left wait for the next frame's runs, as those past a run's time do
 /// now; runs before a bake keep their own budget.
 ///

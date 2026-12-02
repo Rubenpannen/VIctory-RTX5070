@@ -1,7 +1,7 @@
 //! Pieces of card copies that came down while a later flight was writing
-//! them (`VICTORY_FETCH_CHECK`, with `VICTORY_RELAY_COPY`).
+//! them (`VICTORY_FETCH_CHECK`).
 //!
-//! On the copy queue a fetch runs beside later submissions (`relay_copy`),
+//! On the copy queue a fetch runs beside later submissions (`RelayFetch`),
 //! so what comes down of a piece may be what it held in the middle of one:
 //! a counter cleared and not counted up again, a list half filled. Such
 //! bytes went into title memory and the copy's CPU side, to be put right by

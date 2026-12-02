@@ -117,7 +117,7 @@ enum Command {
         list: Option<PathBuf>,
     },
     /// Make the host pipelines of every pipeline the title ever created
-    /// (runs with `VICTORY_PIPELINE_BOOK=1` write them down), so that the
+    /// (runs write them down in the cache folder), so that the
     /// driver's cache on disk has them before a run needs one: once per change
     /// of the translator or the driver. Goes on where it was stopped.
     #[cfg(windows)]

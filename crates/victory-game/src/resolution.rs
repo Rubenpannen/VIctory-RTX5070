@@ -78,9 +78,10 @@
 //!   render size +0x7b4e10 and the UI's start-up step +0x26192a0, put the
 //!   interface on a plane of its own at that size, which the display (here
 //!   `compose`, `VICTORY_PLANES`) scales over the scene, as on Series S.
-//!   `VICTORY_UI_PLANE=1` sets them (overlay on, 3840x2160) where the output
+//!   They are set (overlay on, 3840x2160) where the output
 //!   block writes the output size, through a routine in the padding at
-//!   +0x55ff290 (nothing refers to +0x55ff284..+0x55ff2c0); without it the
+//!   +0x55ff290 (nothing refers to +0x55ff284..+0x55ff2c0); where no plane
+//!   is made ([`ui_plane_applies`]) the
 //!   block clears `uiOverlay`, which the title keeps in its settings file.
 //!   The back buffers' pool (`mov ecx` at +0x247ad4a; Series S takes 82 MB
 //!   from the `mov eax` before it) is made room for both planes. From
@@ -151,22 +152,20 @@ pub fn asked_upscaler() -> Option<u32> {
 /// The size the title lays its interface out at on Series X.
 pub const UI_SIZE: (u32, u32) = (3840, 2160);
 
-/// `VICTORY_UI_PLANE=1`: the interface on a plane of its own at
-/// [`UI_SIZE`], scaled over a smaller output (see the module's notes; off
-/// without it). Says why when it cannot be.
+/// Whether the interface goes on a plane of its own at [`UI_SIZE`], scaled
+/// over a smaller output (see the module's notes). Says why when it cannot.
 pub fn asked_ui_plane(output: (u32, u32)) -> bool {
-    let asked = std::env::var("VICTORY_UI_PLANE").ok().as_deref() == Some("1");
     let planes_off = std::env::var_os("VICTORY_PLANES").is_some_and(|v| v == "0");
-    if asked && planes_off && output != UI_SIZE {
-        eprintln!("VIctory: VICTORY_UI_PLANE=1 needs the plane compositor, which VICTORY_PLANES=0 turns off: the interface stays on the scene");
+    if planes_off && output != UI_SIZE {
+        eprintln!("VIctory: the interface plane needs the plane compositor, which VICTORY_PLANES=0 turns off: the interface stays on the scene");
     }
-    ui_plane_applies(output, asked, planes_off)
+    ui_plane_applies(output, planes_off)
 }
 
-/// Whether an interface plane is made: asked for, an output smaller than
-/// the interface, and a compositor to show it.
-pub fn ui_plane_applies(output: (u32, u32), asked: bool, planes_off: bool) -> bool {
-    asked && !planes_off && output != UI_SIZE
+/// Whether an interface plane is made: an output smaller than the
+/// interface, and a compositor to show it.
+pub fn ui_plane_applies(output: (u32, u32), planes_off: bool) -> bool {
+    !planes_off && output != UI_SIZE
 }
 
 /// The title's video settings, as offsets from them: `uiOverlay` (a byte)
@@ -688,11 +687,10 @@ mod tests {
 
     #[test]
     fn the_interface_plane_only_below_its_size_and_with_the_compositor() {
-        assert!(ui_plane_applies((1920, 1080), true, false));
-        assert!(ui_plane_applies((2560, 1440), true, false));
-        assert!(!ui_plane_applies((1920, 1080), false, false), "off unless asked");
-        assert!(!ui_plane_applies((1920, 1080), true, true), "VICTORY_PLANES=0");
-        assert!(!ui_plane_applies(UI_SIZE, true, false), "4K needs none");
+        assert!(ui_plane_applies((1920, 1080), false));
+        assert!(ui_plane_applies((2560, 1440), false));
+        assert!(!ui_plane_applies((1920, 1080), true), "VICTORY_PLANES=0");
+        assert!(!ui_plane_applies(UI_SIZE, false), "4K needs none");
     }
 
     #[test]

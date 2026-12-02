@@ -188,7 +188,7 @@ pub(super) fn record(
             let n = taken.was.len();
             std::ptr::copy_nonoverlapping(taken.was.as_ptr(), to.add(at), n);
             std::ptr::copy_nonoverlapping(taken.new.as_ptr(), to.add(at + n), n);
-            list.SetComputeRootShaderResourceView(1, shadow.card_gpu());
+            list.SetComputeRootShaderResourceView(1, shadow.buffer.GetGPUVirtualAddress());
             let constants = [taken.at as u32, (n / 4) as u32, at as u32, (at + n) as u32, (i as u64 * ANSWER) as u32];
             list.SetComputeRoot32BitConstants(0, 5, constants.as_ptr().cast(), 0);
             list.Dispatch((n / 4).div_ceil(64) as u32, 1, 1);
@@ -198,8 +198,7 @@ pub(super) fn record(
         let mut seen = std::collections::HashSet::new();
         let done: Vec<D3D12_RESOURCE_BARRIER> = all
             .iter()
-            // (Once a buffer: the windows of the one pool share theirs.)
-            .filter(|(s, _)| seen.insert(s.buffer.as_raw() as usize))
+            .filter(|(s, _)| seen.insert(std::sync::Arc::as_ptr(s) as usize))
             .map(|(s, _)| transition(&s.buffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST))
             .collect();
         list.ResourceBarrier(&done);
@@ -557,12 +556,12 @@ fn look(host: &Host) -> Option<u64> {
             list.SetComputeRootUnorderedAccessView(3, found.GetGPUVirtualAddress());
             let mut bound = 0;
             for (i, (shadow, at, n)) in pieces.iter().enumerate() {
-                let Some((Some(staging), ..)) = shadow.card_sides() else {
+                let Some((staging, ..)) = shadow.card_sides() else {
                     continue;
                 };
                 if bound != shadow.id() {
                     bound = shadow.id();
-                    list.SetComputeRootShaderResourceView(1, shadow.card_gpu());
+                    list.SetComputeRootShaderResourceView(1, shadow.buffer.GetGPUVirtualAddress());
                     list.SetComputeRootShaderResourceView(2, staging.GetGPUVirtualAddress());
                 }
                 let at = *at as u32;
@@ -604,7 +603,7 @@ fn look(host: &Host) -> Option<u64> {
     run(host, |list| {
         for (i, d) in shown.iter().enumerate() {
             // SAFETY: an open list; live buffers, the ranges in them.
-            unsafe { list.CopyBufferRegion(&held, (i * PIECE) as u64, &d.shadow.buffer, d.shadow.card_at(d.at), d.len as u64) };
+            unsafe { list.CopyBufferRegion(&held, (i * PIECE) as u64, &d.shadow.buffer, d.at as u64, d.len as u64) };
         }
     })?;
     let mut by: BTreeMap<(u64, u64), (u64, usize, Vec<String>)> = BTreeMap::new();
@@ -702,8 +701,8 @@ mod tests {
         assert!(known.is_empty());
     }
 
-    /// The tests below want processes of their own with the relay on: each
-    /// `VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_UPCOPY_CHECK=1 cargo
+    /// The tests below want processes of their own (the relay is on in
+    /// them, as everywhere): each `VICTORY_UPCOPY_CHECK=1 cargo
     /// test -p victory-gpu --lib upcheck -- --ignored --test-threads=1
     /// <name>`.
     ///
@@ -731,15 +730,6 @@ mod tests {
                 let section = CreateFileMappingW(-1isize as _, std::ptr::null(), PAGE_READWRITE, 0, len as u32, std::ptr::null());
                 assert!(!section.is_null());
                 MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, len).Value.cast::<u8>()
-            } else if crate::one_pool::arena::on() {
-                // With the one pool: below 2^40 and on a page, as the title's
-                // memory is, so that the buffer may lie in it.
-                static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x31);
-                (0..64)
-                    .map(|_| (NEXT.fetch_add(1, Ordering::Relaxed) << 30) + (32 << 20))
-                    .map(|want| VirtualAlloc(want as *const _, len, MEM_RESERVE | MEM_COMMIT | WRITE_WATCH, PAGE_READWRITE).cast::<u8>())
-                    .find(|base| !base.is_null())
-                    .unwrap_or(std::ptr::null_mut())
             } else {
                 VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_COMMIT | WRITE_WATCH, PAGE_READWRITE).cast::<u8>()
             }
@@ -747,8 +737,7 @@ mod tests {
         assert!(!base.is_null());
         crate::shadow::register(resource, base as u64, len as u64);
         let shadow = crate::shadow::find(base as u64, 64).expect("a copy");
-        assert!(super::super::relay_exact() && super::super::relay_copy(), "set VICTORY_RELAY=2 VICTORY_RELAY_COPY=1");
-        eprintln!("title buffer {base:p}+{len:#x}: a view of the one pool's copy: {}", shadow.in_pool());
+        assert!(super::super::relay(), "wants the relay: VICTORY_LATE_WAIT not 0, no VICTORY_KEEP_SNAPSHOTS");
         // SAFETY: `len` bytes just committed.
         (unsafe { std::slice::from_raw_parts_mut(base, len) }, base as usize, shadow)
     }
@@ -780,7 +769,7 @@ mod tests {
         // SAFETY: the mapping; an open list and live buffers.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
-            list.list.CopyBufferRegion(&shadow.buffer, shadow.card_at(at), &upload, 0, bytes.len() as u64);
+            list.list.CopyBufferRegion(&shadow.buffer, at as u64, &upload, 0, bytes.len() as u64);
             list.list
                 .ResourceBarrier(&[transition(&shadow.buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]);
         }
@@ -791,7 +780,7 @@ mod tests {
     fn card(host: &Host, shadow: &Shadow) -> Vec<u8> {
         let (held, data) = host.shared_buffer(LEN as u64).unwrap();
         // SAFETY: an open list; live buffers.
-        run(host, |list| unsafe { list.CopyBufferRegion(&held, 0, &shadow.buffer, shadow.card_at(0), LEN as u64) }).unwrap();
+        run(host, |list| unsafe { list.CopyBufferRegion(&held, 0, &shadow.buffer, 0, LEN as u64) }).unwrap();
         // SAFETY: the mapping; the copy has run.
         unsafe { std::slice::from_raw_parts(data, LEN) }.to_vec()
     }
@@ -801,7 +790,7 @@ mod tests {
     /// what it found. Without `VICTORY_FETCH_CHECK` title memory keeps what
     /// was in between, and the next refresh of the 64 KiB sends it up.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_FETCH_CHECK=1 and a process of its own"]
+    #[ignore = "wants VICTORY_FETCH_CHECK=1 and a process of its own"]
     fn a_result_caught_in_between_is_put_right() {
         let Some(host) = host() else {
             return;
@@ -853,7 +842,7 @@ mod tests {
     /// not known. The title writes another byte of the piece: it goes up
     /// whole, with title memory's older bytes, and the check says so.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_UPCOPY_CHECK=1 and a process of its own"]
+    #[ignore = "wants VICTORY_UPCOPY_CHECK=1 and a process of its own"]
     fn the_check_finds_an_undeclared_write_undone() {
         let Some(host) = host() else {
             return;
@@ -886,7 +875,7 @@ mod tests {
     /// A shader that writes through views it picks: its buffer is found when
     /// it comes to it in turn, and what it writes from then on is landed.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_PICKED_WRITES=2 VICTORY_PICKED_MB=1 and a process of its own"]
+    #[ignore = "wants VICTORY_PICKED_WRITES=2 VICTORY_PICKED_MB=1 and a process of its own"]
     fn writes_through_picked_views_come_back() {
         let Some(host) = host() else {
             return;
@@ -981,8 +970,8 @@ mod tests {
                 }
                 // SAFETY: an open list; live buffers.
                 unsafe {
-                    list.list.CopyBufferRegion(&out, (v * 256) as u64, &shadow.buffer, shadow.card_at(AT), 256);
-                    list.list.CopyBufferRegion(&out, (768 + v * 256) as u64, &shadow.buffer, shadow.card_at(AT + n - 256), 256);
+                    list.list.CopyBufferRegion(&out, (v * 256) as u64, &shadow.buffer, AT as u64, 256);
+                    list.list.CopyBufferRegion(&out, (768 + v * 256) as u64, &shadow.buffer, (AT + n - 256) as u64, 256);
                 }
                 list.close();
                 host.execute_own(&list);
@@ -1012,7 +1001,7 @@ mod tests {
     /// At submission into a copy with two sides: what goes up to the card side
     /// is the submission's own (`crate::host::send`).
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn each_submission_reads_its_own_copy_on_the_card() {
         each_reads_its_own(LEN, 256, 0x7777, true, false);
     }
@@ -1022,7 +1011,7 @@ mod tests {
     /// it under the submissions in the air: every one of them read the last
     /// one's value, unless `VICTORY_CARD_ALL=1` gives it two sides.)
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_CARD_ALL=1 and a process of its own"]
+    #[ignore = "wants VICTORY_CARD_ALL=1 and a process of its own"]
     fn each_submission_reads_its_own_copy_in_pc_memory() {
         each_reads_its_own(256 << 10, 256, 0x8888, std::env::var_os("VICTORY_CARD_ALL").is_some_and(|v| v == "1"), true);
     }
@@ -1031,7 +1020,7 @@ mod tests {
     /// side, which was done at submission (`place::MOST`): on cards with a
     /// budget of 12 GiB or less every copy under 16 MiB has one side.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_CARD_BUFFERS_MIN_MB=64 and a process of its own"]
+    #[ignore = "wants VICTORY_CARD_BUFFERS_MIN_MB=64 and a process of its own"]
     fn a_big_copy_into_pc_memory_is_read_in_order() {
         each_reads_its_own(12 << 20, 9 << 20, 0x8899, false, true);
     }
@@ -1041,7 +1030,7 @@ mod tests {
         shadow.refresh(list, shadow.span().0 + at as u64, n as u64);
         // SAFETY: an open list; live buffers.
         unsafe {
-            list.list.CopyBufferRegion(out.0, out.1, &shadow.buffer, shadow.card_at(at), n as u64);
+            list.list.CopyBufferRegion(out.0, out.1, &shadow.buffer, at as u64, n as u64);
             list.list
                 .ResourceBarrier(&[transition(&shadow.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
         }
@@ -1186,7 +1175,7 @@ mod tests {
 
     /// Two buffers with two sides.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn copies_stand_where_the_list_has_them_on_the_card() {
         in_order(0x9100, [LEN, LEN, LEN]);
     }
@@ -1194,13 +1183,13 @@ mod tests {
     /// One in the card's memory, one in the PC's (one side without
     /// `VICTORY_CARD_ALL`).
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn copies_stand_where_the_list_has_them_mixed() {
         in_order(0x9200, [LEN, 256 << 10, 256 << 10]);
     }
 
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn copies_stand_where_the_list_has_them_in_pc_memory() {
         in_order(0x9300, [256 << 10, 256 << 10, LEN]);
     }
@@ -1208,7 +1197,7 @@ mod tests {
     /// As the title records it: copy, draw, copy, draw in one list; a source
     /// a shader writes first; a counter copied to zero and counted up.
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn copy_draw_copy_draw() {
         let Some(host) = host() else {
             return;
@@ -1276,7 +1265,7 @@ mod tests {
     /// the end title memory and the card hold what each wrote last. (A byte
     /// is written by flights or by the title, not both at a time.)
     #[test]
-    #[ignore = "wants VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
+    #[ignore = "wants a process of its own"]
     fn declared_writes_beside_the_titles_own_stay() {
         let Some(host) = host() else {
             return;
@@ -1369,111 +1358,5 @@ mod tests {
                 assert_eq!(host.log_messages(), None);
             }
         }
-    }
-
-    /// With the one pool (`VICTORY_ONE_POOL=1`, `crate::one_pool::arena`):
-    /// title memory that is no buffer's gets windows that are views of the
-    /// pool's copy of its GiB, at the memory's place in the pool's buffer. A
-    /// window shows the title's bytes there; a second window over the same
-    /// pages shares the buffer, the place and the copy, so what goes up
-    /// through one is what the other's place holds, with no send of its own.
-    ///
-    /// On the software adapter with `VICTORY_D3D12_WARP=1`.
-    #[test]
-    #[ignore = "wants VICTORY_ONE_POOL=1 VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 and a process of its own"]
-    fn windows_in_the_one_pool_share_their_pages() {
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
-        const WRITE_WATCH: u32 = 0x20_0000;
-        /// Two cells of the windows' grid.
-        const BYTES: usize = 8 << 20;
-        const CELL: usize = 4 << 20;
-        const AT: usize = 3 * 65536 + 512;
-        let Some(host) = host() else {
-            eprintln!("windows in the one pool: not run (no host)");
-            return;
-        };
-        assert!(crate::one_pool::arena::on(), "set VICTORY_ONE_POOL=1");
-        assert!(super::super::relay_exact() && super::super::relay_copy(), "set VICTORY_RELAY=2 VICTORY_RELAY_COPY=1");
-        // Title memory below 2^40 on a cell's line, as the title's is: where
-        // Windows puts memory of its own choosing the pool has no buffer.
-        let base = (0x21..0x80usize)
-            .map(|gib| (gib << 30) + (16 << 20))
-            // SAFETY: memory of our own, never freed; a refused address gives null.
-            .map(|want| unsafe { VirtualAlloc(want as *const _, BYTES, MEM_RESERVE | MEM_COMMIT | WRITE_WATCH, PAGE_READWRITE) }.cast::<u8>())
-            .find(|base| !base.is_null())
-            .expect("memory below 2^40");
-        let start = base as usize;
-        assert_eq!(start % CELL, 0);
-        // SAFETY: `BYTES` bytes just committed.
-        let title = unsafe { std::slice::from_raw_parts_mut(base, BYTES) };
-        for (i, byte) in title.iter_mut().enumerate() {
-            *byte = (i % 251) as u8;
-        }
-        // An ask with a length: the cell's window.
-        let first = crate::shadow::find((start + AT) as u64, 256).expect("a window");
-        assert_eq!(first.span(), (start as u64, CELL as u64));
-        assert!(first.in_pool() && first.carded(), "the window's card side is in the pool");
-        assert_eq!(first.card_at(0), (start % (1 << 30)) as u64, "at its title memory's place in the GiB");
-        let (out, out_data) = host.shared_buffer(1 << 16).unwrap();
-        // SAFETY: a mapping of 64 KiB; read after the copies into it have run.
-        let read = |at: usize| unsafe { std::slice::from_raw_parts(out_data.add(at), 256) }.to_vec();
-        let mut lists = Vec::new();
-        let list = host.new_list().unwrap();
-        read_out(&list, &first, AT, 256, (&out, 0));
-        list.close();
-        host.execute_own(&list);
-        settle_now(WHY_SYNC);
-        lists.push(list);
-        assert_eq!(read(0), title[AT..AT + 256], "the window shows the title's bytes");
-        // An ask without a length from the same cell: a window that reaches
-        // as far as the memory is committed, over the first one's pages.
-        let second = crate::shadow::find((start + 8) as u64, 1).expect("a window");
-        assert!(second.in_pool(), "the second window's card side is in the pool");
-        assert_eq!(second.buffer, first.buffer, "one buffer for the GiB");
-        assert_eq!(second.card_at(AT), first.card_at(AT), "the same bytes of it");
-        eprintln!(
-            "windows in the one pool: the first {:#x?}, the second {:#x?} ({})",
-            first.span(),
-            second.span(),
-            if std::sync::Arc::ptr_eq(&first, &second) { "the same window: nothing shared is shown" } else { "two windows" }
-        );
-        // The title writes; only the second window is brought up to date,
-        // and the first one's place is read as it stands.
-        title[AT..AT + 256].fill(0xa7);
-        let page = (start + AT) as u64 & !0xffff;
-        let list = host.new_list().unwrap();
-        // (The whole page: only a page taken whole is noted as up to date.)
-        second.refresh(&list, page, 1 << 16);
-        read_out(&list, &second, AT, 256, (&out, 256));
-        // SAFETY: an open list; live buffers, the ranges in them.
-        unsafe {
-            list.list.CopyBufferRegion(&out, 512, &first.buffer, first.card_at(AT), 256);
-            list.list
-                .ResourceBarrier(&[transition(&first.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
-        }
-        list.close();
-        host.execute_own(&list);
-        settle_now(WHY_SYNC);
-        lists.push(list);
-        assert_eq!(read(256), [0xa7; 256], "the second window shows what the title wrote");
-        assert_eq!(read(512), [0xa7; 256], "and so does the first one's place: the bytes are there once");
-        // The two are views of one copy: the pool's own of their GiB.
-        assert!(!std::sync::Arc::ptr_eq(&first.state(), &first), "a window in the pool is a view of the pool's copy");
-        assert!(std::sync::Arc::ptr_eq(&first.state(), &second.state()), "one copy for the GiB");
-        assert_eq!(first.state().span().0, start as u64 & !((1 << 30) - 1));
-        // A window in the next cell lies in the same buffer, one cell on.
-        let third = crate::shadow::find((start + CELL + 64) as u64, 64).expect("a window");
-        assert!(third.in_pool());
-        assert_eq!(third.buffer, first.buffer);
-        assert_eq!(third.card_at(0), first.card_at(0) + CELL as u64);
-        let list = host.new_list().unwrap();
-        read_out(&list, &third, 64, 256, (&out, 768));
-        list.close();
-        host.execute_own(&list);
-        settle_now(WHY_SYNC);
-        lists.push(list);
-        assert_eq!(read(768), title[CELL + 64..CELL + 64 + 256]);
-        // With the debug layer (`VICTORY_D3D12_DEBUG=1`, diagnostics).
-        assert_eq!(host.log_messages(), None);
     }
 }

@@ -123,8 +123,6 @@ const KEYED: &[&str] = &[
     "VICTORY_WATER_TILE_APPEND",
     "VICTORY_WATER_LOCAL_PLAIN",
     "VICTORY_WATER_ALL_WRITE",
-    // (constant buffers of tables read as raw bytes through their slots' twins)
-    "VICTORY_ONE_POOL_CONSTANTS",
 ];
 
 /// Since the start: entries of an earlier build of the translator met,

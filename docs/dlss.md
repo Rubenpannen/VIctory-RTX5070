@@ -51,7 +51,7 @@ All are in `SWITCHES.md`; the ones that matter here:
 | `VICTORY_DLSS_MODE` | `quality` | `dlaa`, `quality`, `balanced`, `performance`, `ultraperformance`: the scene at 1, 2/3, 0.58, 1/2, 1/3 of the output |
 | `VICTORY_DLSS_PRESET` | `default` | the DLSS model: `default`, `e`, `f`, `j`, `k`, `l`, `m` |
 | `VICTORY_DLSS_REACTIVE=0` | on | the title's reactive mask not given to DLSS |
-| `VICTORY_FRAMEGEN=1` | off | frame generation; needs DLSS, `VICTORY_THIN=1` (or `VICTORY_ASYNC_SUBMIT=1`), and `VICTORY_UI_PLANE=1` at a `VICTORY_OUTPUT` smaller than 3840x2160 |
+| `VICTORY_FRAMEGEN=1` | off | frame generation; needs DLSS and a `VICTORY_OUTPUT` smaller than 3840x2160 (the interface is then on a plane of its own) |
 | `VICTORY_FRAMEGEN_X` | 2 | frames shown per frame rendered, 2 to 6 |
 | `VICTORY_FRAMEGEN_HUDLESS=0` | on | the scene plane not tagged as the frame without the interface |
 | `VICTORY_FRAMEGEN_ROOM_MB` | 1024 | MiB the texture room line is lowered by while frame generation is ready |
@@ -89,7 +89,7 @@ Diagnostics builds only: `VICTORY_DLSS_JITTER` and `VICTORY_DLSS_MV` (`x,y` mult
 - **Frame generation.** Our device is handed to Streamline, the direct queue and our swap chain
   are made through its proxies (manual hooking: nothing is hooked globally). The depth and
   motion vectors of the last upscaling submitted before a present are tagged for it, on the
-  line's thread. The frame without the interface is the scene plane of `VICTORY_UI_PLANE`; the
+  line's thread. The frame without the interface is the scene plane; the
   interface plane (3840x2160 over a smaller output) is not tagged. A present without a new
   upscaling (menus, loads) switches frame generation off for it. Alt+Enter is not taken by the
   system for the window while frame generation runs.

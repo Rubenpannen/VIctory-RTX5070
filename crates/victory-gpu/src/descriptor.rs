@@ -391,7 +391,7 @@ pub(crate) fn sync_heaps() {
         // since: a shader may pick them by index.
         let before = host.copied_before(frame);
         let of_tables = std::sync::atomic::AtomicU64::new(0);
-        let (pages_a_job, records_a_job) = sync_jobs();
+        let (pages_a_job, records_a_job) = (SYNC_PAGES, SYNC_AT_A_TIME);
         let phase = crate::timeline::span("the heaps' records: those that waited");
         crate::land::each_view(true, before.len().div_ceil(records_a_job), &|n| {
             for &index in before.chunks(records_a_job).nth(n).unwrap_or_default() {
@@ -694,29 +694,6 @@ fn sync_in_place() -> bool {
 #[cfg(windows)]
 static SYNC_JOBS_NS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
-/// Pages and records [`sync_heaps`] gives a thread at a time
-/// (`VICTORY_SYNC_FINE=1`: [`SYNC_PAGES_FINE`] and [`SYNC_AT_A_TIME_FINE`];
-/// otherwise [`SYNC_PAGES`] and [`SYNC_AT_A_TIME`], as before).
-///
-/// A round for a submission finds a dozen pages or so: by eight a job that
-/// was two jobs, on two of the six threads, while the submission waited
-/// for the round (2 to 3.4 ms at a time, run city4).
-#[cfg(windows)]
-fn sync_jobs() -> (usize, usize) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let default_fine = || *ON.get_or_init(|| std::env::var_os("VICTORY_SYNC_FINE").is_some_and(|v| v != "0"));
-    #[cfg(any(feature = "diagnostics", feature = "ab"))]
-    let fine = crate::ab::pick("VICTORY_SYNC_FINE").unwrap_or_else(default_fine);
-    #[cfg(not(any(feature = "diagnostics", feature = "ab")))]
-    let fine = default_fine();
-    if fine { (SYNC_PAGES_FINE, SYNC_AT_A_TIME_FINE) } else { (SYNC_PAGES, SYNC_AT_A_TIME) }
-}
-
-#[cfg(windows)]
-const SYNC_PAGES_FINE: usize = 2;
-
-#[cfg(windows)]
-const SYNC_AT_A_TIME_FINE: usize = 64;
 
 /// Of those mirrored, since the last frame line: no view, a view of an object,
 /// another, a sampler; waited and no draw came.
@@ -743,12 +720,17 @@ struct SyncPart {
 }
 
 /// Pages [`sync_heaps`] gives a thread at a time.
+///
+/// A round for a submission finds a dozen pages or so: by eight a job that
+/// was two jobs, on two of the six threads, while the submission waited
+/// for the round (2 to 3.4 ms at a time, run city4).
 #[cfg(windows)]
-const SYNC_PAGES: usize = 8;
+const SYNC_PAGES: usize = 2;
 
-/// Records [`sync_heaps`] gives a thread at a time.
+/// Records [`sync_heaps`] gives a thread at a time (256 when the pages went
+/// by eight).
 #[cfg(windows)]
-const SYNC_AT_A_TIME: usize = 256;
+const SYNC_AT_A_TIME: usize = 64;
 
 /// Since the last frame line, of [`sync_heaps`]: changed pages of placed
 /// shader-visible heaps looked at, slots on them, slots whose record was
@@ -796,10 +778,9 @@ pub(crate) fn sync_line(frames: f64) {
         return;
     }
     tracing::info!(
-        "the heaps' records' jobs per frame (VICTORY_SYNC_FINE={}, VICTORY_SYNC_IN_PLACE={}): on all threads {:.2} ms reading pages, \
+        "the heaps' records' jobs per frame (VICTORY_SYNC_IN_PLACE={}): on all threads {:.2} ms reading pages, \
          {:.2} comparing (in place: reading too), {:.2} sorting out; writes of slots {:.0} leaving the spans alone (VICTORY_SPANS_QUICK), \
          {:.0} under their lock; {} pages read in place not all there",
-        u8::from(sync_jobs().0 == SYNC_PAGES_FINE),
         u8::from(sync_in_place()),
         jobs[0],
         jobs[1],

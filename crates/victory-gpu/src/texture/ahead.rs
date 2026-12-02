@@ -1,10 +1,11 @@
-//! First uploads of textures picked by index on a copy queue of their own
-//! (`VICTORY_UPLOAD_AHEAD`): read, detiled and copied by threads of ours as
+//! First uploads of textures picked by index on a copy queue of their own:
+//! read, detiled and copied by threads of ours as
 //! soon as the texture pass has made them, and the slots that wait for them
 //! shown when the copy has run. Recorded into the pass's list, as every other
 //! upload is, the copy ran with the frame that needs it, so a slot that shows
-//! its texture only after its upload ([`crate::descriptor::host::show_after`])
-//! was black or grey in that frame, and in the next.
+//! its texture only after its upload
+//! (`crate::descriptor::host::HostHeap::texture_slot_show_after`) was black
+//! or grey in that frame, and in the next.
 //!
 //! Only a texture that no list has used is taken: made in the last second,
 //! in the common state, and never asked for an upload before
@@ -39,15 +40,6 @@ const MOST: u64 = 96 << 20;
 /// Bytes and textures of one submission at most.
 const BATCH: (u64, usize) = (16 << 20, 64);
 
-/// Whether it is on (`VICTORY_UPLOAD_AHEAD`; off).
-pub(crate) fn on() -> bool {
-    #[cfg(any(feature = "diagnostics", feature = "ab"))]
-    if let Some(on) = crate::ab::pick("VICTORY_UPLOAD_AHEAD") {
-        return on;
-    }
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_UPLOAD_AHEAD").is_some_and(|v| v != "0"))
-}
 
 /// An upload on its way.
 pub(crate) struct Job {
@@ -93,10 +85,6 @@ static STATS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 /// Takes the first upload of `resource`'s levels from `first` on, `there` of
 /// whose bytes are mapped (`u64::MAX`: not known). `None`: the list's.
 pub(crate) fn take(resource: This, first: u32, there: u64) -> Option<Taken> {
-    if on() { claim(resource, first, there) } else { None }
-}
-
-fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
     workers()?;
     let turned_down = || {
         STATS[4].fetch_add(1, Relaxed);
@@ -138,7 +126,7 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         LANDED.notify_all();
         return turned_down();
     };
-    if super::no_wait() && super::fill_unlocked() {
+    if super::fill_unlocked() {
         staging.expected.store(if there == u64::MAX { super::mapped_bytes(staging.memory, staging.read) } else { there }, Relaxed);
     }
     let job = Arc::new(Job { staging, copy, asked: std::time::Instant::now(), then: Mutex::new(Some(Vec::new())) });
@@ -156,7 +144,7 @@ pub(crate) fn send(job: &Arc<Job>) {
 /// A list is about to record an upload into `copy`: one on its way here runs
 /// first, and no other is taken after it.
 ///
-/// The wait is for the state, not for the job: [`claim`] marks the texture
+/// The wait is for the state, not for the job: [`take`] marks the texture
 /// on its way before its job exists (the staging buffer is made in between,
 /// under the staging table's lock), and a list that looked for the job then
 /// went on at once and recorded the same upload on the drawing queue while
@@ -341,7 +329,7 @@ fn finish(jobs: Vec<Arc<Job>>, ran: bool) {
         let most = STATS[3].fetch_max(us, Relaxed).max(us);
         if n == 1 || n.is_multiple_of(5000) {
             tracing::info!(
-                "textures uploaded ahead of the lists (VICTORY_UPLOAD_AHEAD=1), since the start: {n}, {} MB, {:.1} ms from the asking until they were there, the longest {:.0}; {} turned down, {} waited for by lists",
+                "textures uploaded ahead of the lists, since the start: {n}, {} MB, {:.1} ms from the asking until they were there, the longest {:.0}; {} turned down, {} waited for by lists",
                 bytes >> 20,
                 all as f64 / n as f64 / 1e3,
                 most as f64 / 1e3,
@@ -372,7 +360,7 @@ pub(crate) fn fresh() -> AtomicU8 {
 mod tests {
     use super::*;
 
-    /// A list that records an upload of a texture while [`claim`] is still
+    /// A list that records an upload of a texture while [`take`] is still
     /// making its job (here: held at the staging table's lock, where it makes
     /// the staging buffer) waits until the copy queue has run it (from
     /// Belobug/VIctory-Belobug-AMD#536, MamaLeVrai).
@@ -397,7 +385,7 @@ mod tests {
         }
         let held = super::super::STAGING.lock().unwrap_or_else(|e| e.into_inner());
         let raw = texture as usize;
-        let taker = std::thread::spawn(move || match claim(raw as This, 0, u64::MAX) {
+        let taker = std::thread::spawn(move || match take(raw as This, 0, u64::MAX) {
             Some(Taken::New(job)) => {
                 send(&job);
                 true
@@ -446,17 +434,17 @@ mod tests {
             return;
         }
         assert!(!there(texture));
-        let Some(Taken::New(job)) = claim(texture, 0, u64::MAX) else { panic!("not taken") };
+        let Some(Taken::New(job)) = take(texture, 0, u64::MAX) else { panic!("not taken") };
         let (told, heard) = std::sync::mpsc::channel();
         let also = told.clone();
-        let Some(Taken::Known(same)) = claim(texture, 0, u64::MAX) else { panic!("not known") };
+        let Some(Taken::Known(same)) = take(texture, 0, u64::MAX) else { panic!("not known") };
         assert!(Arc::ptr_eq(&job, &same));
         job.then(move || told.send(1).unwrap());
         same.then(move || also.send(2).unwrap());
         send(&job);
         let wait = std::time::Duration::from_secs(20);
         assert_eq!((heard.recv_timeout(wait), heard.recv_timeout(wait)), (Ok(1), Ok(2)));
-        assert!(there(texture) && claim(texture, 0, u64::MAX).is_none());
+        assert!(there(texture) && take(texture, 0, u64::MAX).is_none());
         // Level 0 as the card has it, and as the layout says.
         let layout = crate::resource::texture_memory(texture)
             .and_then(|(_, d)| crate::resource::texture_layout(&d).map(|t| t.planes[0].layout.clone()))
