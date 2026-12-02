@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 
+// (Hash maps with a multiply hasher, where they used SipHash: from
+// ProjectLeonida/mandy b6ab4c745, bobcatchris.)
 use crate::fxhash::FxHashMap;
 
 pub mod census;

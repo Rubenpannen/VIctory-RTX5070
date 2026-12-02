@@ -1243,9 +1243,9 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
 }
 
 /// [`map_alias`] of many ranges, in order: the caller alone, a page after
-/// the other.
+/// the other. Each range is counted where the mapping copies are, by
+/// [`map_alias`] itself (counted here too, a batch of n was n + 1 copies).
 pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
-    let _costed = Costed::begin(None);
     lift_thread();
     ranges.iter().all(|&(to, from, len)| map_alias(to, from, len))
 }

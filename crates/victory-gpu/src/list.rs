@@ -1034,6 +1034,9 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             crate::texture::card_writes(list, dst, to, None);
             crate::texture::host_written(dst);
             list.note_host_write(dst as usize);
+            // A copy into the phone camera's photo target reaches title
+            // memory as a draw into it does ([`crate::texback`]).
+            list.render_target_written(dst);
             if same {
                 SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 static ONCE: std::sync::Once = std::sync::Once::new();
@@ -1238,6 +1241,9 @@ extern "system" fn copy_texture_region(
         crate::texture::card_writes(list, dst.resource, to, Some(dst.footprint.offset as u32));
         crate::texture::host_written(dst.resource);
         list.note_host_write(dst.resource as usize);
+        // A copy into the phone camera's photo target reaches title memory
+        // as a draw into it does ([`crate::texback`]).
+        list.render_target_written(dst.resource);
         if same {
             SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return;
@@ -1400,6 +1406,9 @@ extern "system" fn resolve(
         ensure_state(list, src, RESOLVE_SOURCE);
         crate::texture::host_written(dst);
         list.note_host_write(dst as usize);
+        // A resolve into the phone camera's photo target reaches title
+        // memory as a draw into it does ([`crate::texback`]).
+        list.render_target_written(dst);
         #[cfg(feature = "diagnostics")]
         list.note_op(|| format!("resolve {src:?} to {dst:?} format {format}"));
         // SAFETY: an open list and live textures; the region is inside both.

@@ -1390,9 +1390,6 @@ impl State {
                 continue;
             };
             self.targets.push(record.resource as usize);
-            // The phone camera's photo is drawn, and the title's CPU encodes
-            // it from title memory ([`crate::texback`]).
-            list.render_target_written(record.resource);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
             let desc = record.desc();
@@ -1757,6 +1754,11 @@ impl State {
         const RENDER_TARGET: u32 = 0x4;
         for &t in &self.targets {
             crate::list::ensure_state(list, t as This, RENDER_TARGET);
+            // The phone camera's photo is drawn here, and the title's CPU
+            // encodes it from title memory ([`crate::texback`]). (At the
+            // draw, not when the targets are set: a list that only binds it
+            // has nothing to copy back.)
+            list.render_target_written(t as This);
         }
         if self.depth != 0 {
             // A depth texture shaders also write: what they wrote, first.

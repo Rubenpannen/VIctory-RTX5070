@@ -30,7 +30,8 @@
 //! Which passes run is `emit::shader_opt()` (`VICTORY_SHADER_OPT`), part of
 //! the translation and so of the shader cache's key.
 
-
+// (Hash maps with a multiply hasher, where they used SipHash: from
+// ProjectLeonida/mandy b6ab4c745, bobcatchris.)
 use crate::fxhash::FxHashMap;
 
 use super::{

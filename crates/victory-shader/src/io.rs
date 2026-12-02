@@ -32,6 +32,8 @@
 //! (`s_sendmsg` GS_ALLOC_REQ, m0 = vertices | primitives << 12).
 
 use crate::ShaderError;
+// (Hash maps with a multiply hasher, where they used SipHash: from
+// ProjectLeonida/mandy b6ab4c745, bobcatchris.)
 use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::gfx10::{Fields, Operand};
 use crate::ir::{Exit, Inst, Program, Reg, Value, operand_reads};

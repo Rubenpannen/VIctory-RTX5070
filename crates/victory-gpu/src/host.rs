@@ -8355,10 +8355,11 @@ impl HostList {
         crate::texback::want(&mut self.deferred().back_wanted, resource);
     }
 
-    /// A draw into or a clear of title render target `resource`: if it is the
-    /// phone camera's photo target ([`crate::texback::render_target_wanted`]),
-    /// the list copies it when it closes, as one a shader writes through
-    /// unordered access. (From lobomfz/VIctory-xmem cca86c9, Spel0.)
+    /// A draw into, a clear of, or a copy or resolve into title texture
+    /// `resource`: if it is the phone camera's photo target
+    /// ([`crate::texback::render_target_wanted`]), the list copies it when it
+    /// closes, as one a shader writes through unordered access. (From
+    /// lobomfz/VIctory-xmem cca86c9, Spel0; there at the draws and clears.)
     pub(crate) fn render_target_written(&self, resource: crate::object::This) {
         if crate::texback::render_target_wanted(resource) {
             crate::texback::want(&mut self.deferred().back_wanted, resource);

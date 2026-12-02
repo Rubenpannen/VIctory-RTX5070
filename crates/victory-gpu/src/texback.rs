@@ -13,8 +13,9 @@
 //! For textures of the kinds in `VICTORY_TEXTURE_BACK` (comma-separated
 //! `<width>x<height>f<format>`; unset or `1`: the four water formats found by
 //! the upstream trace and the photo target; `0`: none), a list in which
-//! shaders write one, or which draws into or clears the photo target
-//! ([`render_target_wanted`]), copies it into a read-back buffer of ours when
+//! shaders write one, or which draws, clears, copies or resolves into the
+//! photo target ([`render_target_wanted`]; of the photo's kind no other
+//! texture), copies it into a read-back buffer of ours when
 //! it closes, and once the list has run the texels are tiled into the
 //! texture's title memory in the console's layout, as the console's GPU would
 //! have left them.
@@ -57,22 +58,27 @@ fn kinds() -> &'static [(u64, u32, u32)] {
     })
 }
 
-/// Whether title texture `resource` is of a kind copied back.
+/// The kind of the phone camera's photo target (960x536 RGBA8).
+const PHOTO: (u64, u32, u32) = (960, 536, 28);
+
+/// Whether title texture `resource`, which a shader writes through unordered
+/// access, is of a kind copied back. Of the photo's kind only the photo
+/// target itself ([`render_target_wanted`]): any other 960x536 RGBA8 texture
+/// a compute pass writes would be read back with every list that writes it.
 pub(crate) fn wanted(resource: This) -> bool {
     let kinds = kinds();
     !kinds.is_empty()
-        && crate::resource::texture_kind(resource).is_some_and(|k| kinds.contains(&k))
+        && crate::resource::texture_kind(resource)
+            .is_some_and(|k| kinds.contains(&k) && (k != PHOTO || render_target_wanted(resource)))
 }
 
-/// Whether title render target `resource` is the phone camera's photo target:
-/// a single-sample, one-level, linear RGBA8 texture of 960x536, which the
+/// Whether title texture `resource` is the phone camera's photo target: a
+/// single-sample, one-level, linear RGBA8 texture of 960x536, which the
 /// title draws the photo into before its CPU encodes it from title memory.
 /// Only that one: copying every drawn target of a listed kind back would cost
 /// a read-back for each list that draws into one.
 pub(crate) fn render_target_wanted(resource: This) -> bool {
-    const PHOTO: (u64, u32, u32) = (960, 536, 28);
-    kinds().contains(&PHOTO)
-        && crate::resource::linear_render_target_kind(resource) == Some(PHOTO)
+    kinds().contains(&PHOTO) && crate::resource::linear_render_target_kind(resource) == Some(PHOTO)
 }
 
 /// An outstanding write to a specific allocation. Mapping and resource

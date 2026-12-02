@@ -130,7 +130,10 @@ if (kind <= 1) {
     uint was;
     budget.InterlockedMax(4, g.x, was);
     budget.InterlockedAdd(8, min(g.x, 1u << 24), was);
-    g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));
+    // (n, 0, 0) runs as (n, 1, 1), as in the clamp (`super`; from
+    // lobomfz/VIctory-xmem 39a15b3, zeex64, after ReVIctory f165475).
+    bool one = g.x > 0;
+    g = uint3(min(g.x, 65535u), one ? 1u : min(g.y, 1u), one ? 1u : min(g.z, 1u));
     cost = g.x * g.y * g.z * 128u;
     groups = g;
 }
