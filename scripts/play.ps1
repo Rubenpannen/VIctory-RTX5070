@@ -17,7 +17,9 @@
 # -More        other settings: -More @{VICTORY_PANEL='1'}
 # -Log          also write the whole log to <data_dir>\logs\play-<date>-<time>.log (data_dir from
 #               victory.toml or VICTORY_DATA_DIR); -LogFile <path> writes it there instead. The log
-#               holds the title's data, so it may not be inside this repository .
+#               holds the title's data, so it may not be inside this repository . With either, a
+#               diagnostics build also writes the textures shown late to
+#               <data_dir>\logs\textures-<date>-<time>Z.csv (VICTORY_TEXTURE_MISS=1000).
 # -NoSaved      leave out what the F1 settings menu saved
 #
 # Saved settings: what the in-game F1 menu saved, <data_dir>\victory-settings.txt (one
@@ -208,6 +210,10 @@ if ($saved.Count) {
     $kept = if ($overruled.Count) { "; the command line's kept over $($overruled -join ', ')" } else { '' }
     Write-Host "Saved settings (F1 menu, $savedFile): $($applied -join ', ')$kept. -NoSaved: without them."
 }
+# A run whose log is kept is one that is looked at afterwards: a diagnostics build then also writes
+# the file of the textures shown late or not at all, beside the log (lines for waits of a second
+# and more). -More @{VICTORY_TEXTURE_MISS=''} leaves it out, another number there sets the wait.
+if ($Log -or $LogFile) { $settings.VICTORY_TEXTURE_MISS = '1000' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
 $victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"
