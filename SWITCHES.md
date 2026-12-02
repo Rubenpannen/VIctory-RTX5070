@@ -262,6 +262,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_MAPPED_BY_VIEWS` | Asks the runtime's own views of physical pages how much title memory is mapped before asking Windows. | on | 0 = off; anything else or unset = on |
 | `VICTORY_MAP_LEAN` | Makes a mapping change ask the host only for what it needs, skipping redundant splits and commits. | on | 0 = off; anything else or unset = on |
 | `VICTORY_MASKED_PATCH` | Lets a copy's page whose title bytes sit under shader writes be patched with more copies of its own. | off | set to anything except 0 = on; unset or 0 = off |
+| `VICTORY_MEMDIFF` | F8 copies the title's writable sections as group A, F9 as group B; after each copy the bytes that are steady within each group and differ between them are listed in `memdiff\<run>\diff.txt` under the data folder, beside the copies (to find a flag such as the one that greys out Save in missions). *Diagnostics build only.* | off | 1 = on; unset/other = off |
 | `VICTORY_MEMORY_CARD_MB` | Caps how much of the card's own memory holds side copies that shaders see. | 4096 | &lt;megabytes, integer> |
 | `VICTORY_MEMORY_CATEGORIES` | Logs a periodic line showing where submission copies of title memory go, by category. *Diagnostics build only.* | off | set to anything except 0 = on; unset or 0 = off |
 | `VICTORY_MEMORY_DUMP` | Writes the card's memory arenas to files in the named folder when a file named go appears there. *Diagnostics build only.* | off | &lt;folder path>; a file named go there triggers the dump |

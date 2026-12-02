@@ -351,6 +351,22 @@ fn diagnostics(image: &victory_loader::LoadedImage, cfg: &victory_core::Config) 
     victory_hle::modules::audio::capture::start();
     watch(image.base(), image.info().size_of_image as usize);
     poke(image.base(), image.info().size_of_image as usize);
+    // Debugging aid: `VICTORY_MEMDIFF=1` copies the title's writable
+    // sections on F8 and F9 and lists the bytes that tell the two groups
+    // apart, in the data folder (`victory_loader::memdiff`).
+    const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
+    let writable = image
+        .info()
+        .sections
+        .iter()
+        .filter(|s| s.characteristics & IMAGE_SCN_MEM_WRITE != 0)
+        .map(|s| victory_loader::memdiff::Region {
+            name: s.name.clone(),
+            rva: s.rva as usize,
+            len: s.virtual_size as usize,
+        })
+        .collect();
+    victory_loader::memdiff::memdiff_on_keys(image.base(), writable, cfg.data_dir.join("memdiff"));
     // Debugging aid: `VICTORY_CRASH_SAVE=<rva>:<len>,...` (hex) writes those
     // title ranges to `crash-<rva>.bin` in the cache dir on a crash.
     let size = image.info().size_of_image as usize;

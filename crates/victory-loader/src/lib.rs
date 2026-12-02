@@ -34,6 +34,8 @@ pub mod stubs {
     pub use crate::console_insn::{STUBS_LEN, jump, near};
 }
 #[cfg(all(windows, feature = "diagnostics"))]
+pub mod memdiff;
+#[cfg(all(windows, feature = "diagnostics"))]
 mod profile;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod stacks;
