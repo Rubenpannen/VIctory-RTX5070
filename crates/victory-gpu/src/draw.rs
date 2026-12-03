@@ -2149,6 +2149,24 @@ impl State {
                     }
                     continue;
                 }
+                if slot == victory_shader::emit::SLOT_LOOP_CUTS {
+                    // Ours: where shaders count the lanes cut at a loop's limit
+                    // (`VICTORY_LOOP_CUTS=1`, `crate::loopcuts`). Without the buffer the
+                    // draw is dropped: its shaders would write through an unset root view.
+                    let Some(gpu) = crate::loopcuts::gpu() else {
+                        once!("no buffer for the loops' cuts (VICTORY_LOOP_CUTS=1): the draw is dropped");
+                        return false;
+                    };
+                    // SAFETY: an open list; the buffer lives as long as the process.
+                    unsafe {
+                        if compute {
+                            l.SetComputeRootUnorderedAccessView(param, gpu);
+                        } else {
+                            l.SetGraphicsRootUnorderedAccessView(param, gpu);
+                        }
+                    }
+                    continue;
+                }
                 let address = match self.roots_ref(compute).get(usize::from(slot)) {
                     Some(&Root::View(address)) => Some(address),
                     _ => {

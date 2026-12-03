@@ -86,6 +86,19 @@ pub const SLOT_STRIDES_BYTES: u32 = VIEW_ADDRESSES + SLOT_STRIDES_COUNT * 8;
 pub const SLOT_MEMORY: u8 = 254;
 /// See [`SLOT_MEMORY`].
 pub const SLOT_FAULTS: u8 = 253;
+/// The root UAV `u<SLOT_LOOP_CUTS>` in [`ROOT_CBV_SPACE`] of a shader translated with
+/// `VICTORY_LOOP_CUTS=1` ([`super::loop_cuts`]) that has a loop closed by a plain jump: a raw
+/// buffer of [`LOOP_CUT_CELLS`] cells of four dwords the host keeps and reads. A lane that
+/// leaves the program at the iteration limit (`lower.rs` `abort_block`; in a pixel program
+/// the pixel is discarded) adds 1 to dword 2 of the cell of its shader, number
+/// `hash % LOOP_CUT_CELLS` of the container's hash as run logs name it (its first 16 hex
+/// digits, [`super::with_program`]), and writes that hash's low and high 32 bits to dwords 0
+/// and 1 and its stage to dword 3 (0 vertex, 1 pixel, 2 compute, 3 mesh, 4 geometry).
+/// shortcut: two shaders whose hashes fall in one cell count together; the cell names the
+/// one that wrote last.
+pub const SLOT_LOOP_CUTS: u8 = 252;
+/// Cells of the [`SLOT_LOOP_CUTS`] buffer (16 bytes each).
+pub const LOOP_CUT_CELLS: u32 = 4096;
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
 pub const MEMORY_PAGES: u32 = 1 << 21;
 /// In a directory entry's first dword: shaders do not store there by address

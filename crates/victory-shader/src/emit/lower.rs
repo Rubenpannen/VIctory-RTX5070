@@ -14325,6 +14325,53 @@ impl<'a> Lower<'a> {
             return a;
         }
         let a = self.s.m.new_block();
+        if super::loop_cuts() {
+            // (`VICTORY_LOOP_CUTS=1`: counted for the host's log, before the discard, after
+            // which a pixel's writes are dropped)
+            use super::shader::{LOOP_CUT_CELLS, SLOT_LOOP_CUTS};
+            let number = super::program_number();
+            let cell = (number % u64::from(LOOP_CUT_CELLS)) as u32 * 16;
+            let stage = if self.s.pixel {
+                1
+            } else if self.s.mesh.is_some() {
+                3
+            } else if self.s.geometry.is_some() {
+                4
+            } else if self.s.threads.is_some() {
+                2
+            } else {
+                0
+            };
+            let h = self.s.root_uav_handle(SLOT_LOOP_CUTS);
+            let (i32t, void) = (self.s.t.i32, self.s.t.void);
+            let iu = self.s.m.undef(i32t);
+            let at = self.s.m.i32(cell);
+            let words = [number as u32, (number >> 32) as u32];
+            let (lo, hi) = (self.s.m.i32(words[0]), self.s.m.i32(words[1]));
+            let (both, align) = (self.s.m.i8(3), self.s.m.i32(4));
+            self.s.op(
+                a,
+                "rawBufferStore.i32",
+                Attr::NoUnwind,
+                void,
+                140,
+                &[h, at, iu, lo, hi, iu, iu, both, align],
+            );
+            let at = self.s.m.i32(cell + 8);
+            let (add, one) = (self.s.m.i32(0), self.s.m.i32(1));
+            self.s.op(a, "atomicBinOp.i32", Attr::NoUnwind, i32t, 78, &[h, add, at, iu, iu, one]);
+            let at = self.s.m.i32(cell + 12);
+            let stage = self.s.m.i32(stage);
+            let first = self.s.m.i8(1);
+            self.s.op(
+                a,
+                "rawBufferStore.i32",
+                Attr::NoUnwind,
+                void,
+                140,
+                &[h, at, iu, stage, iu, iu, iu, first, align],
+            );
+        }
         if self.s.pixel {
             let t = self.s.m.bool(true);
             self.s

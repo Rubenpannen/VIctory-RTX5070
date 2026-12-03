@@ -143,6 +143,7 @@ fn lowered_counted(
         root_uavs: lowered.root_uavs,
         root_indexed_views: res.root_indexed_views,
         half_views: Vec::new(),
+        inexact: Vec::new(),
     })
 }
 
@@ -283,6 +284,7 @@ fn on_64_lanes(native: &NativeProgram, p: &ir::Program) -> HostShader {
         root_uavs: lowered.root_uavs,
         root_indexed_views: res.root_indexed_views,
         half_views: Vec::new(),
+        inexact: Vec::new(),
     };
     if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
         let mut copy = shader.dxil.clone();
@@ -598,7 +600,7 @@ fn a_wave_or_inside(skip: u32, name: &str) {
 /// read stores it to dword 0 of the raw UAV. Per lane that needs 64-lane waves (an LDS read
 /// and write in one lane-branch region), which a host of 32-lane waves refuses; with the
 /// branches the lowering names taken wave-wide it is two host waves of 32, which meet before
-/// each LDS access (`emit`'s last resort, [`super::widen`]).
+/// each LDS access (`emit`'s wave-wide form before the approximate ones, [`super::widen`]).
 #[test]
 fn an_lds_counter_inside_a_lane_branch_is_two_host_waves_with_the_branches_wave_wide() {
     let words = [
@@ -1764,6 +1766,7 @@ fn partial_dispatch_with_a_cross_half_wave_op_runs_in_32_lane_waves() {
         root_uavs: lowered.root_uavs,
         root_indexed_views: res.root_indexed_views.clone(),
         half_views: Vec::new(),
+        inexact: Vec::new(),
     };
     if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
         v.validate(&mut shader.dxil.clone()).unwrap_or_else(|e| panic!("DXIL validation: {e}"));

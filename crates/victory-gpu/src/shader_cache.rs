@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The encoding of entries ([`encode`]), part of the key.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 use victory_pipeline::{Cache, Converter};
 use victory_shader::emit::{HostShader, StaticSampler, UserData};
@@ -156,6 +156,8 @@ fn build() -> [u8; 32] {
         };
         bytes.extend_from_slice(&FORMAT.to_le_bytes());
         bytes.extend_from_slice(&limit.to_le_bytes());
+        // Whether lanes cut at the limit are counted for the log (`VICTORY_LOOP_CUTS`).
+        bytes.push(u8::from(victory_shader::emit::loop_cuts()));
         // Which group barriers wait is part of the translation too.
         bytes.push(victory_shader::emit::group_sync());
         // So are the switches that pick the form of a wave64 program:
@@ -421,6 +423,11 @@ fn encode(s: &HostShader, source: &str) -> Vec<u8> {
         word(&mut out, u32::from(slot));
         word(&mut out, dword);
     }
+    word(&mut out, s.inexact.len() as u32);
+    for note in &s.inexact {
+        word(&mut out, note.len() as u32);
+        out.extend(note.as_bytes());
+    }
     out
 }
 
@@ -496,6 +503,11 @@ fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
     for _ in 0..n {
         half_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
+    let n = r.word()? as usize;
+    let mut inexact = Vec::with_capacity(n.min(16));
+    for _ in 0..n {
+        inexact.push(String::from_utf8(r.list()?).ok()?);
+    }
     r.0.is_empty().then_some((
         HostShader {
         stage,
@@ -508,6 +520,7 @@ fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
         root_uavs,
         root_indexed_views,
         half_views,
+        inexact,
         },
         made_by,
     ))
@@ -523,11 +536,12 @@ mod tests {
     /// served translations cached with another value of it.
     #[test]
     fn every_translator_switch_is_keyed_or_changes_nothing() {
-        // In the key through `loop_limit`, `group_sync`, `shader_opt`
+        // In the key through `loop_limit`, `loop_cuts`, `group_sync`, `shader_opt`
         // and `host_settings` (the adapter picked by
         // `VICTORY_D3D12_ADAPTER` by what it tells).
         const KEYED_OTHERWISE: &[&str] = &[
             "VICTORY_SHADER_LOOP_LIMIT",
+            "VICTORY_LOOP_CUTS",
             "VICTORY_GROUP_SYNC",
             "VICTORY_SHADER_OPT",
             "VICTORY_DISPATCH_SPLIT",
@@ -592,6 +606,7 @@ mod tests {
                 shift: 5,
             }],
             half_views: vec![(0, 8), (4, 0)],
+            inexact: vec!["half-wave results".into()],
         }
     }
 

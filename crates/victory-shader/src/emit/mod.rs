@@ -125,7 +125,7 @@ pub use sampler::StaticSampler;
 pub use lower::{host_settings, set_host_max_wave, set_thread_max_wave};
 pub use rect::rect_list_gs;
 pub use shader::{
-    LAUNCH_SPACE, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
+    LAUNCH_SPACE, LOOP_CUT_CELLS, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_LOOP_CUTS, SLOT_MEMORY, SLOT_STRIDES,
     SLOT_STRIDES_BYTES, SLOT_STRIDES_COUNT, VIEW_ADDRESSES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_GROUP_BASE, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
     mesh_payload_bytes, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
@@ -151,6 +151,28 @@ pub fn loop_limit() -> u32 {
             lower::LOOP_LIMIT
         }
     })
+}
+
+/// `VICTORY_LOOP_CUTS=1` (diagnostics builds only; unset or anything else: off): a lane
+/// that leaves the program at the iteration limit ([`loop_limit`]; a pixel is discarded
+/// there) is counted on the card, in a buffer the host reads and names in the run's log by
+/// the shader's hash ([`SLOT_LOOP_CUTS`]), so that the loops cut short can be found and
+/// their limit or their cause fixed. A loop closed by a branch that is left at the limit and
+/// goes on after it is not counted. Costs a root view in every shader with such a loop, and
+/// a pixel shader that writes one may lose the card's early depth test: a setting for runs
+/// that look for cuts, not for play. Part of the translation: the shader cache keys on it
+/// (`victory-gpu`'s does).
+pub fn loop_cuts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        cfg!(feature = "diagnostics") && std::env::var("VICTORY_LOOP_CUTS").is_ok_and(|v| v.trim() == "1")
+    })
+}
+
+/// The container being translated ([`with_program`]) as a number: its hash's first 16 hex
+/// digits (0: not told).
+pub(crate) fn program_number() -> u64 {
+    PROGRAM.with_borrow(|p| u64::from_str_radix(p.get(..16).unwrap_or(p.as_str()), 16).unwrap_or(0))
 }
 
 /// Whether a pixel shader's helper lane reads its own value where the console reads the first
@@ -339,6 +361,11 @@ pub struct HostShader {
     /// descriptor picked at run time keeps the float path (its slot, and so
     /// its format, is known only then).
     pub half_views: Vec<(u8, u32)>,
+    /// Where the translation is known to compute other values than the console would, one
+    /// sentence each (empty: nowhere known). A translation that approximates is still used
+    /// (its effect drawn half right rather than not at all), and cached like any other, so
+    /// the run's log names it every run (`victory-gpu`'s `pipeline`), from the cache too.
+    pub inexact: Vec<String>,
 }
 
 impl HostShader {
@@ -513,15 +540,22 @@ pub fn emit(
     let again = emit_once(c, native, p, st, io, res);
     LOOPS_OFF.set(was);
     match again {
-        Ok(shader) => {
+        Ok(mut shader) => {
             if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
                 eprintln!("WAVE-LOOPS left out: the program translates without them");
             }
+            shader.inexact.push(LOOPS_PER_LANE.to_owned() + " (it translates only without VICTORY_LOOPS_WAVE)");
             Ok(shader)
         }
         Err(_) => first,
     }
 }
+
+/// [`HostShader::inexact`] of a program whose loops' exits stay per lane where
+/// `VICTORY_LOOPS_WAVE` asks for them per host wave ([`emit_program`]).
+const LOOPS_PER_LANE: &str = "the exits of its loops are per lane: on NVIDIA the lanes that left a loop early \
+     can run on as a wave of their own, and cross-lane code behind the loop (a ballot, a first-lane read, an \
+     exchange between the halves of a console wave) then sees part of the wave";
 
 /// The programs `VICTORY_LDS_BOUNDS=1` (`lower/lds.rs`) is not applied to unless
 /// `VICTORY_LDS_BOUNDS_EXEMPT` says otherwise ([`lds_bounds_exempt`]), each by the first 16
@@ -609,6 +643,20 @@ fn lds_bounds_exempt() -> bool {
     PROGRAM.with_borrow(|p| !p.is_empty() && list.iter().any(|h| p.starts_with(h.as_str())))
 }
 
+/// Programs whose per-lane branches taken wave-wide ([`widen`]) lost the card, each by the
+/// first 16 hex digits of its container's BLAKE3 ([`with_program`]): the particle light
+/// atlas's `ptfx_CS_lightAtlas_Sprite` (`2561af9577c47289`; runs 121-124 with
+/// `VICTORY_WAVE_WIDE=1`, and the cold-cache run of 2026-12-03 15:25 with the wave-wide form
+/// before the approximate ones) and `_Trail` (`c06aa62112ffba4c`; runs 121-124). Why is not
+/// known. Unless `VICTORY_WAVE_WIDE=1` asks for every program to be widened, they take the
+/// approximate local waves ([`emit_once`]), as they did before.
+const WIDE_HANGS: [&str; 2] = ["2561af9577c47289", "c06aa62112ffba4c"];
+
+/// Whether the program being translated ([`with_program`]) is one of [`WIDE_HANGS`].
+fn wide_hangs() -> bool {
+    PROGRAM.with_borrow(|p| WIDE_HANGS.iter().any(|h| p.starts_with(h)))
+}
+
 thread_local! {
     /// [`emit`]'s second try: [`loops_wave`] off.
     static LOOPS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -660,8 +708,9 @@ fn emit_once(
         let local_on = std::env::var_os("VICTORY_WAVE_LOCAL").is_none_or(|v| v != "0");
         // Where the wave operations are the allocation idiom
         // ([`lower::wave_local`]) that is exact. Other programs are taken
-        // the same way last of all, each half-wave giving its own results
-        // (approximate: a tile-wide result becomes two half-tile ones);
+        // the same way last of all (after the wave-wide form), each half-wave
+        // giving its own results (approximate: a tile-wide result becomes two
+        // half-tile ones; the run's log names them, [`HostShader::inexact`]);
         // `VICTORY_WAVE_LOCAL=idiom` refuses those instead (`any`: as unset).
         // Refusing them all drops the title's character shadows (blocky
         // patches on skin, 2026-11-26); taking them all lost the card in one
@@ -720,10 +769,12 @@ fn emit_once(
         // `_Tiled_LocalLights`): groups of 64 (one console wave), an LDS read
         // and write in one lane-branch region. Widened they translate (4 and 7 branches taken
         // wave-wide); VIctory-NVIDIA found no other form that did, their dispatches dropped
-        // and no volumetric light or fog on NVIDIA. (Without this, here the approximate local
-        // waves or the last resort below may take them; `VICTORY_WAVE_WHY` tells which.)
-        // Off by default until a run here has shown which form they take now (`VICTORY_WAVE_WHY`);
-        // not with `VICTORY_WAVE_WIDE` set either way.
+        // and no volumetric light or fog on NVIDIA. Now that the wave-wide form below comes
+        // before any approximate one for every program (but [`WIDE_HANGS`]) with
+        // `VICTORY_WAVE_WIDE` unset, these programs take that very form without the switch too
+        // (groups of 64: the same translation), so it changes nothing they take; it is still
+        // read and keyed, so that a run that sets it keeps its cache. Not with
+        // `VICTORY_WAVE_WIDE` set either way (`0` turns both forms off).
         // (From VIctory-NVIDIA eeb17cc, readmet3xt-lab.)
         // The same switch takes four more programs of that shape this way, refused on RTX
         // cards ("no wave32 lowering", pipeline hashes 5e3dd99e0f067aee, ae0deeafe219c15c,
@@ -798,6 +849,46 @@ fn emit_once(
                         }
                     }
                 }
+                // Then the per-lane branches taken wave-wide ([`widen`]) even with
+                // `VICTORY_WAVE_WIDE` unset, before any approximate form: groups of one console
+                // wave whose shared memory is read and written where not every lane runs
+                // (counters set by one lane, then `ds_min`/`ds_max`/`ds_add` by the others, then
+                // read; no barrier, the console wave runs in step). Groups of several console
+                // waves too, whose host waves then meet in pairs, each console wave's two alone
+                // ([`lower::with_pair_meetings`]): the VFX heaps' defragmentation and the
+                // projected-decal trails (`CS_DefragHeap_ComputeRelocations`, a loop in which
+                // thread 63 moves a counter and `v_readlane ..., 63` carries the wave's state to
+                // the next round; four programs). No program that translated otherwise is
+                // touched (those of runs 121-124 among them).
+                // This was the last resort, after the approximate local waves below; of the 19
+                // programs of the cold-cache run of 2026-12-03 that took an approximate form, 18
+                // translate exactly this way (validated, their pipelines made on an RTX 5070):
+                // the lens flares' `CS_ScanMip0`-`3`, the irradiance cache's shading and SH,
+                // `CS_ClusterLightsWorldSpace`, `CS_GenerateShaderBinOffsets`, the projected
+                // decals' `CS_ProjDecalResolve_Vectorized`, the fire's, the hair's shadow mask,
+                // ... Among them `ptfx_CS_lightAtlas_Sprite` and `_Trail`, which lost the card
+                // with `VICTORY_WAVE_WIDE=1` in runs 121-124 (and `_Sprite` with every program
+                // taken approximately, 2026-11-26): `VICTORY_WAVE_WIDE=0` leaves this out, as
+                // before the last resort was added.
+                // `_Sprite` lost the card in this form again in the first run with it
+                // (2026-12-03 15:25, DXGI_ERROR_DEVICE_HUNG, the hung command one of its
+                // indirect dispatches): the two are left out ([`WIDE_HANGS`]) and take the
+                // approximate form they ran with before.
+                if !wide_on && wide_option.as_ref().is_none_or(|v| v != "0") && !wide_hangs() {
+                    let bases = [
+                        deep.as_ref().map(|f| &f.0),
+                        forms[1].1.as_ref().map(|f| &f.0),
+                        forms[0].1.as_ref().map(|f| &f.0),
+                        Some(p),
+                    ];
+                    if let Some(base) = bases.into_iter().flatten().next() {
+                        let again = widen(c, native, base, why, false, true);
+                        report("wave-wide branches (before approximate)", &again);
+                        if done(&again) {
+                            return again.map(|(shader, _)| shader);
+                        }
+                    }
+                }
                 if strict {
                     break;
                 }
@@ -805,6 +896,19 @@ fn emit_once(
             if !local_on || exact_only {
                 continue;
             }
+            // (an approximate translation says so: [`HostShader::inexact`])
+            let approximate = |r: Result<(HostShader, Option<u32>), ShaderError>, form: &str| {
+                r.map(|(mut shader, _)| {
+                    if !exact {
+                        shader.inexact.push(format!(
+                            "a console wave64 program run as two host waves that each give their own results \
+                             (local waves, {form}): wave-wide counts, sums, minima, maxima and first lanes are \
+                             per half-wave"
+                        ));
+                    }
+                    shader
+                })
+            };
             for (name, f) in &forms {
                 if let Some((p, st, io, res)) = f
                     && idiom(p, st) == exact
@@ -812,7 +916,7 @@ fn emit_once(
                     let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
                     report(&format!("local waves ({}), {name}", if exact { "idiom" } else { "APPROXIMATE" }), &local);
                     if done(&local) {
-                        return local.map(|(shader, _)| shader);
+                        return approximate(local, name);
                     }
                 }
             }
@@ -820,50 +924,36 @@ fn emit_once(
                 let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
                 report(if exact { "local waves (idiom)" } else { "local waves (APPROXIMATE)" }, &local);
                 if done(&local) {
-                    return local.map(|(shader, _)| shader);
+                    return approximate(local, "as the title has it");
                 }
             }
         }
         if local_on && !exact_only {
             // Last: every mask and lane read per host wave.
             if !strict {
+                let any = |r: Result<(HostShader, Option<u32>), ShaderError>, form: &str| {
+                    r.map(|(mut shader, _)| {
+                        shader.inexact.push(format!(
+                            "a console wave64 program run as two host waves that each give their own results \
+                             (local waves, any mask, {form}): wave-wide counts, sums, minima, maxima, first \
+                             lanes, masks and lane reads are per half-wave"
+                        ));
+                        shader
+                    })
+                };
                 for (name, f) in &forms {
                     if let Some((p, st, io, res)) = f {
                         let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
                         report(&format!("local waves (APPROXIMATE, any mask), {name}"), &local);
                         if done(&local) {
-                            return local.map(|(shader, _)| shader);
+                            return any(local, name);
                         }
                     }
                 }
                 let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
                 report("local waves (APPROXIMATE, any mask)", &local);
                 if done(&local) {
-                    return local.map(|(shader, _)| shader);
-                }
-            }
-        }
-        // Nothing else gave 32-lane waves, and a host of 32-lane waves refuses the pipeline of
-        // the 64-lane form (`WaveSize(64)`): the title's dispatches of it were dropped. Last of
-        // all, the per-lane branches taken wave-wide ([`widen`]) even with `VICTORY_WAVE_WIDE`
-        // unset: groups of one console wave whose shared memory is read and written where not
-        // every lane runs (counters set by one lane, then `ds_min`/`ds_max`/`ds_add` by the
-        // others, then read; no barrier, the console wave runs in step). Groups of several
-        // console waves too, whose host waves then meet in pairs, each console wave's two
-        // alone ([`lower::with_pair_meetings`]): the VFX heaps' defragmentation and the
-        // projected-decal trails (`CS_DefragHeap_ComputeRelocations`, a loop in which thread
-        // 63 moves a counter and `v_readlane ..., 63` carries the wave's state to the next
-        // round; four programs). No program that translated otherwise is touched (those of
-        // runs 121-124 among them). `VICTORY_WAVE_WIDE=0`: not, as before.
-        if !wide_on && wide_option.as_ref().is_none_or(|v| v != "0") {
-            let deep_on = std::env::var_os("VICTORY_WAVE_DEEP_SKIPS").is_none_or(|v| v != "0");
-            let deep = if deep_on { form(ir::without_skips(p, true)).map(|f| f.0) } else { None };
-            let bases = [deep.as_ref(), forms[1].1.as_ref().map(|f| &f.0), forms[0].1.as_ref().map(|f| &f.0), Some(p)];
-            if let Some(base) = bases.into_iter().flatten().next() {
-                let again = widen(c, native, base, why, false, true);
-                report("wave-wide branches (last resort)", &again);
-                if done(&again) {
-                    return again.map(|(shader, _)| shader);
+                    return any(local, "as the title has it");
                 }
             }
         }
@@ -1090,7 +1180,13 @@ fn emit_program(
                 eprintln!("WAVE-LOOPS not taken ({} loop branches): {what}", loops.len());
             }
             lower::loops::set_needs(needs);
-            first
+            // (a first translation the host runs keeps per-lane loop exits: it says so)
+            first.map(|(mut shader, w)| {
+                if !refused(wave) {
+                    shader.inexact.push(LOOPS_PER_LANE.to_owned());
+                }
+                (shader, w)
+            })
         }
     }
 }
@@ -1201,6 +1297,7 @@ fn emit_program_plain(
         root_uavs: l.root_uavs,
         root_indexed_views: res.root_indexed_views.clone(),
         half_views: l.half_views,
+        inexact: Vec::new(),
     };
     Ok((shader, wave_size))
 }
@@ -2101,6 +2198,7 @@ mod tests {
             root_uavs: Vec::new(),
             root_indexed_views: Vec::new(),
             half_views: Vec::new(),
+            inexact: Vec::new(),
         };
         let file = |var: &str, stage| {
             std::env::var(var).ok().map(|p| super::HostShader {
@@ -2114,6 +2212,7 @@ mod tests {
                 root_uavs: Vec::new(),
                 root_indexed_views: Vec::new(),
                 half_views: Vec::new(),
+                inexact: Vec::new(),
             })
         };
         let ps = file("VICTORY_REF_PS", crate::HwStage::Ps).unwrap_or(ps);
@@ -2724,6 +2823,7 @@ mod tests {
             root_uavs: l.root_uavs,
             root_indexed_views: Vec::new(),
             half_views: Vec::new(),
+            inexact: Vec::new(),
         };
         let (root, pso) = host.compute_pipeline(&cs).unwrap();
         // Twelve dwords: the loads below run across the view's end.
@@ -2878,6 +2978,7 @@ mod tests {
                 root_uavs: l.root_uavs,
                 root_indexed_views: Vec::new(),
                 half_views: Vec::new(),
+                inexact: Vec::new(),
             };
             let (root, pso) = host.compute_pipeline(&cs).unwrap();
             let inputs: Vec<u32> = [
@@ -3094,6 +3195,7 @@ mod tests {
                 root_uavs: l.root_uavs,
                 root_indexed_views: Vec::new(),
                 half_views: Vec::new(),
+                inexact: Vec::new(),
             };
             let (root, pso) = host.compute_pipeline(&cs).unwrap();
             // Three groups, with the first at 0 and at 65,535: each stores
@@ -3486,6 +3588,7 @@ mod barycentric_tests {
             root_uavs: Vec::new(),
             root_indexed_views: Vec::new(),
             half_views: Vec::new(),
+            inexact: Vec::new(),
         };
         validate(&vs);
         // One triangle covers an 8x8 target, with attribute values 2, 6, 10.
