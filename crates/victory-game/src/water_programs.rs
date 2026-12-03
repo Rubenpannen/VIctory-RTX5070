@@ -1,6 +1,6 @@
 //! Three of the title's water programs, changed before they are translated for a host of
 //! 32-lane waves: the dark blocks on open water there. Each of the three changes has a
-//! switch, off by default here and on there. The translator knows nothing of these
+//! switch, on there; here `VICTORY_WATER_ALL_WRITE` is on by default and the other two off. The translator knows nothing of these
 //! programs: it hands every compute program to [`rewrite`], which the app registers
 //! (`victory_shader::emit::set_program_rewrite`), so a run, `victory shaders`, replay and
 //! `translate` rewrite alike. Like the other patches of the title's code, this holds the
@@ -80,9 +80,13 @@ fn local_plain() -> bool {
     *ON.get_or_init(|| asked("VICTORY_WATER_LOCAL_PLAIN"))
 }
 
+/// On unless `VICTORY_WATER_ALL_WRITE=0` (off by default until 2026-12-03): with it alone
+/// the dark blocks on the water were gone in the owner's run of 2026-12-03 20:55 (RTX 5070,
+/// 2560x1440, DLSS quality), where `VICTORY_WATER_TILE_APPEND=1` alone (20:48) and
+/// `VICTORY_WATER_LOCAL_PLAIN=1` alone (20:52) left them.
 fn all_write() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| asked("VICTORY_WATER_ALL_WRITE"))
+    *ON.get_or_init(|| std::env::var("VICTORY_WATER_ALL_WRITE").ok().is_none_or(|v| v.trim() != "0"))
 }
 
 /// The translator's hook (`victory_shader::emit::set_program_rewrite`): the machine code

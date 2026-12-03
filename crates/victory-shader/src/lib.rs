@@ -27,7 +27,8 @@ pub mod structure;
 /// translated before is kept across the rebuild. `victory shaders`
 /// translates again what an earlier build of the translator cached and says
 /// how many came out different: if any did, the bump was due.
-pub const TRANSLATOR_VERSION: u32 = 15;
+/// 16: `VICTORY_WATER_ALL_WRITE` on unless 0 (`victory-game`'s `water_programs.rs`).
+pub const TRANSLATOR_VERSION: u32 = 16;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};
