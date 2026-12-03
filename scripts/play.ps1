@@ -185,6 +185,17 @@ $settings = @{
     # program keeps 64 lanes and which form it took, the APPROXIMATE ones among them (in the log
     # with -Log). -More @{VICTORY_WAVE_WHY=''} leaves it out.
     VICTORY_WAVE_WHY = '1'
+    # Above 85 % of the card's budget, idle host copies of textures the title fills are let go
+    # even though descriptor slots still show them (at most 256 MiB a sweep, down to 75 %); those
+    # slots show nothing until the title uses the texture again. -More @{VICTORY_SLOT_EVICT=''}
+    # leaves it out.
+    VICTORY_SLOT_EVICT = '1'
+    # While the card is at the texture queue's line, the emptiest 64 MiB texture blocks are
+    # emptied so they go back to the card whole: new textures are kept out of them, idle copies in
+    # them are let go, and those slots show are made anew in another block (at most 32 MiB a
+    # second). The textures of a play otherwise leave blocks part-full, and the card went past its
+    # budget with them (run of 2026-12-02 21:11). -More @{VICTORY_BLOCK_DRAIN=''} leaves it out.
+    VICTORY_BLOCK_DRAIN = '1'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # The title takes its output size from its own settings (3840x2160 in a Series X dump), not from
