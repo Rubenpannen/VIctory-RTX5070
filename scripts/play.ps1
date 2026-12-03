@@ -196,6 +196,14 @@ $settings = @{
     # second). The textures of a play otherwise leave blocks part-full, and the card went past its
     # budget with them (run of 2026-12-02 21:11). -More @{VICTORY_BLOCK_DRAIN=''} leaves it out.
     VICTORY_BLOCK_DRAIN = '1'
+    # New memory is waited for (made resident and mapped on the card) for texture blocks and
+    # textures only; new buffers are made without the wait. The card's losses of 2026-11-25 lay in
+    # texture blocks; the buffers' waits were most of them, two per host copy of a title buffer,
+    # and 4.2 s of waits (on several threads) fell within a 5.5 s load hitch (run of 2026-12-03
+    # 16:35). With this the run
+    # of 2026-12-03 17:05 had 800 waits, 151 ms, and a load hitch of 3.7 s, and its card was not
+    # lost. -More @{VICTORY_WAIT_RESIDENT=''} waits for buffers too.
+    VICTORY_WAIT_RESIDENT = 'textures'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # The title takes its output size from its own settings (3840x2160 in a Series X dump), not from

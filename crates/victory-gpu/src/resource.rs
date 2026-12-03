@@ -1249,6 +1249,10 @@ struct Hosted {
     /// made after that came back: not taken so again for [`PROTECT_MS`].
     slot_evicted: std::sync::atomic::AtomicU64,
     slot_returned: std::sync::atomic::AtomicU64,
+    /// When [`let_go_unmapped`] let its host copy go (`crate::host::moment`;
+    /// 0: not since a copy was made again): a copy made after it is counted
+    /// in [`UNMAPPED`].
+    unmapped_gone: std::sync::atomic::AtomicU64,
 }
 
 /// Whether a texture the title places in memory is read, kept and uploaded
@@ -1857,6 +1861,13 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             SLOT_EVICT[5].fetch_add(now.wrapping_sub(evicted) & 0xffff_ffff, Relaxed);
             r.host.slot_returned.store(now.max(1), Relaxed);
         }
+        // Let go by `let_go_unmapped` and back (its title memory mapped
+        // again): counted, and how soon.
+        let unmapped = r.host.unmapped_gone.swap(0, Relaxed);
+        if unmapped != 0 {
+            UNMAPPED[2].fetch_add(1, Relaxed);
+            UNMAPPED[3].fetch_add(u64::from(!crate::host::long_ago(unmapped, UNMAPPED_BACK_MS, 0)), Relaxed);
+        }
     }
     let now = crate::host::moment();
     if r.host.used.load(Relaxed) != now {
@@ -2405,11 +2416,20 @@ pub(crate) fn let_go_idle() {
     static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let keep = *KEEP
         .get_or_init(|| !matches!(std::env::var("VICTORY_TEXTURE_KEEP").as_deref(), Ok("0") | Ok("1")));
+    // (Asked before the table of textures is taken, as it was.)
+    let room = crate::pool::texture_room();
+    let all = textures();
+    // Copies of textures whose title memory the title has unmapped, at any
+    // room (`VICTORY_UNMAPPED_GO=0`: not), first: at a scene change, what
+    // the title gave up goes before what it used a few seconds ago.
+    let_go_unmapped(&all, IDLE_FRAMES);
+    // What was let go lately and is not yet free in the blocks (resting, or
+    // retired behind running submissions): counted as free here, or each
+    // look until it is lets go the same excess again ([`let_go_lately`]).
+    let lately = let_go_lately();
     let (idle_ms, most) = match memory {
         Some([budget, used, ..]) if keep => {
-            let used = used.saturating_sub(crate::pool::texture_room())
-                + crate::shadow::card_room_kept()
-                + targets_room_kept();
+            let used = sweep_used(used, room, lately, crate::shadow::card_room_kept() + targets_room_kept());
             crate::host::vram_keep_below(budget, used, room_line(budget))
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
@@ -2417,7 +2437,6 @@ pub(crate) fn let_go_idle() {
     // For the trail (`crate::host::trail`): how many went, their bytes,
     // and the first one.
     let (mut went, mut bytes, mut first) = (0u64, 0u64, None);
-    let all = textures();
     // With a limit, the longest idle first.
     let mut by_age: Vec<(u64, usize)> = Vec::new();
     if most != u64::MAX {
@@ -2496,6 +2515,7 @@ pub(crate) fn let_go_idle() {
             crate::host::retire(host);
         }
     }
+    note_let_go(bytes);
     // The table of textures is let go first: `slot_evict` takes it itself,
     // and a lock taken twice by one thread waits for ever.
     drop(all);
@@ -2504,12 +2524,239 @@ pub(crate) fn let_go_idle() {
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
     // `VICTORY_BLOCK_DRAIN=1`; without it, nothing.
     drain_sparse(memory, IDLE_FRAMES);
-    // `VICTORY_SLOT_EVICT=1`; without it, nothing.
-    slot_evict(memory, idle_ms, IDLE_FRAMES);
+    // `VICTORY_SLOT_EVICT=1`; without it, nothing. Told the card's use as
+    // the sweep weighs it, the blocks' free bytes and what went lately off:
+    // with Windows' count, which has the blocks whole, it never came down to
+    // its low line once the blocks had holes (up to 2.8 GB of them in the
+    // run of 2026-12-03 17:05, the card at 85 to 96 % of its budget by that
+    // count from the world's first minute on) and stayed on, up to its cap
+    // a look of what had been idle the sweep's time. What the sweep and the
+    // drain let go just now is in it.
+    let lately = let_go_lately();
+    let told = memory.map(|[budget, used, a, b]| [budget, sweep_used(used, room, lately, 0), a, b]);
+    slot_evict(told, idle_ms, IDLE_FRAMES);
     if went > 0 {
         crate::host::trail(|| {
             format!(
                 "sweep: {went} host copies of textures the title fills let go ({} KiB), each held by its title texture alone (no list, no slot); the first: title texture {:#x}",
+                bytes >> 10,
+                first.unwrap_or(0)
+            )
+        });
+    }
+}
+
+/// The card's use as the sweep weighs it against the texture queue's line:
+/// Windows' count `used` less the free bytes of our texture blocks
+/// (`room`, `crate::pool::texture_room`) and less what was let go `lately`
+/// ([`let_go_lately`]), plus what is `kept` free for others.
+///
+/// A host copy let go is not free in its block at once: it waits for the
+/// submissions running then (`crate::host::retire`) and rests 2.5 s after
+/// (`crate::pool`) before a piece of it is cut again, and `room` leaves
+/// both out. The sweep looks once a second, so each look until then found
+/// the same excess and let go as much again: in the run of 2026-12-03
+/// 17:05 3,669 MB of copies went within five seconds (16:07:21 to 26, 30,000
+/// of them) where the line asked for about 1.4 GB, 2,256 copies were made
+/// again within the next eleven seconds, and frames took 50 to 95 ms
+/// (16:07:30 to 45). Counted here, what went is free for the next looks.
+/// shortcut: a piece that is back in its block within the time is counted
+/// in `room` and in `lately` both, for at most [`LATELY_MS`]: the sweep then
+/// lets go less than it might for that long.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn sweep_used(used: u64, room: u64, lately: u64, kept: u64) -> u64 {
+    used.saturating_sub(room).saturating_sub(lately) + kept
+}
+
+/// How long a host copy let go counts as free before its piece is back in
+/// its block ([`sweep_used`]): the pool's 2.5 s rest and the submissions
+/// that were running when it went.
+#[cfg_attr(not(windows), allow(dead_code))]
+const LATELY_MS: u64 = 4_000;
+
+/// The bytes of `went` (when, in ms; bytes) from the last [`LATELY_MS`]
+/// before `now`, with those older taken out.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn lately_sum(went: &mut std::collections::VecDeque<(u64, u64)>, now: u64) -> u64 {
+    while went.front().is_some_and(|&(at, _)| at + LATELY_MS <= now) {
+        went.pop_front();
+    }
+    went.iter().map(|&(_, bytes)| bytes).sum()
+}
+
+/// Host copies of textures the title fills let go lately, by when (ms) and
+/// their bytes ([`note_let_go`], [`let_go_lately`]).
+#[cfg(windows)]
+static LET_GO: std::sync::Mutex<std::collections::VecDeque<(u64, u64)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Notes `bytes` of host copies let go now (by the sweep, [`slot_evict`],
+/// [`drain_sparse`] or [`let_go_unmapped`]).
+#[cfg(windows)]
+fn note_let_go(bytes: u64) {
+    if bytes == 0 {
+        return;
+    }
+    let now = crate::host::now_ms();
+    let mut went = LET_GO.lock().unwrap_or_else(|e| e.into_inner());
+    // (One entry a millisecond: the four of one look go together.)
+    match went.back_mut() {
+        Some((at, sum)) if *at == now => *sum += bytes,
+        _ => went.push_back((now, bytes)),
+    }
+}
+
+/// The bytes of host copies let go in the last [`LATELY_MS`].
+#[cfg(windows)]
+pub(crate) fn let_go_lately() -> u64 {
+    lately_sum(&mut LET_GO.lock().unwrap_or_else(|e| e.into_inner()), crate::host::now_ms())
+}
+
+/// Whether host copies of textures whose title memory the title has
+/// unmapped are let go at any room ([`let_go_unmapped`]):
+/// `VICTORY_UNMAPPED_GO`, on unless 0 (0: they wait for the sweep's idle
+/// times, as before).
+/// `VICTORY_AB` may name it.
+#[cfg(windows)]
+pub(crate) fn unmapped_go() -> bool {
+    crate::toggled!("VICTORY_UNMAPPED_GO")
+}
+
+/// Since the start ([`let_go_unmapped`]): host copies let go and their
+/// bytes; of those, the ones made again and those made again within
+/// [`UNMAPPED_BACK_MS`]; first pages asked of the working set; the
+/// microseconds of the looks; and the first pages asked one by one.
+#[cfg(windows)]
+pub(crate) static UNMAPPED: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+
+/// A copy [`let_go_unmapped`] let go that is made again within this time
+/// is counted apart ([`UNMAPPED`]).
+#[cfg(windows)]
+const UNMAPPED_BACK_MS: u64 = 10_000;
+
+/// `VICTORY_UNMAPPED_GO` (on unless 0): lets go of the host copies of
+/// placed textures the title fills whose title memory is not mapped any
+/// more, at any room on the card: the textures of the places the player
+/// left, whose memory the title has given back.
+///
+/// The sweep ([`let_go_idle`]) keeps an idle copy for ten minutes while the
+/// card is 2 % of its budget under the texture queue's line or more, as it
+/// should for one the title may draw again (`crate::host::vram_keep_below`).
+/// A texture whose memory is unmapped is drawn again only once the title
+/// maps memory there again, and with what it then puts there: a copy kept
+/// holds what the title has thrown away. Such copies held an estimated
+/// 1,182 MB of the card at the end of the run of 2026-12-03 17:05 (1 MB of
+/// them shown by a slot), the card at 92 % of its budget. Gone, they are
+/// room the next scene finds free; kept, the room the next scene asks for
+/// is taken in a hurry from what was used seconds ago (see [`sweep_used`]).
+///
+/// A copy goes when the texture is placed and the title fills it ([`fills`],
+/// the host never copied into it), nothing asked for it for two seconds and
+/// `frames` frames, no list and no slot holds it, as the sweep requires; and
+/// its first page is not mapped: a texture's smallest levels lie there,
+/// mapped first and unmapped last. Mapped again and used, the texture is
+/// made and uploaded again as after any let go ([`UNMAPPED`] counts those).
+///
+/// A part of the textures at each look (16,384, the next part at the next).
+/// The first pages of those that may go are asked of the working set all at
+/// once (`crate::texture::in_working_set`); one there is mapped. Those not
+/// in it are asked one by one ([`crate::texture::committed`], a read through
+/// the kernel that fails on a page not there), under the copy's lock, at
+/// most 256 a look: the next look begins at the first one left. Runs inside
+/// the sweep, with the table of textures held.
+#[cfg(windows)]
+fn let_go_unmapped(all: &std::collections::BTreeSet<usize>, frames: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    const IDLE_MS: u64 = 2_000;
+    const PART: usize = 16_384;
+    const ONE_BY_ONE: usize = 256;
+    static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if !unmapped_go() {
+        return;
+    }
+    let began = std::time::Instant::now();
+    // Held by nothing but its title texture: no list, no slot.
+    let alone = |host: &std::sync::Arc<HostTexture>| {
+        std::sync::Arc::strong_count(host) == 1 && crate::host::references(&host.texture) == 1
+    };
+    let from = FROM.load(Relaxed);
+    // (A part that ended on the last texture left `FROM` past them all.)
+    let from = if all.range(from..).next().is_none() { 0 } else { from };
+    let (mut looked, mut next) = (0, 0);
+    let (mut asked, mut pages): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    for &at in all.range(from..).take(PART) {
+        looked += 1;
+        if looked == PART {
+            next = at + 1;
+        }
+        // SAFETY: a texture leaves the table before it is freed, under the
+        // lock the caller holds (`Drop for Resource`).
+        let r = unsafe { &*(at as *const Resource) };
+        let used = r.host.used.load(Relaxed);
+        if r.host.placed.load(Relaxed)
+            && fills(&r.desc)
+            && used != 0
+            && crate::host::long_ago(used, IDLE_MS, frames)
+            && !crate::texture::host_wrote(at)
+            && r.host.made.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(host, _)| alone(host))
+        {
+            asked.push(at);
+            pages.push(r.data() as usize);
+        }
+    }
+    let mapped = crate::texture::in_working_set(&pages);
+    UNMAPPED[4].fetch_add(pages.len() as u64, Relaxed);
+    let (mut went, mut bytes, mut first, mut one_by_one) = (0u64, 0u64, None, 0usize);
+    for (&at, mapped) in asked.iter().zip(mapped) {
+        if mapped {
+            continue;
+        }
+        if one_by_one == ONE_BY_ONE {
+            // The rest at the next look, from here.
+            next = at;
+            break;
+        }
+        one_by_one += 1;
+        // SAFETY: as above.
+        let r = unsafe { &*(at as *const Resource) };
+        let gone = {
+            let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+            let idle = made.as_ref().is_some_and(|(host, _)| {
+                crate::host::long_ago(r.host.used.load(Relaxed), IDLE_MS, frames) && alone(host)
+            });
+            // Under the lock, which a use of the copy takes: one the title
+            // maps after this is made again at its next use, as after any
+            // let go.
+            if idle && !crate::texture::committed(r.data().cast_const(), 1) {
+                // As the sweep lets a copy go: its staging state with it.
+                crate::texture::unstage(at as This);
+                r.host.wanted.store(u32::MAX, Relaxed);
+                made.take()
+            } else {
+                None
+            }
+        };
+        if let Some((host, _)) = gone {
+            r.host.gone.store(true, Relaxed);
+            r.host.unmapped_gone.store(crate::host::moment().max(1), Relaxed);
+            KINDS[2].fetch_add(1, Relaxed);
+            KINDS[3].fetch_add(host.bytes, Relaxed);
+            UNMAPPED[0].fetch_add(1, Relaxed);
+            UNMAPPED[1].fetch_add(host.bytes, Relaxed);
+            went += 1;
+            bytes += host.bytes;
+            first.get_or_insert(at);
+            crate::host::retire(host);
+        }
+    }
+    FROM.store(next, Relaxed);
+    note_let_go(bytes);
+    UNMAPPED[5].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+    UNMAPPED[6].fetch_add(one_by_one as u64, Relaxed);
+    if went > 0 {
+        crate::host::trail(|| {
+            format!(
+                "sweep: {went} host copies of textures whose title memory is not mapped let go ({} KiB); the first: title texture {:#x}",
                 bytes >> 10,
                 first.unwrap_or(0)
             )
@@ -2701,6 +2948,7 @@ fn drain_sparse(video: Option<[u64; 4]>, frames: u64) {
                 KINDS[3].fetch_add(host.bytes, Relaxed);
                 DRAINED[1].fetch_add(1, Relaxed);
                 DRAINED[2].fetch_add(host.bytes, Relaxed);
+                note_let_go(host.bytes);
                 crate::host::retire(host);
             }
         } else if !r.host.placed.load(Relaxed) || host.grown.load(Relaxed) || crate::texture::ahead::on_its_way(host) {
@@ -2983,6 +3231,7 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64) {
                 KINDS[3].fetch_add(host.bytes, Relaxed);
                 SLOT_EVICT[0].fetch_add(1, Relaxed);
                 SLOT_EVICT[1].fetch_add(host.bytes, Relaxed);
+                note_let_go(host.bytes);
                 n += 1;
                 bytes += host.bytes;
                 crate::host::retire(host);
@@ -3624,6 +3873,7 @@ fn hand_out_resource(
             grown: std::sync::atomic::AtomicBool::new(false),
             slot_evicted: std::sync::atomic::AtomicU64::new(0),
             slot_returned: std::sync::atomic::AtomicU64::new(0),
+            unmapped_gone: std::sync::atomic::AtomicU64::new(0),
         },
     });
     // The host copy waits for the texture's first use ([`Hosted`]).
@@ -5803,6 +6053,34 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!(texture_floor_bytes(Some(12 * GIB)), 2 * GIB);
         assert_eq!(texture_floor_bytes(Some(24 * GIB)), 2 * GIB);
         assert_eq!(texture_floor_bytes(Some(32 * GIB)), 2 * GIB);
+    }
+
+    /// What the sweep weighs: the card's use less the blocks' free bytes and
+    /// what went lately, plus what is kept; never under what is kept.
+    #[test]
+    fn sweep_counts_what_went_lately_as_free() {
+        const MIB: u64 = 1 << 20;
+        // 17:05's 16:07:26: 10,159 MB, 1,373 MB free in blocks, 1,282 kept.
+        assert_eq!(sweep_used(10_159 * MIB, 1_373 * MIB, 0, 1_282 * MIB), 10_068 * MIB);
+        // With 1,000 MB let go a moment before, 1,000 MB less.
+        assert_eq!(sweep_used(10_159 * MIB, 1_373 * MIB, 1_000 * MIB, 1_282 * MIB), 9_068 * MIB);
+        // More free than in use: what is kept alone.
+        assert_eq!(sweep_used(500 * MIB, 400 * MIB, 300 * MIB, 7 * MIB), 7 * MIB);
+    }
+
+    /// What was let go counts for [`LATELY_MS`] and then no more; the
+    /// entries past it go.
+    #[test]
+    fn let_go_lately_counts_the_last_seconds() {
+        let mut went = std::collections::VecDeque::from([(1_000, 10), (2_000, 20), (4_500, 40)]);
+        assert_eq!(lately_sum(&mut went, 4_999), 70);
+        assert_eq!(went.len(), 3);
+        // At 5,000 the first is 4 s old: out.
+        assert_eq!(lately_sum(&mut went, 5_000), 60);
+        assert_eq!(went.len(), 2);
+        assert_eq!(lately_sum(&mut went, 8_500), 0);
+        assert!(went.is_empty());
+        assert_eq!(lately_sum(&mut went, 9_000), 0);
     }
 
     /// The texture queue's line: the budget less 768 MiB or 5 %, never under

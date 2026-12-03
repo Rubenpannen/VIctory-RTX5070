@@ -946,6 +946,25 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
 
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
     let hr = get(update).map_or(E_INVALIDARG, Update::submit);
+    // Diagnostics builds name each save the title submits and the title code
+    // it came from (`module+rva`), to find where a save is started: the way
+    // to a key that saves. The title saves seldom, so this is a line a save.
+    #[cfg(feature = "diagnostics")]
+    if let Some(u) = get(update) {
+        let blobs: Vec<String> = u
+            .changes
+            .iter()
+            .map(|(n, d)| format!("{n}={}", d.as_ref().map_or(-1, |d| d.len() as i64)))
+            .collect();
+        tracing::info!(
+            container = %u.name,
+            display = u.display.as_deref().unwrap_or(""),
+            blobs = %blobs.join(","),
+            hr = format_args!("{hr:#x}"),
+            from = %super::kernel::callers(),
+            "game save submitted"
+        );
+    }
     xasync::finished(block, (&raw const SUBMIT).cast(), hr)
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {

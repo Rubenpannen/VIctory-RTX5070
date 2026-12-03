@@ -457,6 +457,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_UNDER_FUSED` | Copies the title's bytes into the CPU side of a card copy while comparing, in 32-byte blocks, instead of finding runs first. | on | 0 = off; anything else = on |
 | `VICTORY_UNDER_THREADS` | Sets how many threads handle the title's bytes that go in under in-flight shader writes. | 6 | &lt;thread count, integer>; clamped to 1-16 |
 | `VICTORY_UNDER_WORDS` | Merges the title's bytes under in-flight shader writes by whole words instead of byte by byte. | on | 0 = off; anything else = on |
+| `VICTORY_UNMAPPED_GO` | Lets go of the host copies of placed textures the title fills whose title memory the title has unmapped (the textures of places the player left) at any room on the card, once nothing has used them for 2 s and no list or slot holds them; otherwise they wait for the sweep's idle times (10 minutes while the card has room). `VICTORY_AB` may name it. | on | 0 = off; anything else = on |
 | `VICTORY_UNORDERED_NOW_KB` | Gives a texture written through unordered access alone, of this many KiB or fewer, its host copy when a view of it is written into a view heap (a terrain page table read as a null view). | 0 (none) | &lt;KiB> |
 | `VICTORY_UNWATCHED_FRAMES` | Sets how often memory without a write watch is refreshed whole, in frames. | 1 (every frame) | &lt;frames between refreshes, integer> |
 | `VICTORY_UPCOPY_CHECK` | Checks whether bytes sent up to a card copy are older than what the card holds, and logs it. | off | 1 = on; unset/other = off |
@@ -474,7 +475,7 @@ comment where a switch is read disagree, the comment is right.
 | `VICTORY_VRAM_BUDGET_MB` | Caps what is taken as the card's memory budget, whatever the system gives; the texture line, card copies of title buffers and the render-target reserve are all sized from it. | not set (the system's budget) | &lt;MiB, integer>; at least 2048 |
 | `VICTORY_WAIT_ASK` | Asks Windows whether a fence value's memory is committed before reading it. | off | 1 = on; unset/other = off |
 | `VICTORY_WAIT_FORCE` | Makes a present run work queues still hold, so a wait is not held across frames. | on | 0 = off; anything else = on |
-| `VICTORY_WAIT_RESIDENT` | Makes new memory resident and waits for it before anything can name it, avoiding page faults on the card. | on | 0 = off; textures = texture blocks and textures only, buffers are made without the wait; anything else = on |
+| `VICTORY_WAIT_RESIDENT` | Makes new memory resident and waits for it before anything can name it, avoiding page faults on the card. *Set to `textures` by `scripts\play.ps1`*; `-More @{VICTORY_WAIT_RESIDENT=''}` waits for buffers too. | on | 0 = off; textures = texture blocks and textures only, buffers are made without the wait; anything else = on |
 | `VICTORY_WAIT_SPIN` | Sets how long the thread that spread work over helper threads waits awake for the last of it before it sleeps. | 0 (not at all) | &lt;microseconds, 0 to 2000> |
 | `VICTORY_WALLS_TRACE` | Logs what the title's CPU was given while it decided whether the camera is in a room. | off | 1 = trace; 2 = trace every request too; other = off |
 | `VICTORY_WARM_SECONDS` | Stops the shader warm-up from taking new shaders after this many seconds. | no limit | &lt;seconds, integer> |

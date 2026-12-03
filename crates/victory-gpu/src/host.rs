@@ -12514,6 +12514,20 @@ impl Meter {
                 );
             }
             {
+                let [went, bytes, again, soon, asked, us, one] =
+                    [0, 1, 2, 3, 4, 5, 6].map(|i| crate::resource::UNMAPPED[i].load(Ordering::Relaxed));
+                tracing::info!(
+                    "host copies of textures whose title memory is not mapped any more, let go at any room (VICTORY_UNMAPPED_GO={}), \
+                     since the start: {went} ({} MB), {again} of them made again ({soon} within 10 s); {asked} first pages asked \
+                     of the working set, {one} of them one by one, {:.1} ms in all; host copies let go in the last 4 s by any, \
+                     counted free before they are back in their blocks: {} MB",
+                    u8::from(crate::resource::unmapped_go()),
+                    bytes >> 20,
+                    us as f64 / 1e3,
+                    crate::resource::let_go_lately() >> 20
+                );
+            }
+            {
                 let mode = crate::watch::page_writes();
                 let [writes, bytes, guarded, plain] =
                     [0, 1, 2, 3].map(|i| crate::watch::WRITTEN[i].load(Ordering::Relaxed));

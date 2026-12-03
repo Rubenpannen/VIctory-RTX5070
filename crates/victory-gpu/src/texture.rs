@@ -2074,6 +2074,44 @@ pub(crate) fn committed(at: *const u8, len: usize) -> bool {
     there == of
 }
 
+/// Whether the kernel page that holds each of `at` is in the working set:
+/// one question to the kernel for all of them (`QueryWorkingSetEx`), where
+/// [`committed`] asks page by page. A page in it is there; one not in it
+/// may still be (never touched, or trimmed), which [`committed`] answers.
+/// All `false` with `VICTORY_COMMITTED_QUERY=1`. For
+/// `crate::resource::let_go_unmapped`, which asks about the first pages of
+/// thousands of textures a second, most of them mapped.
+pub(crate) fn in_working_set(at: &[usize]) -> Vec<bool> {
+    use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    const KERNEL_PAGE: usize = 4096;
+    if at.is_empty() || by_query() {
+        return vec![false; at.len()];
+    }
+    let mut info: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = at
+        .iter()
+        .map(|&a| {
+            // SAFETY: plain data.
+            let mut entry: PSAPI_WORKING_SET_EX_INFORMATION = unsafe { std::mem::zeroed() };
+            entry.VirtualAddress = (a & !(KERNEL_PAGE - 1)) as *mut _;
+            entry
+        })
+        .collect();
+    // SAFETY: as many entries as the size given; our own process.
+    let asked = unsafe {
+        K32QueryWorkingSetEx(
+            GetCurrentProcess(),
+            info.as_mut_ptr().cast(),
+            (info.len() * size_of::<PSAPI_WORKING_SET_EX_INFORMATION>()) as u32,
+        )
+    } != 0;
+    info.iter()
+        // Bit 0 of the answer: the page is in the working set.
+        // SAFETY: plain data the query filled in.
+        .map(|entry| asked && unsafe { entry.VirtualAttributes.Flags } & 1 != 0)
+        .collect()
+}
+
 /// Whether the two questions above and below are put to `VirtualQuery`, as
 /// they were (`VICTORY_COMMITTED_QUERY=1`). `VirtualQuery` answers with the
 /// length of the run of pages in the same state, which it finds by walking
