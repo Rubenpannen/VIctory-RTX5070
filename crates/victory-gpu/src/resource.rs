@@ -2446,6 +2446,9 @@ pub(crate) fn let_go_idle() {
         PART
     };
     let from = if part == PART { FROM.load(Relaxed) } else { 0 };
+    // (A part that ended on the last texture left `FROM` past them all:
+    // from the first again, or no later pass would look at any.)
+    let from = if all.range(from..).next().is_none() { 0 } else { from };
     let mut looked = 0;
     let began = std::time::Instant::now();
     for at in all.range(from..).take(part).copied().chain(by_age.iter().map(|&(_, at)| at)) {
@@ -2516,11 +2519,12 @@ pub(crate) fn let_go_idle() {
 
 /// Whether sparse blocks of texture memory are emptied while the card is at
 /// the texture queue's line ([`drain_sparse`]; `VICTORY_BLOCK_DRAIN=1`, off
-/// by default).
+/// by default: unset or 0). Read once: a block marked while it was on would
+/// keep its mark, and stay closed to new textures, if it went off later.
 #[cfg(windows)]
 fn block_drain() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BLOCK_DRAIN").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| crate::switch::on("VICTORY_BLOCK_DRAIN"))
 }
 
 /// How many bytes of texture blocks are to be emptied, with the card's
@@ -2644,6 +2648,9 @@ fn drain_sparse(video: Option<[u64; 4]>, frames: u64) {
     let began = std::time::Instant::now();
     let all = textures();
     let from = FROM.load(Relaxed);
+    // (A part that ended on the last texture left `FROM` past them all:
+    // from the first again, or no later pass would look at any.)
+    let from = if all.range(from..).next().is_none() { 0 } else { from };
     let (mut looked, mut moved) = (0, 0u64);
     let now = crate::host::now_ms();
     let mut rested = MOVED.lock().unwrap_or_else(|e| e.into_inner());
@@ -3962,7 +3969,7 @@ pub(crate) fn linear_render_target_kind(this: This) -> Option<(u64, u32, u32)> {
 
 /// Resource `this`'s width, height, format and levels, for
 /// `crate::texmiss`'s lines.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "diagnostics"))]
 pub(crate) fn shape_of(this: This) -> Option<[u32; 4]> {
     (!this.is_null()).then(|| resource(this).desc.shape())
 }

@@ -18,11 +18,12 @@ Everywhere else the rule is as before. Consequences for code:
   not be the cache folder or lie inside it (`victory_core::Config` refuses it: the cache may be
   deleted at any time). `assets\` is no exception to this: it holds files put there by hand or by
   a script of ours, and none of these paths may point at it.
-- `cargo xtask policy` is an allowlist: allowed file types only, each under 640 KiB, no binary data,
+- `cargo xtask policy` is an allowlist: allowed file types only, each under 1024 KiB, no binary data,
   no long hex/base64 runs. Exceptions need an entry with a reason in `xtask/src/policy.rs`
   (the only one is `crates/victory-formats/src/bcpack-tables.bin`). The size limit binds source
-  too: `crates/victory-shader/src/emit/lower.rs` stands at it, so new lowering code goes into a
-  file of its own under `emit/lower/` (as `lds.rs`, `loops.rs`, `scrub.rs` did).
+  too. It was 640 KiB until 2026-12-03 (owner's decision): the files under
+  `crates/victory-shader/src/emit/lower/` and `crates/victory-gpu/src/host/` that say they were
+  split off for it date from then, and their comments still name 640 KiB.
 - Patches of the title's code may hold the title's bytes at the places they change (compared before
   patching) and notes on that code, by the owner's decision of 2026-11-26; they belong in
   `crates/victory-game` only (`descriptor_sites.rs`, `frame_rate.rs`, `resolution.rs`).
@@ -74,7 +75,9 @@ puts them under the data folder, and `victory upscaler-check` says whether they 
 which saves to `<data_dir>\victory-settings.txt`; `play.ps1` applies that file over its defaults
 and under its command line (`-NoSaved` leaves it out). Ahead of a run: `victory shaders <archives>`
 (translate every shader into the cache) and `victory warm --used` (pre-build host pipelines for the
-driver's cache). Other subcommands (`inspect`, `census`, `translate`, `replay`, `config`,
+driver's cache). Both are run with `VICTORY_LOOPS_WAVE=1` set, and `victory warm` with
+`VICTORY_SAMPLER_ORDER=1` as well, as `play.ps1` sets them in every run: without them they fill a
+shader cache key and a driver cache that the run does not use. Other subcommands (`inspect`, `census`, `translate`, `replay`, `config`,
 `upscaler-check`, ...) are in
 `apps/victory/src/main.rs`.
 

@@ -89,10 +89,9 @@ const WAITING_EVERY_MS: u64 = 5000;
 fn least() -> Option<u64> {
     static LEAST: OnceLock<Option<u64>> = OnceLock::new();
     *LEAST.get_or_init(|| {
-        if !cfg!(feature = "diagnostics") {
-            return None;
-        }
-        // (Read here, by its whole name: `VICTORY_TEXTURE_MISS`.)
+        // (Read here, by its whole name: `VICTORY_TEXTURE_MISS`. This file
+        // is compiled in only with the `diagnostics` feature; other builds
+        // have `texmiss_off.rs` in its place.)
         let set = std::env::var("VICTORY_TEXTURE_MISS").ok()?;
         set.trim().parse::<u64>().ok()
     })

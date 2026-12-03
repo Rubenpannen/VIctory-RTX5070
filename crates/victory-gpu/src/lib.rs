@@ -23,7 +23,11 @@ mod ambient;
 mod lightprobe;
 #[cfg(windows)]
 mod texlate;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "diagnostics"))]
+mod texmiss;
+// (Without the feature: the same names, doing nothing.)
+#[cfg(all(windows, not(feature = "diagnostics")))]
+#[path = "texmiss_off.rs"]
 mod texmiss;
 #[cfg(windows)]
 mod texstore;

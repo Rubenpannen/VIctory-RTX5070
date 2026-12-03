@@ -524,7 +524,7 @@ struct LateDlls {
 impl LateDlls {
     /// Every `LoadLibrary` of the title comes here first. Returns a title
     /// image called `file`, mapping it and the title DLLs it needs first,
-    /// binding them and running their `dll_main` on the calling thread, as
+    /// binding them and running their `DllMain` on the calling thread, as
     /// the Windows loader would; `None` if `file` is no title image.
     fn load(
         &self,
@@ -532,7 +532,7 @@ impl LateDlls {
         show: impl Fn(&str, victory_loader::BindReport),
     ) -> Result<Option<usize>> {
         use victory_hle::runtime::{forget_image, image_named, set_image_path};
-        // Waits while another thread initialises a DLL; a `dll_main` that
+        // Waits while another thread initialises a DLL; a `DllMain` that
         // loads another DLL re-enters.
         self.lock.hold(|| {
             if let Some(base) = image_named(file) {
@@ -567,7 +567,7 @@ impl LateDlls {
                     show(name, dll.bind_imports(&resolver, self.policy)?);
                     set_image_path(dll.base(), &self.title_dir.join(name));
                 }
-                // Visible before their `dll_main`s run, which may load more.
+                // Visible before their `DllMain`s run, which may load more.
                 mapped.extend(new.iter().cloned());
                 new
             };
@@ -581,7 +581,7 @@ impl LateDlls {
             let Some((i, error)) = failed else {
                 return Ok(new.last().map(|(_, dll)| dll.base()));
             };
-            // As `LoadLibrary` does when a `dll_main` fails: detach what this
+            // As `LoadLibrary` does when a `DllMain` fails: detach what this
             // load attached (the failed one too) and unmap all of it.
             let bases: Vec<_> = new.iter().map(|(_, d)| d.base()).collect();
             self.mapped

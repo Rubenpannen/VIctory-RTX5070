@@ -93,7 +93,7 @@ static ON_THREAD: unsafe extern "system" fn(*mut c_void, u32, *mut c_void) = on_
 /// Called by the CRT's DLL entry point: counts thread starts too, and calls
 /// an import the resolver overrides, as title code calls our runtime.
 #[unsafe(no_mangle)]
-pub extern "system" fn dll_main(_: *mut c_void, reason: u32, _: *mut c_void) -> i32 {
+pub extern "system" fn DllMain(_: *mut c_void, reason: u32, _: *mut c_void) -> i32 {
     if reason == DLL_THREAD_ATTACH {
         MAIN_THREAD_STARTS.fetch_add(1, Ordering::Relaxed);
         unsafe { GetTickCount() };
@@ -107,13 +107,13 @@ pub extern "system" fn dll_main(_: *mut c_void, reason: u32, _: *mut c_void) -> 
 const DLL_PROCESS_DETACH: u32 = 0;
 static DETACHES: AtomicU32 = AtomicU32::new(0);
 
-/// `DLL_PROCESS_DETACH` notices seen by `dll_main`.
+/// `DLL_PROCESS_DETACH` notices seen by `DllMain`.
 #[unsafe(no_mangle)]
 pub extern "system" fn probe_detaches() -> u32 {
     DETACHES.load(Ordering::Relaxed)
 }
 
-/// Thread starts seen by the TLS callback (high half) and `dll_main` (low).
+/// Thread starts seen by the TLS callback (high half) and `DllMain` (low).
 #[unsafe(no_mangle)]
 pub extern "system" fn probe_thread_starts() -> u64 {
     // SAFETY: reading our own static keeps the linker from dropping it.

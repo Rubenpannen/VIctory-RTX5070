@@ -267,7 +267,9 @@ fn capture_mouse(hwnd: HWND, active: bool) {
 /// `0`: the pointer is left alone. Answers a `WM_SETCURSOR`, which Windows
 /// sends whenever the pointer moves over the window; true when it hid it.
 fn hide_cursor(hwnd: HWND, lparam: LPARAM) -> bool {
-    if std::env::var_os("VICTORY_HIDE_CURSOR").is_some_and(|v| v == "0")
+    // (Read once: this is asked at every move of the pointer.)
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var_os("VICTORY_HIDE_CURSOR").is_some_and(|v| v == "0"))
         || (lparam as u32 & 0xffff) != wm::HTCLIENT
     {
         return false;

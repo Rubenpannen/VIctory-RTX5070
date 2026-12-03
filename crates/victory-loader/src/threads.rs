@@ -3,7 +3,7 @@
 //! thread starts or ends. Our own TLS callback, which Windows calls on every
 //! thread of the process whoever created it (title, host CRT or our
 //! runtime), passes each notice on to every attached image: its TLS
-//! callbacks, then a DLL's `dll_main`.
+//! callbacks, then a DLL's `DllMain`.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -19,7 +19,7 @@ struct Mapped {
     image: Arc<LoadedImage>,
     /// Its `DLL_PROCESS_ATTACH` is done; only then does it get thread notices.
     attached: bool,
-    /// `DisableThreadLibraryCalls`: no more `dll_main` thread notices.
+    /// `DisableThreadLibraryCalls`: no more `DllMain` thread notices.
     quiet: bool,
 }
 

@@ -324,7 +324,7 @@ impl LoadedImage {
     }
 
     /// Initialises a DLL as the Windows loader would: its TLS callbacks,
-    /// then `dll_main(DLL_PROCESS_ATTACH)`. From then on it hears of every
+    /// then `DllMain(DLL_PROCESS_ATTACH)`. From then on it hears of every
     /// thread start and end (see `threads`).
     ///
     /// # Safety
@@ -333,14 +333,14 @@ impl LoadedImage {
     pub unsafe fn attach(&self) -> Result<()> {
         // SAFETY: forwarded from the caller.
         if unsafe { self.notify(DLL_PROCESS_ATTACH, true, std::ptr::null_mut()) } == Some(0) {
-            bail!("dll_main returned FALSE");
+            bail!("DllMain returned FALSE");
         }
         crate::threads::attached(self.base());
         Ok(())
     }
 
     /// `DLL_PROCESS_DETACH` as `FreeLibrary` sends it (TLS callbacks, then
-    /// `dll_main`); the image hears of no more threads.
+    /// `DllMain`); the image hears of no more threads.
     ///
     /// # Safety
     /// Runs title code. The image must have been attached (or its attach
@@ -352,7 +352,7 @@ impl LoadedImage {
     }
 
     /// Runs the image's TLS callbacks with `reason`, then, if `dll_main` and
-    /// the image is a DLL with an entry point, its `dll_main`, whose result
+    /// the image is a DLL with an entry point, its `DllMain`, whose result
     /// is returned. `reserved` is the entry points' third argument.
     ///
     /// # Safety
