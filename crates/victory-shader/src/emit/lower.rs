@@ -1868,6 +1868,23 @@ thread_local! {
     static LOCAL_ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_pair_meetings`].
     static PAIR_MEETINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_host_branches_apart`].
+    static HOST_BRANCHES_APART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f` with the branches each host wave takes for itself ([`Structured::host_wide`]: the
+/// loop branches of `VICTORY_LOOPS_WAVE`) not counted as code that crosses the halves of a
+/// console wave. Such a branch asks its own host wave alone (`loops::host_wave_wide`), so the
+/// halves need not exchange for it; counted, it gives a console wave64 program that needed
+/// no exchange before an exchange at every first-lane read, which is refused where not every
+/// lane runs (inside the loops it was added for). `emit::emit_program` tries this when the
+/// loop branches' translation fails, and only then: the program is then translated as
+/// without them, but for the loops' exits.
+pub(super) fn with_host_branches_apart<R>(f: impl FnOnce() -> R) -> R {
+    let was = HOST_BRANCHES_APART.replace(true);
+    let r = f();
+    HOST_BRANCHES_APART.set(was);
+    r
 }
 
 /// `f` with pair meetings: in a thread group of several console waves run as host waves of
@@ -2611,7 +2628,9 @@ impl<'a> Lower<'a> {
                         || n.starts_with("ds_permute")
                         || reads_mask_as_data(x.st, i)
                 }) || lane_constant_masks(x.st)
-                    || !x.st.wide.is_empty();
+                    // (a branch its host wave takes for itself does not cross the halves, but
+                    // is counted unless asked: [`with_host_branches_apart`])
+                    || x.st.wide.iter().any(|b| !HOST_BRANCHES_APART.get() || !x.st.host_wide.contains(b));
                 if !crosses && (s.lds_dwords == 0 || group <= 32) {
                     wave = 32;
                 } else {

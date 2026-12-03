@@ -1073,18 +1073,18 @@ fn a_per_lane_loops_back_edge_is_a_branch_each_host_wave_takes_for_itself() {
         .expect("the back edge");
     let st = structure::structure(&p).expect("structure");
     assert!(st.host_wide.is_empty());
-    let loops = lower::loops::loop_branches(&p, &st);
+    let loops = lower::loops::loop_branches(&p, &st, &HashSet::new());
     assert_eq!(loops, HashSet::from([back]));
     let host = structure::structure_wide_host(&p, &st.wide, &loops).expect("structure");
     assert_eq!(host.host_wide, loops);
     assert!(host.wide.contains(&back));
     assert_eq!(host.wave_any[back], Some(true), "taken when some lane has rounds left");
     // (once it is one, it is not asked for again)
-    assert!(lower::loops::loop_branches(&p, &host).is_empty());
+    assert!(lower::loops::loop_branches(&p, &host, &HashSet::new()).is_empty());
     // taken by the console wave as a whole: not a host wave's own
     let wide = structure::structure_wide(&p, &loops).expect("structure");
     assert!(wide.host_wide.is_empty());
-    assert!(lower::loops::loop_branches(&p, &wide).is_empty());
+    assert!(lower::loops::loop_branches(&p, &wide, &HashSet::new()).is_empty());
     let both = structure::structure_wide_host(&p, &loops, &loops).expect("structure");
     assert!(both.host_wide.is_empty());
 }

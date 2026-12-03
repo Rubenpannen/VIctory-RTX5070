@@ -1148,25 +1148,72 @@ fn emit_program(
     let Some(wave) = first.as_ref().ok().and_then(|f| f.1) else {
         return first;
     };
-    let loops = lower::loops::loop_branches(p, st);
+    let loops = lower::loops::loop_branches(p, st, &std::collections::HashSet::new());
     if loops.is_empty() {
         return first;
     }
     let needs = lower::take_needs();
-    let again = structure::structure_wide_host(p, &st.wide, &loops).and_then(|st| {
-        let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
-        emit_program_plain(c, native, p, &st, io, &res)
-    });
+    let second = |loops: &std::collections::HashSet<usize>| {
+        structure::structure_wide_host(p, &st.wide, loops).and_then(|st| {
+            let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
+            emit_program_plain(c, native, p, &st, io, &res)
+        })
+    };
     let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
     // (Not in VIctory-NVIDIA: a second translation that still wants 64 lanes of a host of
     // 32-lane waves is not taken. No such host makes its pipeline, and taking it would
     // forget the blocks the first one named (`lower::take_needs`), by which [`widen`] goes
     // on to the branches it takes wave-wide.)
     let refused = |w: u32| w == 64 && lower::host_max_wave() == 32;
+    let taken = |r: &Result<(HostShader, Option<u32>), ShaderError>| {
+        matches!(r, Ok((_, Some(w))) if *w <= wave && !refused(*w))
+    };
+    let mut again = second(&loops);
+    // (the loop branches the translation taken has per host wave)
+    let mut branches = loops.len();
+    if !taken(&again) {
+        // Once more with the loop branches not taken for code that crosses the halves of a
+        // console wave ([`lower::with_host_branches_apart`]): counted, they gave programs
+        // that exchanged nothing before an exchange at each first-lane read, refused inside
+        // the loops ("a first-lane read where not every lane runs"), and the loops' exits
+        // stayed per lane. In the cold-cache run of 2026-12-03 13:18 five such programs ran:
+        // the fire's and the projected decals' classification and resolve (`_Vectorized`),
+        // the far LOD's instance culling (`InstanceCullingCS_Slod_BatchCull`) and the GPU
+        // particles' emitter from models (`GpuParticleEmitCS_Emit_Static_Model`).
+        let apart = lower::with_host_branches_apart(|| second(&loops));
+        if taken(&apart) {
+            if why {
+                eprintln!("WAVE-LOOPS taken with the loop branches apart from the halves' exchanges");
+            }
+            again = apart;
+        } else {
+            // Last, with the waterfall loops' branches left per lane ([`lower::loops::
+            // loop_branches`]): taken per host wave they are not found again as waterfalls
+            // (`firevbufferCS_EntityFireReduceClassification_Vectorized`). Only for a program
+            // no other way takes: those that take one keep it as it was.
+            let waterfalls: std::collections::HashSet<usize> =
+                res.waterfall.compares.iter().map(|&(b, _)| b).collect();
+            let some = lower::loops::loop_branches(p, st, &waterfalls);
+            if !waterfalls.is_empty() && !some.is_empty() && some != loops {
+                let rest = lower::with_host_branches_apart(|| second(&some));
+                if taken(&rest) {
+                    if why {
+                        eprintln!(
+                            "WAVE-LOOPS taken without the waterfall loops ({} of {} loop branches)",
+                            some.len(),
+                            loops.len()
+                        );
+                    }
+                    again = rest;
+                    branches = some.len();
+                }
+            }
+        }
+    }
     match again {
         Ok((shader, Some(w))) if w <= wave && !refused(w) => {
             if why {
-                eprintln!("WAVE-LOOPS {} loop branches taken by each host wave together", loops.len());
+                eprintln!("WAVE-LOOPS {branches} loop branches taken by each host wave together");
             }
             lower::take_needs();
             Ok((shader, Some(w)))

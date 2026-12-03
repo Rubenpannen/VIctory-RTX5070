@@ -10,8 +10,13 @@ use super::{Atom, Attr, Bin, Bool, Cast, Exit, LaneExit, Lower, NEEDS, Program, 
 /// The per-lane branches (by block) that close a loop or leave one, whose wave-wide meaning
 /// is known ([`Structured::wave_any`]): the ones a host wave takes together
 /// ([`crate::structure::structure_wide_host`]) so that its lanes stay one wave behind the
-/// loop. Not the branches the wave takes together already, nor those on scalar conditions.
-pub(crate) fn loop_branches(p: &Program, st: &Structured) -> HashSet<usize> {
+/// loop. Not the branches the wave takes together already, nor those on scalar conditions,
+/// nor those of a loop holding one of the blocks in `skip`: the waterfall loops
+/// (`resource::Waterfall`), whose first-lane reads are each lane's own only while the loop
+/// goes round per lane (taken per host wave they are not found again, and a first-lane read
+/// there is refused where not every lane runs: `firevbufferCS_EntityFireReduceClassification`,
+/// 2026-12-03).
+pub(crate) fn loop_branches(p: &Program, st: &Structured, skip: &HashSet<usize>) -> HashSet<usize> {
     let n = p.blocks.len();
     let mut rpo = vec![usize::MAX; n];
     for (i, b) in crate::ir::reverse_postorder(&p.blocks).into_iter().enumerate() {
@@ -37,6 +42,9 @@ pub(crate) fn loop_branches(p: &Program, st: &Structured) -> HashSet<usize> {
                 }
                 body[b] = true;
                 stack.extend(p.blocks[b].preds.iter().copied().filter(|&q| rpo[q] != usize::MAX));
+            }
+            if skip.iter().any(|&b| body.get(b).copied().unwrap_or(false)) {
+                continue;
             }
             for b in (0..n).filter(|&b| body[b]) {
                 let Some(&LaneExit::Branch { when, taken, not_taken }) = st.exits.get(b) else {
