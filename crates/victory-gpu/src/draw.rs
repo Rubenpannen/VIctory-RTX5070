@@ -818,6 +818,98 @@ pub(crate) static HEAP_TEXTURES_AWAY: AtomicU64 = AtomicU64::new(0);
 /// Slots the pass found up to date already: their texture is uploaded by
 /// the draws that read it through a table (it has a staging buffer).
 pub(crate) static HEAP_TEXTURES_TABLED: AtomicU64 = AtomicU64::new(0);
+/// Of the slots of [`HEAP_TEXTURES_TABLED`], those let go by the quick way
+/// ([`tabled_quick`]), since the last 5-second line.
+pub(crate) static HEAP_TEXTURES_TABLED_QUICK: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the pass over textures picked by index lets a slot whose texture
+/// the draws keep up to date go as soon as its memory is found there
+/// (`VICTORY_TABLED_QUICK`: on unless `0`, which goes the whole way as
+/// before; `VICTORY_AB` may name it).
+///
+/// The title writes a table for each draw, a few thousand texture views a
+/// frame, and a table's slot is queued 8 frames for the draw that reads it
+/// (`TABLED_GRACE` in `descriptor::host`). Most such slots stay queued and
+/// the pass takes them: 202,083 in four minutes, against 31,019 taken out by
+/// draws (run of 2026-12-03 13:18); likely table entries the draws' shaders
+/// do not use, which only stamp the slot (`texture_slot_tabled(.., false)`),
+/// not confirmed. One texture, a 32x32 array of 53 slices, was 8,611 of the
+/// file's `up_to_date` lines, through 7,133 slots some 27 apart over the whole
+/// heap; one of those lines had shown the neutral texture. A fit of the
+/// pass's time on what came of its slots puts the whole of such a slot's way
+/// at 35 +- 10 us (a weak fit, R^2 0.36), while the passes often stopped at
+/// their time: what this saves of it is not known, and is for `VICTORY_AB`
+/// to show. With the switch, such a slot does what the pass did for it before
+/// (its texture readable in the list, its staging buffer kept, the slot made
+/// from the view if it is not, its line in the file) and skips the rest: the
+/// residency gate, the host copy asked for as a use that may make it, the
+/// slot's view made again, the device check. The slots are still queued and
+/// taken as before; only their way through the pass is shorter. Not a slot
+/// whose host copy is not there any more, was made in the last second, shows
+/// the texture by an earlier view of other levels, or (while the card has no
+/// room) is not made from this very view: those go the whole way.
+fn tabled_quick() -> bool {
+    crate::toggled!("VICTORY_TABLED_QUICK")
+}
+
+/// For [`tabled_quick`]: the title resource of the texture `held` views, if
+/// draws read it through tables (it has a staging buffer), the title fills
+/// it, and its host copy is there and was not made in the last second.
+/// Lookups only: nothing is made, and no level is asked for (not
+/// `placed_texture`, whose `want_level` may let a host copy go to make it
+/// again with sharper levels), so a slot that goes the whole way after all
+/// pays two lookups and a lock more and nothing else.
+fn tabled_texture(held: &View) -> Option<This> {
+    const BUFFER: u32 = 1;
+    let resource = match held {
+        View::Placed(false, resource, desc) if resource[0] != BUFFER => {
+            let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+            crate::resource::placed_known(address, resource)?
+        }
+        View::Shader(resource, _) => *resource as This,
+        _ => return None,
+    };
+    if !crate::texture::is_staged(resource) {
+        return None;
+    }
+    // (Not made here: a host copy let go goes the whole way, room and all.)
+    let copy = crate::resource::made_copy(resource)?;
+    let texture = &copy.texture;
+    (crate::texture::title_written(texture) && !crate::pool::fresh(texture)).then_some(resource)
+}
+
+/// A slot of the pass over textures picked by index is up to date: how long
+/// it waited, for the log's sums (`crate::texlate`) and for the file of
+/// `VICTORY_TEXTURE_MISS` (an `up_to_date` line, with what of its memory was
+/// `there` and whether the card had `room`).
+fn note_up_to_date(
+    host: &crate::descriptor::host::HostHeap,
+    index: u32,
+    view: Option<&View>,
+    frame: u64,
+    there: Option<u64>,
+    room: bool,
+) {
+    let Some((since, waited, away)) = rest(0, || host.texture_slot_since(index)) else {
+        return;
+    };
+    use crate::texlate::{Kind, note};
+    note(if waited { Kind::Waited } else { Kind::Ready }, since);
+    note(Kind::Noticed, away);
+    if crate::texmiss::on() {
+        let now = crate::host::now_ms();
+        let ago = |then: u64| (then != 0).then(|| now.saturating_sub(then));
+        let line = crate::texmiss::Line {
+            waited_ms: ago(since),
+            noticed_ms: ago(away),
+            turn: host.texture_slot_due_from(index).map(|due| frame.saturating_sub(due)),
+            mapped: there,
+            room: Some(room),
+            ..Default::default()
+        };
+        crate::texmiss::line("up_to_date", index, view, line, false);
+    }
+}
 /// The queue of textures picked by index at the last pass
 /// (`TextureQueue::census`): slots in it, due, waiting for their memory,
 /// uploaded in part, and the frames the oldest due one has waited.
@@ -2887,6 +2979,55 @@ impl State {
                 tells.tell(index, write, Told::Done(None));
                 continue;
             }
+            // (`VICTORY_TABLED_QUICK=0`: not.) A slot whose texture the draws keep up
+            // to date goes now, with what the pass did for it below and no
+            // more ([`tabled_quick`]): its memory is there (all of it), its
+            // host copy too, and it shows no earlier view of the texture.
+            // While the card has no room, only a slot made from this very view,
+            // as below: a new view of other levels asks for them
+            // (`resource::want_level`, from `readable`), which may let the
+            // host copy go and make it again.
+            if tabled_quick()
+                && !baking
+                && partly.is_none()
+                && let Some(handle) = heap.handle(index)
+                && let Some(view) = held.as_ref()
+                && let Some(resource) = rest(6, || tabled_texture(view))
+                && !(crate::resource::held_only()
+                    && rest(1, || host.texture_slot_shows_other(index, handle)))
+                && (room
+                    || reupload_when_full()
+                        && rest(1, || host.texture_slot_made_from(index, handle)))
+            {
+                let late = room && rest(1, || !host.texture_slot_made_from(index, handle));
+                // Readable in this list, and its staging buffer kept as a
+                // table read keeps it (`crate::texture::upload_from`).
+                crate::texture::PICKING.set(Some(there.unwrap_or(u64::MAX)));
+                let _ = crate::residency::take_staging_deferred();
+                timed(3, || readable(list, sampled.kind, view));
+                crate::texture::PICKING.set(None);
+                if crate::residency::take_staging_deferred() || crate::residency::upload_refused() {
+                    served = false;
+                    break;
+                }
+                note_up_to_date(host, index, Some(view), frame, there, room);
+                // A slot new to it shows it at once, as below: draws keep it.
+                if late {
+                    shown(0, || {
+                        let _ = host.mirror(index, handle, true);
+                    });
+                }
+                let again = rest(5, || crate::texture::staged(resource, there.is_none()))
+                    .and_then(|(_, whole)| (!whole).then_some((frame + 120, 0)));
+                if again.is_some() {
+                    HEAP_TEXTURES_PARTLY[1].fetch_add(1, Ordering::Relaxed);
+                }
+                HEAP_TEXTURES_TABLED.fetch_add(1, Ordering::Relaxed);
+                HEAP_TEXTURES_TABLED_QUICK.fetch_add(1, Ordering::Relaxed);
+                outcome(slot_outcome::TABLED);
+                tells.tell(index, write, Told::Done(again));
+                continue;
+            }
             // From here on a host texture is made: not without room. The
             // slot stays due.
             // Not so a slot already made from this very view: its host
@@ -3060,24 +3201,7 @@ impl State {
                 served = false;
                 break;
             }
-            if let Some((since, waited, away)) = rest(0, || host.texture_slot_since(index)) {
-                use crate::texlate::{Kind, note};
-                note(if waited { Kind::Waited } else { Kind::Ready }, since);
-                note(Kind::Noticed, away);
-                if crate::texmiss::on() {
-                    let now = crate::host::now_ms();
-                    let ago = |then: u64| (then != 0).then(|| now.saturating_sub(then));
-                    let line = crate::texmiss::Line {
-                        waited_ms: ago(since),
-                        noticed_ms: ago(away),
-                        turn: host.texture_slot_due_from(index).map(|due| frame.saturating_sub(due)),
-                        mapped: there,
-                        room: Some(room),
-                        ..Default::default()
-                    };
-                    crate::texmiss::line("up_to_date", index, view.as_ref(), line, false);
-                }
-            }
+            note_up_to_date(host, index, view.as_ref(), frame, there, room);
             if shows_other && let Some(handle) = heap.handle(index) {
                 shown(2, || host.texture_slot_flip(list, index, handle));
             }

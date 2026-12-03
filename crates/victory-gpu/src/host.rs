@@ -12349,6 +12349,7 @@ impl Meter {
                 let slots = crate::draw::HEAP_TEXTURE_SLOTS
                     .each_ref()
                     .map(|n| n.swap(0, Ordering::Relaxed));
+                let tabled_quick = crate::draw::HEAP_TEXTURES_TABLED_QUICK.swap(0, Ordering::Relaxed);
                 if all > 0 {
                     tracing::info!(
                         "the pass over textures picked by index, in the last 5 seconds: {all} ms in all, of them {looks} ms looking \
@@ -12383,7 +12384,8 @@ impl Meter {
                              {n_early} early ({} ms), {n_bake} before bakes ({} ms), {at_time} stopped at their time, {at_bytes} at their \
                              bytes; slots taken {}: {} looked at again and unchanged, {} memory not there, {} no more of it there, \
                              {} nothing to bring up to date, {} held back for room, {} the same as their host copy, {} uploaded \
-                             ahead, {} uploaded in the pass's list, {} read through tables",
+                             ahead, {} uploaded in the pass's list, {} read through tables ({tabled_quick} of them let go at once; \
+                             VICTORY_TABLED_QUICK=0: none)",
                         rest.saturating_sub(
                             queue + records + prints + ahead + shown + whole + checks
                         ),
