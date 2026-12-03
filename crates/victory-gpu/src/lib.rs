@@ -148,6 +148,13 @@ pub fn frame_phase() -> u32 {
     copystat::phase()
 }
 
+/// How many milliseconds ago the last frame was presented (`None` before the
+/// first), for the stack dumps on a stall (`VICTORY_STALL_STACKS`).
+#[cfg(all(windows, feature = "diagnostics"))]
+pub fn since_present_ms() -> Option<u64> {
+    copystat::since_presented_ms()
+}
+
 /// Frames the title has begun (its frame waits that ended), for logs.
 pub fn frames_begun() -> u64 {
     frame::current()

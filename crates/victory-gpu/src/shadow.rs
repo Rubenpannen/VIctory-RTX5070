@@ -449,7 +449,7 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
     if !host.card_ready() {
         return None;
     }
-    // (Nothing without `VICTORY_BUFFERS_AHEAD`.)
+    // (Nothing with `VICTORY_BUFFERS_AHEAD=0`.)
     crate::ahead::want_card();
     // Only while the card has room: with this copy on it, a fifth of the
     // budget the system gives us must still be free. Copies are made when
@@ -5888,30 +5888,76 @@ pub(crate) fn peek(address: u64, len: u64) -> Option<Arc<Shadow>> {
     buffers_read().range(..=(address, usize::MAX)).rev().take(64).find(|(_, e)| e.end >= end).and_then(|(_, e)| e.shadow.clone())
 }
 
+/// Whether a title buffer's copy is made with [`BUFFERS`] let go
+/// (`VICTORY_BUFFER_COPY_UNLOCKED`, on unless 0; `VICTORY_AB` may name it).
+/// It was made under the map's write lock: a host buffer made, made
+/// resident (a wait for the card near its budget) and named, while every
+/// recording thread that looked for any buffer's copy waited, as they all do
+/// for each view a draw names. On the load of a scene many buffers get
+/// their copies at once, from five threads. Let go, two threads that ask for
+/// the same new buffer at once may each make a copy; the second to come
+/// back takes the first's and lets its own go. 0: under the lock, as
+/// before. What it saves is not measured: the hitch of a scene's load is
+/// where it may show.
+fn buffer_copy_unlocked() -> bool {
+    crate::toggled!("VICTORY_BUFFER_COPY_UNLOCKED")
+}
+
 fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
     let quick = quick_find();
     if quick && let Some(shadow) = found(address, len) {
         return Some(shadow);
     }
     let end = address.checked_add(len.max(1))?;
-    {
-        let map = buffers_read();
-        match map.range(..=(address, usize::MAX)).rev().take(64).find(|(_, e)| e.end >= end) {
-            // The copy is made already (nearly always).
-            Some((_, Entry { shadow: Some(shadow), .. })) => {
-                if quick {
-                    // (Nobody changes the map while this lock is held.)
-                    remember(address, len, BUFFERS_CHANGED.load(Ordering::SeqCst), shadow);
+    // (Not with title buffers opened in place, `VICTORY_INPLACE=2`: one
+    // opened with the lock let go is not in the map yet, so memory the title
+    // frees meanwhile would not let it go: `in_place_let_go`.)
+    let unlocked = buffer_copy_unlocked() && crate::inplace::level() < 2;
+    // (Twice at most, let go: a buffer the title let go of while its copy was
+    // made is looked for again.)
+    for _ in 0..2 {
+        let (key, buffer_end) = {
+            let map = buffers_read();
+            match map.range(..=(address, usize::MAX)).rev().take(64).find(|(_, e)| e.end >= end) {
+                // The copy is made already (nearly always).
+                Some((_, Entry { shadow: Some(shadow), .. })) => {
+                    if quick {
+                        // (Nobody changes the map while this lock is held.)
+                        remember(address, len, BUFFERS_CHANGED.load(Ordering::SeqCst), shadow);
+                    }
+                    return Some(shadow.clone());
                 }
-                return Some(shadow.clone());
+                Some((key, entry)) => (*key, entry.end),
+                None => {
+                    drop(map);
+                    return loose(address, end, len <= 1, any);
+                }
             }
-            Some(_) => {}
-            None => {
-                drop(map);
-                return loose(address, end, len <= 1, any);
-            }
+        };
+        if !unlocked {
+            return lookup_locked(address, end, len, any);
         }
+        let made = new_copy(key.0, buffer_end - key.0)?;
+        let mut map = buffers();
+        let Some(entry) = map.get_mut(&key).filter(|e| e.end == buffer_end) else {
+            // (`map` goes before `made`: a copy is let go with no lock held.)
+            continue;
+        };
+        if let Some(theirs) = &entry.shadow {
+            return Some(theirs.clone());
+        }
+        if made.card.is_some() {
+            carded(&made);
+        }
+        entry.shadow = Some(made.clone());
+        return Some(made);
     }
+    None
+}
+
+/// [`lookup`]'s copy made under [`BUFFERS`]' write lock
+/// (`VICTORY_BUFFER_COPY_UNLOCKED=0`), as before.
+fn lookup_locked(address: u64, end: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
     let mut map = buffers();
     let key = map
         .range(..=(address, usize::MAX))
@@ -5925,7 +5971,20 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
     };
     let entry = map.get_mut(&key)?;
     if entry.shadow.is_none() {
-        let len = entry.end - key.0;
+        let shadow = new_copy(key.0, entry.end - key.0)?;
+        if shadow.card.is_some() {
+            carded(&shadow);
+        }
+        entry.shadow = Some(shadow);
+    }
+    entry.shadow.clone()
+}
+
+/// A new copy of the title buffer at `start`, `len` bytes: in place, in
+/// write-combined card memory, or a host buffer (with its card side for a
+/// big one); not yet [`carded`].
+fn new_copy(start: u64, len: u64) -> Option<Arc<Shadow>> {
+    {
         // Rounded up so that views ending in the buffer's last 256 bytes fit.
         // Shaders write some buffers (unordered access), so not upload memory.
         let size = len.next_multiple_of(1 << 16);
@@ -5934,9 +5993,8 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         // memory. Not the big ones `cards` puts in the card's memory: those
         // are read too often to stay in the PC's.
         let big = cards() && (size >= card_limits().0 || card_all());
-        if !big && let Some(placed) = crate::inplace::place_for(key.0, len, false) {
-            entry.shadow = Some(Arc::new(Shadow::placed(placed, key.0, len, false)));
-            return entry.shadow.clone();
+        if !big && let Some(placed) = crate::inplace::place_for(start, len, false) {
+            return Some(Arc::new(Shadow::placed(placed, start, len, false)));
         }
         // Write-combined memory with `VICTORY_WC_BAR`: one buffer in the card's
         // memory that the CPU maps, no CPU's side, nothing sent, and what
@@ -5944,34 +6002,33 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         // (From VIctory-NVIDIA 50c15a1, readmet3xt-lab.)
         if wc_bar()
             && len >= wc_no_back_min()
-            && is_write_combined(key.0, len)
+            && is_write_combined(start, len)
             && let Some((buffer, data)) = wc_mapped_for(size)
         {
             crate::host::name(&buffer, || {
-                format!("title buffer {:#x}+{len:#x} mapped on the card", key.0)
+                format!("title buffer {start:#x}+{len:#x} mapped on the card")
             });
             tracing::info!(
-                start = format_args!("{:#x}", key.0),
+                start = format_args!("{start:#x}"),
                 len,
                 "a write-combined buffer's host copy is in card memory the CPU maps"
             );
             // SAFETY: a live buffer.
             let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-            let mut shadow = Shadow::new(buffer, data, gpu, key.0, len);
+            let mut shadow = Shadow::new(buffer, data, gpu, start, len);
             shadow.mapped = true;
             *shadow.wc.get_mut() = 2;
-            entry.shadow = Some(Arc::new(shadow));
-            return entry.shadow.clone();
+            return Some(Arc::new(shadow));
         }
         let (buffer, data) = host()?.shared_buffer(size)?;
-        crate::host::name(&buffer, || format!("title buffer {:#x}+{len:#x}", key.0));
+        crate::host::name(&buffer, || format!("title buffer {start:#x}+{len:#x}"));
         // A big one, with `cards`: shaders get a buffer in the card's own
         // memory, and the one just made is the CPU's side.
         let (buffer, card) = match card_for(size) {
             Some(on_card) => {
-                crate::host::name(&on_card, || format!("title buffer {:#x}+{len:#x} on the card", key.0));
+                crate::host::name(&on_card, || format!("title buffer {start:#x}+{len:#x} on the card"));
                 tracing::info!(
-                    start = format_args!("{:#x}", key.0),
+                    start = format_args!("{start:#x}"),
                     len,
                     "a buffer's host copy is in the card's memory"
                 );
@@ -5992,26 +6049,21 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
         if len >= 16 << 20 {
             tracing::info!(
-                start = format_args!("{:#x}", key.0),
+                start = format_args!("{start:#x}"),
                 len,
                 "large buffer copied to the host"
             );
         } else {
             tracing::debug!(
-                start = format_args!("{:#x}", key.0),
+                start = format_args!("{start:#x}"),
                 len,
                 "buffer copied to the host"
             );
         }
-        let mut shadow = Shadow::new(buffer, data, gpu, key.0, len);
+        let mut shadow = Shadow::new(buffer, data, gpu, start, len);
         shadow.card = card;
-        let shadow = Arc::new(shadow);
-        if shadow.card.is_some() {
-            carded(&shadow);
-        }
-        entry.shadow = Some(shadow);
+        Some(Arc::new(shadow))
     }
-    entry.shadow.clone()
 }
 
 /// Titles also use memory outside any buffer object as GPU memory (

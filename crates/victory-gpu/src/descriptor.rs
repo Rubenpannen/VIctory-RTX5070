@@ -751,6 +751,8 @@ static SYNC_SPLIT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomi
 /// Nothing while no heap page changed.
 #[cfg(windows)]
 pub(crate) fn sync_line(frames: f64) {
+    #[cfg(feature = "diagnostics")]
+    past_cut_line();
     crate::port_descriptors::line(frames);
     let [twins, moved, lost, exact] =
         [0, 1, 2, 3].map(|i| host::TWINS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
@@ -813,6 +815,116 @@ pub(crate) fn sync_line(frames: f64) {
         split[3] / 1e6 / frames,
         split[4] / 1e6 / frames
     );
+}
+
+/// Diagnostics (NVIDIA's view heap cap): every 5 s, the title's view records
+/// in the slots of a view heap past those the host heap keeps in place.
+///
+/// The host heap holds 1,000,000 views on NVIDIA, the title's heap
+/// 1,245,184 (run of 2026-12-03 18:13): its slots from 606,783 on
+/// (`VICTORY_DYNAMIC_SLOTS` takes the rest for per-draw tables) have no
+/// host counterpart, and the heap sync leaves them alone (`mirrored_count`).
+/// A shader that picks such a slot by an index it computes reads what the
+/// host keeps at that index, a per-draw table's slot up to the null slot
+/// (`victory_shader::emit::set_view_heap_limit`) and null from it on, not
+/// the title's view; and nothing said whether the title has views there.
+/// The textures picked by index of that run went up to slot 606,777 at an
+/// even density, the cut's edge. This says how many view records lie past
+/// the cut, how many of their views are alive, the highest of those, how
+/// many changed since the last look, and the view records of the whole heap
+/// by 65,536 slots (where it is empty). The heap is read through the kernel
+/// (`host::read_into`, which neither faults nor trips guards) on the meter
+/// thread, about 40 MB a look; the line gives the milliseconds.
+#[cfg(all(windows, feature = "diagnostics"))]
+fn past_cut_line() {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    /// When the last look was, and the past-cut records each heap (by its
+    /// first descriptor's address) had then.
+    type Looked = Option<(std::time::Instant, HashMap<u64, Vec<[u32; 3]>>)>;
+    static LAST: Mutex<Looked> = Mutex::new(None);
+    const BAND: u32 = 1 << 16;
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_ref().is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(5)) {
+        return;
+    }
+    let mut seen = last.take().map(|(_, seen)| seen).unwrap_or_default();
+    // The capped view heaps: first descriptor, title slots, slots in place,
+    // record size. Taken under the lock, read after it: a heap let go
+    // meanwhile only makes reads fail or read what is there now.
+    let capped: Vec<(u64, u32, u32, u64)> = {
+        let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+        heaps
+            .iter()
+            .filter_map(|&(_, _, at)| {
+                // SAFETY: registered heaps are live while the lock is held.
+                let heap = unsafe { &*(at as *const Heap) };
+                let host = heap.host.get()?.as_ref()?;
+                let step = increment(heap.desc.kind)?;
+                (!heap.samplers() && host.count() < heap.desc.count)
+                    .then_some((heap.start, heap.desc.count, host.count(), u64::from(step)))
+            })
+            .collect()
+    };
+    let mut keep = HashMap::new();
+    for (start, count, cut, step) in capped {
+        let began = std::time::Instant::now();
+        let before = seen.remove(&start).filter(|b| b.len() == (count - cut) as usize);
+        let mut now = vec![[0u32; 3]; (count - cut) as usize];
+        let (mut views, mut live, mut changed, mut unread) = (0u64, 0u64, 0u64, 0u64);
+        let mut highest: Option<u32> = None;
+        let mut bands = vec![0u64; count.div_ceil(BAND) as usize];
+        // 2,048 records of 32 bytes a read: a page the title has not mapped
+        // costs only its own records.
+        let per_read = (65536 / step).max(1) as u32;
+        let mut bytes = vec![0u8; (u64::from(per_read) * step) as usize];
+        let mut first = 0u32;
+        while first < count {
+            let n = per_read.min(count - first);
+            let buffer = &mut bytes[..(u64::from(n) * step) as usize];
+            if !crate::host::read_into((start + u64::from(first) * step) as *const u8, buffer) {
+                unread += u64::from(n);
+                first += n;
+                continue;
+            }
+            for (k, record) in buffer.chunks_exact(step as usize).enumerate() {
+                let slot = first + k as u32;
+                let words = [0, 1, 2].map(|w| {
+                    u32::from_le_bytes(record[4 * w..4 * w + 4].try_into().unwrap_or([0; 4]))
+                });
+                let view = words[0] == VIEW_TAG;
+                if view {
+                    bands[(slot / BAND) as usize] += 1;
+                }
+                if slot < cut {
+                    continue;
+                }
+                let past = (slot - cut) as usize;
+                changed += u64::from(before.as_ref().is_some_and(|b| b[past] != words));
+                now[past] = words;
+                if view {
+                    views += 1;
+                    if view_at(words[1], words[2]).is_some() {
+                        live += 1;
+                        highest = Some(slot);
+                    }
+                }
+            }
+            first += n;
+        }
+        let bands = bands.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
+        let changed =
+            if before.is_some() { changed.to_string() } else { "- (first look)".to_owned() };
+        let highest = highest.map_or_else(|| "none".to_owned(), |s| s.to_string());
+        tracing::info!(
+            "the title's views past the host heap's own slots (diagnostics; a shader picking one by index reads a per-draw table's slot or null, not it): \
+             heap of {count} slots, {cut} in place; past them {views} view records, {live} of live views, the highest live at slot {highest}, \
+             {changed} records changed since the last look, {unread} slots not readable; view records by 65,536 slots: {bands}; {:.1} ms",
+            began.elapsed().as_secs_f64() * 1000.0
+        );
+        keep.insert(start, now);
+    }
+    *last = Some((std::time::Instant::now(), keep));
 }
 
 /// Title descriptor slots in a changed byte range that have host counterparts.

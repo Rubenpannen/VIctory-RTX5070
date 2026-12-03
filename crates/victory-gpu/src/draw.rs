@@ -1786,6 +1786,13 @@ impl State {
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
         crate::lap!(PIPELINE);
+        // A depth plane whose twin this list wrote is drawn from it before
+        // the draw tests it, not when the list closes; the pass set state
+        // of ours, so the title's is set again, as after a cut, before the
+        // draw binds its own (`HostList::plane_before_draw`).
+        if self.depth != 0 && list.plane_before_draw(self.depth as This) {
+            self.replay(list);
+        }
         let Some(p) = crate::pipeline::host_pipeline_for(self.pipeline as This, &self.target_formats) else {
             return false;
         };
@@ -1854,7 +1861,7 @@ impl State {
         }
         if self.depth != 0 {
             // A depth texture shaders also write: what they wrote, first.
-            list.twin_use(self.depth as This, false, true);
+            list.twin_use(self.depth as This, false, true, crate::host::TwinAt::Target);
             // A view that writes neither plane keeps the texture readable:
             // the depth read state, together with the shader read states
             // if this draw's shaders read the same texture (the write state
@@ -5264,7 +5271,7 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
                 crate::texture::upload_from(list, *resource as This, first);
             }
             // A depth texture shaders also write: what they wrote, first.
-            list.twin_use(*resource as This, false, false);
+            list.twin_use(*resource as This, false, false, crate::host::TwinAt::ShaderRead);
             // The depth target the draw only tests is read in both ways at
             // once: both read states, which its preparation asks for too.
             let (tested, _) = TESTED_DEPTH.get();
@@ -5296,7 +5303,7 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
             // Some compute-written textures are also read by the title CPU.
             list.texture_written(*resource as This);
             // Unordered access to a depth texture is its colour twin's.
-            if !list.twin_use(*resource as This, true, true) {
+            if !list.twin_use(*resource as This, true, true, crate::host::TwinAt::Unordered) {
                 crate::list::ensure_state(list, *resource as This, UNORDERED_ACCESS);
             }
         }

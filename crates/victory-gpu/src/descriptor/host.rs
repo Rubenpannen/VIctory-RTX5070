@@ -2233,9 +2233,18 @@ impl HostHeap {
                 count
             } else {
                 // shortcut: descriptors past the host's limit are left out; a title that reaches
-                // them needs remapping. They read the null slot instead.
-                tracing::warn!(count, "host view heap capped at {size}; views past it read a null slot");
-                null - extra
+                // them needs remapping. A shader picking one by index reads what the host keeps
+                // there: a per-draw table's slot below the null slot, the null slot from it on
+                // (the diagnostics line "the title's views past the host heap's own slots"
+                // counts them).
+                let in_place = null - extra;
+                tracing::warn!(
+                    count,
+                    in_place,
+                    "host view heap capped at {size}: the title's slots from {in_place} on have no host counterpart; \
+                     a shader picking one by index reads a per-draw table's slot below {null}, null from it on"
+                );
+                in_place
             };
             match make(size) {
                 Ok(heap) => (heap, fitted, size),

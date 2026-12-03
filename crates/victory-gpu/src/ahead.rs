@@ -11,9 +11,8 @@
 //!
 //! With `VICTORY_BUFFERS_AHEAD=<n>` a thread of low priority makes them while the title shows
 //! its logos and keeps some in store afterwards: that many at first (at most 16384), at most
-//! 1024 kept afterwards. Unset or `0`, the default here: none is made, the thread is never
-//! started and every buffer is made when it is asked for, as before (VIctory-NVIDIA makes
-//! 4096 by default).
+//! 1024 kept afterwards; 4096 when unset ([`DEFAULT`]). `0`: none is made, the thread is never
+//! started and every buffer is made when it is asked for, as before.
 //!
 //! A buffer taken from here is what [`crate::host::Host::shared_buffer`] or
 //! [`crate::host::Host::uav_buffer`] would have made then: new, zeroed, its memory there. It
@@ -54,17 +53,23 @@ static CARD_WANTED: AtomicBool = AtomicBool::new(false);
 /// Taken from the store: buffers the CPU maps, buffers on the card.
 static TAKEN: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 
-/// How many are made at first (`VICTORY_BUFFERS_AHEAD=<n>`, at most 16384; 0, the default:
-/// none, nothing here does anything).
+/// How many are made at first (`VICTORY_BUFFERS_AHEAD=<n>`, at most 16384; unset, empty or
+/// not a number: [`DEFAULT`]; 0: none, nothing here does anything).
 fn first() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| {
-        std::env::var("VICTORY_BUFFERS_AHEAD")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or(0)
-            .min(16384)
-    })
+    *N.get_or_init(|| asked(std::env::var("VICTORY_BUFFERS_AHEAD").ok().as_deref()))
+}
+
+/// Made at first when nothing else is asked for. With 4096 the longest frame of a scene's load
+/// was 2.1 and 2.0 s against 5.0 s without (runs of 2026-12-03 19:29, 19:32 and 19:26): 3,230
+/// of the title's small buffers came from the store there, 213 were made on the spot. Play's
+/// frame rate and the streaming after the load were the same. (0 until 2026-12-03, as before
+/// the port; VIctory-NVIDIA's default.)
+const DEFAULT: usize = 4096;
+
+/// [`first`] of the switch's value.
+fn asked(value: Option<&str>) -> usize {
+    value.and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(DEFAULT).min(16384)
 }
 
 /// Starts the thread that makes the buffers, once. Called when the first title buffer of any
@@ -197,5 +202,21 @@ fn fill() {
             // (None could be made, and each failure is said in the log: not in a tight loop.)
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unset, empty or not a number: the default; 0 turns it off; at most 16384.
+    #[test]
+    fn buffers_ahead_default_to_4096() {
+        assert_eq!(asked(None), 4096);
+        assert_eq!(asked(Some("")), 4096);
+        assert_eq!(asked(Some("x")), 4096);
+        assert_eq!(asked(Some("0")), 0);
+        assert_eq!(asked(Some(" 512 ")), 512);
+        assert_eq!(asked(Some("99999")), 16384);
     }
 }

@@ -650,6 +650,12 @@ fn lds_bounds_exempt() -> bool {
 /// before the approximate ones) and `_Trail` (`c06aa62112ffba4c`; runs 121-124). Why is not
 /// known. Unless `VICTORY_WAVE_WIDE=1` asks for every program to be widened, they take the
 /// approximate local waves ([`emit_once`]), as they did before.
+///
+/// Not the group barriers: with the two host waves of their one console wave meeting by a
+/// counter in shared memory read a bounded number of times instead (as xcl e99b0bd ended
+/// such a hang on NVIDIA), `_Sprite` still hung the RTX 5070 about 10 s after its first bind,
+/// its indirect dispatch the first command not done, in both runs of 2026-12-03 20:19 and
+/// 20:23 (a trial switch, taken out again).
 const WIDE_HANGS: [&str; 2] = ["2561af9577c47289", "c06aa62112ffba4c"];
 
 /// Whether the program being translated ([`with_program`]) is one of [`WIDE_HANGS`].

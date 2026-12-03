@@ -2017,6 +2017,29 @@ struct TwinUse {
     late: bool,
 }
 
+/// The use a list makes of a depth texture that has a colour twin
+/// ([`HostList::twin_use`]): which side, and for the depth side what kind,
+/// for [`crate::resource::PLANES_LATE`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TwinAt {
+    /// The depth target of a draw.
+    Target = 0,
+    /// A view a shader reads (a draw's or a dispatch's).
+    ShaderRead = 1,
+    /// Unordered access, which is the twin's.
+    Unordered = 2,
+    /// A copy into or out of it.
+    Copy = 3,
+    /// A copy to read back.
+    ReadBack = 4,
+    /// A resolve into or out of it.
+    Resolve = 5,
+    /// A clear of it as depth.
+    Clear = 6,
+    /// An input of a library (`crate::external`).
+    External = 7,
+}
+
 /// The pass that draws the twin of a depth plane into the plane: one
 /// triangle over each mip of each slice, its pixel shader writing the
 /// twin's texel as the depth, with the depth test "always" and no stencil
@@ -9135,6 +9158,7 @@ impl HostList {
         resource: crate::object::This,
         colour: bool,
         write: bool,
+        at: TwinAt,
     ) -> bool {
         const UNORDERED_ACCESS: u32 = 0x8;
         // Asked for every texture a draw reads: most have no twin.
@@ -9184,6 +9208,22 @@ impl HostList {
         if copy && !colour && twin.plane.is_some() {
             u.late = true;
             crate::resource::PLANES[2].fetch_add(1, Ordering::Relaxed);
+            // Which use, to find what takes the plane before its pass (none
+            // of them a draw's depth target since `plane_before_draw`: 0 of
+            // 3,117 in the run of 2026-12-03 20:14); the first few named.
+            let n = crate::resource::PLANES_LATE[at as usize].fetch_add(1, Ordering::Relaxed);
+            if n < 4 {
+                // SAFETY: a live texture.
+                let d = unsafe { depth.texture.GetDesc() };
+                tracing::info!(
+                    use_ = ?at,
+                    frame = crate::frame::current(),
+                    width = d.Width,
+                    height = d.Height,
+                    format = d.Format.0,
+                    "a depth plane used in the list that wrote its twin, before the plane's pass"
+                );
+            }
         }
         drop(twins);
         if copy {
@@ -9198,11 +9238,59 @@ impl HostList {
         true
     }
 
+    /// Before a draw that tests or writes depth texture `resource` (its
+    /// pipeline, heaps and state not yet set): if this list wrote the twin
+    /// of the texture's depth plane since the plane last had it, the twin is
+    /// copied into the texture and drawn into the plane now, and true is
+    /// returned. The pass set a pipeline, heaps, a target, a viewport and a
+    /// scissor of ours: the caller sets the title's back
+    /// (`crate::draw::State::replay`) before it binds the draw's.
+    ///
+    /// The plane's pass ran only when the list closed (`twins_to_depth`), so
+    /// a draw later in the same list tested the plane as it was before
+    /// (`twin_use`, counted in [`crate::resource::PLANES`]): 2,234 times in
+    /// the 172 s run of 2026-12-03 19:29 and 3,121 in the 406 s one of
+    /// 18:13, about once a frame. The title's tiled lighting writes its
+    /// material classes into such a twin (`CS_GenerateMaterialMasks`,
+    /// `CS_MaterialTilesInitial`) and its draws then test the plane EQUAL at
+    /// a class's depth, one class a draw: with the plane a frame behind,
+    /// each class was lit where its pixels were in the frame before. That
+    /// this is what showed at the edges of the water is not known.
+    pub(crate) fn plane_before_draw(&self, resource: crate::object::This) -> bool {
+        let Some(twin) = crate::resource::twin(resource) else {
+            return false;
+        };
+        if twin.plane.is_none() {
+            return false;
+        }
+        let Some(depth) = crate::resource::host_copy(resource) else {
+            return false;
+        };
+        {
+            let mut twins = self.twins.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(u) = twins.get_mut(&(std::sync::Arc::as_ptr(&twin) as usize)) else {
+                return false;
+            };
+            if u.behind[0] != Some(true) {
+                return false;
+            }
+            // As `twins_to_depth` leaves it: the texture has what was written.
+            u.behind[0] = Some(false);
+            u.late = false;
+        }
+        self.changed_something();
+        self.twin_copy(&depth, &twin, false);
+        self.pass_plane(&depth, &twin);
+        crate::resource::PLANES[3].fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
     /// Records the pass that draws the twin of the depth plane of `depth`
     /// into the plane, if `twin` has one, with the moves to the states the
     /// pass needs; the twin is left in the unordered access state. Only
     /// for a list that records nothing of the title's afterwards
-    /// (`record_plane_pass`).
+    /// (`record_plane_pass`), or that sets the title's state again after it
+    /// (`plane_before_draw`).
     fn pass_plane(
         &self,
         depth: &std::sync::Arc<crate::resource::HostTexture>,
@@ -12609,13 +12697,27 @@ impl Meter {
                 du2 = crate::resource::DEPTH_UNORDERED[2].load(Ordering::Relaxed),
                 du3 = crate::resource::DEPTH_UNORDERED[3].load(Ordering::Relaxed),
                 refused = format!(
-                    "{} ({} copies made of views off their buffer's elements); depth twins: {} alive, {} depth textures left without one; twin copies per frame: {twin_to_depth:.1} into depth textures, {twin_to_colour:.1} into twins; depth planes: {planes:.1} drawn from their twins per frame, {} times not given back to a twin, {} times used before the pass",
+                    "{} ({} copies made of views off their buffer's elements); depth twins: {} alive, {} depth textures left without one; twin copies per frame: {twin_to_depth:.1} into depth textures, {twin_to_colour:.1} into twins; depth planes: {planes:.1} drawn from their twins per frame, {} times not given back to a twin, {} times used before the pass (by {}), {} times drawn before a draw in the list that wrote the twin",
                     crate::descriptor::host::REFUSED_VIEWS.load(Ordering::Relaxed),
                     crate::shadow::OWN_MADE.load(Ordering::Relaxed),
                     crate::resource::TWINS[0].load(Ordering::Relaxed),
                     crate::resource::TWINS[1].load(Ordering::Relaxed),
                     crate::resource::PLANES[1].load(Ordering::Relaxed),
-                    crate::resource::PLANES[2].load(Ordering::Relaxed)
+                    crate::resource::PLANES[2].load(Ordering::Relaxed),
+                    {
+                        let n = |i: usize| crate::resource::PLANES_LATE[i].load(Ordering::Relaxed);
+                        format!(
+                            "depth targets {}, shader reads {}, copies {}, read-backs {}, resolves {}, clears {}, library inputs {}",
+                            n(0),
+                            n(1),
+                            n(3),
+                            n(4),
+                            n(5),
+                            n(6),
+                            n(7)
+                        )
+                    },
+                    crate::resource::PLANES[3].load(Ordering::Relaxed)
                 ),
                 making = crate::pipeline::making(),
                 placed = crate::descriptor::host::PLACED_TEXTURE_SLOTS.load(Ordering::Relaxed),
@@ -13463,7 +13565,7 @@ impl Host {
     /// the common state (buffers move out of it implicitly).
     pub(crate) fn shared_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         // (one made ahead, if it is of that size and one is in store: `crate::ahead`,
-        // `VICTORY_BUFFERS_AHEAD`; never without that switch)
+        // `VICTORY_BUFFERS_AHEAD`; never with it at 0)
         if size == crate::ahead::SIZE
             && let Some(made) = crate::ahead::shared()
         {

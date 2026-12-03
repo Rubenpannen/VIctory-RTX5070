@@ -48,7 +48,8 @@ struct Thread {
     samples: u64,
 }
 
-fn cpu(thread: HANDLE) -> u64 {
+/// The thread's processor time, kernel and user, in 100 ns.
+pub(crate) fn cpu(thread: HANDLE) -> u64 {
     // SAFETY: zeroed is a valid FILETIME, and the calls write them.
     let mut t: [FILETIME; 4] = unsafe { std::mem::zeroed() };
     let [a, b, c, d] = &mut t;

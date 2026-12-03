@@ -170,12 +170,18 @@ impl Ripe {
 /// Pieces cut from blocks that were not ripe, for want of a ripe one.
 static UNRIPE: AtomicU64 = AtomicU64::new(0);
 
-/// The free ranges of a block: start and length, never two that touch.
-struct Ranges(BTreeMap<u64, u64>);
+/// The free ranges of a block: start and length, never two that touch; and
+/// their bytes in all.
+struct Ranges(BTreeMap<u64, u64>, u64);
 
 impl Ranges {
     fn new(size: u64) -> Ranges {
-        Ranges(BTreeMap::from([(0, size)]))
+        Ranges(BTreeMap::from([(0, size)]), size)
+    }
+
+    /// The free bytes, in all its ranges.
+    fn bytes(&self) -> u64 {
+        self.1
     }
 
     /// The tightest place for `len` bytes at a multiple of `align`: the free
@@ -218,10 +224,12 @@ impl Ranges {
         if at + len < start + size {
             self.0.insert(at + len, start + size - at - len);
         }
+        self.1 -= len;
         Some(at)
     }
 
     fn give(&mut self, mut start: u64, mut len: u64) {
+        self.1 += len;
         if let Some((&before, &size)) = self.0.range(..start).next_back()
             && before + size == start
         {
@@ -362,14 +370,28 @@ impl<B: Clone> Pool<B> {
         // another has room: a piece cut from one would keep it. They are
         // still taken before a new block is made.
         // A ripe block comes before any that is not, marked or not.
+        // Of those, the fullest that has room (the least free bytes, the
+        // lowest on a tie): the first by index was taken before, so new
+        // pieces went into whichever block came first and the emptier ones
+        // seldom emptied, while blocks go back to the card only when empty
+        // (1.4 to 2.8 GB free in part-full blocks in the runs of 2026-12-03
+        // 16:35 and 17:05). (From TuxBox 106120c's tile pool, brcly, which
+        // takes the fullest first.)
         let mut found = None;
         'ripe: for draining in [false, true] {
-            for (i, block) in self.blocks.iter_mut().enumerate() {
-                if let Some(block) = block
-                    && block.draining == draining
-                    && ripe.is(block)
-                    && let Some(start) = block.free.take(len, align)
-                {
+            let mut fits: Vec<(u64, usize)> = self
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| {
+                    let b = b.as_ref()?;
+                    (b.draining == draining && ripe.is(b) && b.free.bytes() >= len)
+                        .then_some((b.free.bytes(), i))
+                })
+                .collect();
+            fits.sort_unstable();
+            for (_, i) in fits {
+                if let Some(start) = self.blocks[i].as_mut().and_then(|b| b.free.take(len, align)) {
                     found = Some((i, start));
                     break 'ripe;
                 }
@@ -513,7 +535,7 @@ impl<B: Clone> Pool<B> {
     /// any spare one does ([`Pool::reclaim`]).
     fn drain(&mut self, need: u64, now: u64) -> (Vec<bool>, u64) {
         fn held<B>(block: &Block<B>) -> u64 {
-            BLOCK - block.free.0.values().sum::<u64>()
+            BLOCK - block.free.bytes()
         }
         let mut marked = 0u64;
         for block in self.blocks.iter_mut().flatten() {
@@ -1427,6 +1449,36 @@ mod tests {
         assert_eq!(pool.drain(0, MARKED_MS + PASSED_MS), (vec![false; 4], 0));
         assert_eq!(pool.blocks(), 3);
         pool.give(quarter, REST);
+    }
+
+    /// A piece goes in the fullest block that has room for it, not the first
+    /// by index, so that the emptier blocks can empty and go back; a block
+    /// too full for it is passed over, and equal ones go by index.
+    #[test]
+    fn a_piece_goes_in_the_fullest_block_with_room() {
+        let mut pool: Pool<u32> = Pool::new(SPARE_KEPT);
+        for i in 0..3 {
+            pool.add(i, 0);
+        }
+        let mut cut = |block: usize, len: u64| {
+            pool.blocks[block].as_mut().unwrap().free.take(len, 1).unwrap();
+            pool.unavailable += len;
+        };
+        // Block 0 an eighth full, 1 three quarters, 2 seven eighths.
+        cut(0, BLOCK / 8);
+        cut(1, 3 * BLOCK / 4);
+        cut(2, 7 * BLOCK / 8);
+        let take = |pool: &mut Pool<u32>, len| pool.take(len, 1, 0, || panic!("a block was made")).unwrap().0.block;
+        assert_eq!(take(&mut pool, BLOCK / 16), 2);
+        // Block 2 has an eighth less a sixteenth: a quarter goes in 1.
+        assert_eq!(take(&mut pool, BLOCK / 4), 1);
+        // 1 is full now; 2 still has a sixteenth.
+        assert_eq!(take(&mut pool, BLOCK / 16), 2);
+        assert_eq!(take(&mut pool, BLOCK / 2), 0);
+        // The free bytes kept with the ranges are those of the ranges.
+        for b in pool.blocks.iter().flatten() {
+            assert_eq!(b.free.bytes(), b.free.0.values().sum::<u64>());
+        }
     }
 
     #[test]

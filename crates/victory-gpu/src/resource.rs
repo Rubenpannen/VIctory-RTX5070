@@ -397,10 +397,17 @@ pub(crate) static TWINS: [std::sync::atomic::AtomicU64; 4] =
 /// frame-rate line; and since the start, how often a depth plane's twin
 /// lacked what was written to the plane (not given to it), and how often a
 /// depth plane was used in the list that had written its twin, before the
-/// pass (which runs when the list closes).
+/// pass (which runs when the list closes), and how often the pass ran for a
+/// draw in such a list, before the draw (`HostList::plane_before_draw`).
 #[cfg(windows)]
-pub(crate) static PLANES: [std::sync::atomic::AtomicU64; 3] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+pub(crate) static PLANES: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// The uses of [`PLANES`]' third count (a depth plane used before its pass)
+/// by kind, as `crate::host::TwinAt` numbers them.
+#[cfg(windows)]
+pub(crate) static PLANES_LATE: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 
 /// The colour twin of title texture `this`, if it has one.
 #[cfg(windows)]
@@ -2651,24 +2658,35 @@ const UNMAPPED_BACK_MS: u64 = 10_000;
 /// is taken in a hurry from what was used seconds ago (see [`sweep_used`]).
 ///
 /// A copy goes when the texture is placed and the title fills it ([`fills`],
-/// the host never copied into it), nothing asked for it for two seconds and
+/// the host never copied into it), nothing asked for it for five seconds and
 /// `frames` frames, no list and no slot holds it, as the sweep requires; and
 /// its first page is not mapped: a texture's smallest levels lie there,
 /// mapped first and unmapped last. Mapped again and used, the texture is
 /// made and uploaded again as after any let go ([`UNMAPPED`] counts those).
 ///
-/// A part of the textures at each look (16,384, the next part at the next).
+/// A part of the textures at each look (4,096, the next part at the next).
 /// The first pages of those that may go are asked of the working set all at
 /// once (`crate::texture::in_working_set`); one there is mapped. Those not
 /// in it are asked one by one ([`crate::texture::committed`], a read through
 /// the kernel that fails on a page not there), under the copy's lock, at
 /// most 256 a look: the next look begins at the first one left. Runs inside
 /// the sweep, with the table of textures held.
+///
+/// In the first run with it (2026-12-03 18:13, 406 s), with 2 s of idle and
+/// parts of 16,384: 46,950 copies (7.5 GB) went, 5,700 of them were made
+/// again (1,080 within 10 s), and the looks took 1,984 ms in all, about
+/// 5 ms a second with the table of textures held, for 52,373 pages asked
+/// one by one: about 129 a look on average, so the cap of 256 stays.
+/// The idle time is five seconds now and the parts a quarter, so that a
+/// look holds the table about a quarter as long and a texture the title
+/// maps out and in again within seconds (one streamed back as the player
+/// turns) is kept; a pass over the whole table takes a second (a look) for
+/// every 4,096 textures it holds. Not measured after the change.
 #[cfg(windows)]
 fn let_go_unmapped(all: &std::collections::BTreeSet<usize>, frames: u64) {
     use std::sync::atomic::Ordering::Relaxed;
-    const IDLE_MS: u64 = 2_000;
-    const PART: usize = 16_384;
+    const IDLE_MS: u64 = 5_000;
+    const PART: usize = 4_096;
     const ONE_BY_ONE: usize = 256;
     static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     if !unmapped_go() {
@@ -5535,7 +5553,7 @@ mod tests {
         // A list in which a shader writes the twin: closing it copies the
         // twin into the stencil plane.
         let list = host.new_list().unwrap();
-        assert!(list.twin_use(depth, true, true));
+        assert!(list.twin_use(depth, true, true, crate::host::TwinAt::Unordered));
         list.twins_written();
         list.close();
         host.execute(&[&list]);
@@ -5762,7 +5780,7 @@ mod tests {
         // A list in which a shader writes the twins: closing it draws the
         // depth plane's twin into the plane.
         let list = host.new_list().unwrap();
-        assert!(list.twin_use(depth, true, true));
+        assert!(list.twin_use(depth, true, true, crate::host::TwinAt::Unordered));
         list.twins_written();
         list.close();
         host.execute(&[&list]);

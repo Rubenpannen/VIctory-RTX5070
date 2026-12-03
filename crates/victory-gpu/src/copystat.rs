@@ -1246,9 +1246,16 @@ pub(crate) fn present_begins() {
 /// A frame was presented.
 pub(crate) fn presented() {
     add(C::Frames, 1);
-    PRESENTED_AT.store(now_us(), Relaxed);
+    // Never 0, which is "not yet" to `since_presented_ms`.
+    PRESENTED_AT.store(now_us().max(1), Relaxed);
     RECORDED_SINCE.store(false, Relaxed);
     SUBMITTED_SINCE.store(false, Relaxed);
+}
+
+/// Milliseconds since the last frame was presented; `None` before the first.
+pub(crate) fn since_presented_ms() -> Option<u64> {
+    let at = PRESENTED_AT.load(Relaxed);
+    (at != 0).then(|| now_us().saturating_sub(at) / 1000)
 }
 
 fn page_faults() -> u64 {
