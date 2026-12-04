@@ -13,6 +13,9 @@ impl<'a> Lower<'a> {
     /// load-modify-store (`bufferLoad` + `bufferStore` with mask `0xF`), using
     /// an integer-typed handle `(10 | u, 0x405)` when `VIEW_INTEGER` is set so
     /// untouched channels on wider integer and float views are preserved bit-exact.
+    /// Through a table's view that moves halves (`halves`: the host shows its
+    /// unsigned twin) the 16-bit values go as they are, by the integer handle
+    /// alone, as the full-width store does.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn partial_typed_buffer_store(
         &mut self,
@@ -24,11 +27,28 @@ impl<'a> Lower<'a> {
         vals: &[V],
         count: u32,
         guard: Option<V>,
+        halves: bool,
     ) -> Result<(), Why> {
         let iu = self.s.m.undef(self.s.t.i32);
         self.s.flags |= flags::TYPED_UAV_LOADS;
         let void = self.s.t.void;
         let mask_all = self.s.m.i8(0xF);
+        if halves {
+            let h_int = self.handle(site, src, false, (10 | u, 0x405))?;
+            let i32t = self.s.t.i32;
+            let res_i32 = self.s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
+            let at = self.begin_guarded(guard);
+            let prev = self.s.op(self.cur, "bufferLoad.i32", Attr::ReadOnly, res_i32, 68, &[h_int, element, iu]);
+            let mut args = vec![h_int, element, iu];
+            args.extend(vals);
+            for ch in count..4 {
+                args.push(self.s.m.extract(self.cur, prev, ch));
+            }
+            args.push(mask_all);
+            self.s.op(self.cur, "bufferStore.i32", Attr::NoUnwind, void, 69, &args);
+            self.end_guarded(at, &[]);
+            return Ok(());
+        }
         if let Some((int, _)) = self.integer_view(src)? {
             let h_int = self.handle(site, src, false, (10 | u, 0x405))?;
             let c = self.cur;

@@ -858,6 +858,9 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
             ctx.Rdx = t >> 32;
             // Without a prefix, so 3 bytes: replaced by `rdtsc; nop`, which does the same, and
             // the next pass does not fault. (From sixmoon 8943aa8, srmoon.)
+            // shortcut: only a place whose first fault reads MPERF or APERF is replaced; a later
+            // pass there that names another register (ECX 2 and up, which the emulation answers
+            // with 0) reads the time stamp counter too.
             if len == 3
                 && known
                 && patches_rdpru()

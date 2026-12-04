@@ -3017,10 +3017,17 @@ pub fn writing(at: usize, len: usize) {
 /// nothing told: a block the title made writable stayed clean in the books,
 /// and its writes were never copied. Calls that opened blocks are counted and
 /// said at powers of two. (From foxhound de5ac0d, readmet3xt-lab.)
+///
+/// The lock is taken even where no block of the range is guarded: a block
+/// guarded between a look at [`PROTECTED`] and the title's change would have
+/// its guard undone unseen, the very loss this closes. What that costs a
+/// title that changes protections often is not measured:
+/// `VICTORY_PROTECT_WATCH=0` sends the change to the host with nothing told,
+/// as before, to measure it (`VICTORY_AB`).
 pub fn title_memory_protecting<R>(at: usize, len: usize, change: impl FnOnce() -> R) -> R {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static OPENED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-    if len == 0 {
+    if len == 0 || !crate::toggled!("VICTORY_PROTECT_WATCH") {
         return change();
     }
     let g = guards_timed();

@@ -77,7 +77,8 @@ and under its command line (`-NoSaved` leaves it out). Ahead of a run: `victory 
 (translate every shader into the cache) and `victory warm --used` (pre-build host pipelines for the
 driver's cache). Both are run with `VICTORY_LOOPS_WAVE=1` set, and `victory warm` with
 `VICTORY_SAMPLER_ORDER=1` as well, as `play.ps1` sets them in every run: without them they fill a
-shader cache key and a driver cache that the run does not use. Other subcommands (`inspect`, `census`, `translate`, `replay`, `config`,
+shader cache key and a driver cache that the run does not use. For runs with `-RayTracing`, run
+both with `VICTORY_BVH_BUILDER=1` too: it is in the shader cache key. Other subcommands (`inspect`, `census`, `translate`, `replay`, `config`,
 `upscaler-check`, ...) are in
 `apps/victory/src/main.rs`.
 

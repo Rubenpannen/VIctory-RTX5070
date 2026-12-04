@@ -14100,7 +14100,9 @@ impl<'a> Lower<'a> {
                 }
                 let h = self.handle(site, src, false, (10 | u, 0x409))?;
                 let element = index.unwrap_or(self.s.m.i32(0));
-                return self.partial_typed_buffer_store(site, src, u, h, element, &vals, count, guard);
+                // (Through a view of halves the 16-bit values go as they are, by the integer
+                // handle, as the full-width store's do.)
+                return self.partial_typed_buffer_store(site, src, u, h, element, &vals, count, guard, halves);
             }
             // A full-width typed store whose offset comes from a scalar register or the
             // descriptor's built base alone (`off`, with no vector or constant offset): that

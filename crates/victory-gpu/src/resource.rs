@@ -4076,6 +4076,7 @@ pub(crate) fn at_title_address(this: This) -> bool {
 /// (`D3D12_HEAP_TYPE`, `D3D12_CPU_PAGE_PROPERTY`); `None` for a texture, a
 /// null resource, or a buffer over title memory by address (for
 /// `crate::list::query_count`; from foxhound ef48db1, readmet3xt-lab).
+#[cfg(feature = "diagnostics")]
 pub(crate) fn buffer_heap(this: This) -> Option<(u32, u32)> {
     if this.is_null() {
         return None;

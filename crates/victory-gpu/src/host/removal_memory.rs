@@ -11,7 +11,7 @@
 //! since the last row, the 16 rows, and the adapter's two memory groups.
 //!
 //! `VICTORY_VIDEO_LOOK` (on unless `=0`): `0`, none of this; `2`, each row
-//! said as a line too.
+//! said as a line too (diagnostics builds; a release build takes it as on).
 //!
 //! (From foxhound b9fcee9, readmet3xt-lab, after fxceless a59a95c57.)
 
@@ -43,7 +43,8 @@ fn video_look() -> u8 {
     static ON: OnceLock<u8> = OnceLock::new();
     *ON.get_or_init(|| match std::env::var("VICTORY_VIDEO_LOOK").as_deref().map(str::trim) {
         Ok("0") => 0,
-        Ok("2") => 2,
+        // (A line a row: diagnostics builds.)
+        Ok("2") if cfg!(feature = "diagnostics") => 2,
         _ => 1,
     })
 }

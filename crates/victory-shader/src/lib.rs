@@ -33,7 +33,9 @@ pub mod structure;
 /// NVIDIA, native integer operations, the exact wave-wide form first for sixmoon's list, the
 /// underwater light's loops per console wave, one fault note per wave, shared directory looks,
 /// instance nodes with the builder on.
-pub const TRANSLATOR_VERSION: u32 = 17;
+/// 18: a typed store of some channels through a view of halves stores its 16-bit values by the
+/// integer handle (review of section B).
+pub const TRANSLATOR_VERSION: u32 = 18;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};

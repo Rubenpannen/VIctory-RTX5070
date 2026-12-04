@@ -5482,6 +5482,7 @@ use split::{CardTake, publish, split_send};
 mod font;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod indirects;
+#[cfg(feature = "diagnostics")]
 mod mark;
 mod menu;
 mod pacing;
@@ -13437,7 +13438,8 @@ impl Host {
                 crate::popwatch::take(&self.device, list, texture)
             };
             // F8: a mark, a line in the log and the picture of what is shown,
-            // without the panel and the menu (`mark`).
+            // without the panel and the menu (`mark`; diagnostics builds).
+            #[cfg(feature = "diagnostics")]
             let marked = if mark::pressed() {
                 if composed {
                     list.ResourceBarrier(&[transition(
@@ -13492,9 +13494,12 @@ impl Host {
                     0
                 }
             };
+            #[cfg(feature = "diagnostics")]
             if let Some(taken) = marked {
                 mark::sent(taken, flown);
             }
+            #[cfg(not(feature = "diagnostics"))]
+            let _ = flown;
             #[cfg(feature = "diagnostics")]
             if let Some(taken) = watched {
                 crate::popwatch::sent(taken, flown, frame);

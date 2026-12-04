@@ -18,6 +18,7 @@ use crate::object::{
 use crate::queue::Written;
 use crate::resource::PAGEABLE_IIDS;
 
+#[cfg(feature = "diagnostics")]
 pub(crate) mod query_count;
 #[cfg(windows)]
 pub(crate) mod thin;
@@ -1368,6 +1369,10 @@ fn bc_across(
         return None;
     }
     let (blocks_w, blocks_h) = (width.div_ceil(4), height.div_ceil(4));
+    // Both copies in whole blocks: a box of block-compressed data is block-aligned, and a level
+    // smaller than a block (2x2, 1x1) holds one whole block, so the source's box is rounded up
+    // to whole blocks as the buffer's footprint and the second copy's box are ([`bc_from_buffer`]).
+    let region = [region[0], region[1], region[2], region[0] + blocks_w * 4, region[1] + blocks_h * 4, region[5]];
     let row_pitch = (u64::from(blocks_w) * block).next_multiple_of(256) as u32;
     let bytes = u64::from(row_pitch) * u64::from(blocks_h) * u64::from(depth);
     let host = crate::host::host()?;
@@ -1801,6 +1806,7 @@ extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
 /// (`crate::query::occlusion`). (From foxhound ef48db1 and bcba355,
 /// readmet3xt-lab.)
 pub(super) extern "system" fn query_begin(this: This, heap: This, kind: u32, index: u32) {
+    #[cfg(feature = "diagnostics")]
     if query_count::on() {
         query_count::begin(kind);
     }
@@ -1820,6 +1826,7 @@ pub(super) extern "system" fn query_begin(this: This, heap: This, kind: u32, ind
 
 /// `EndQuery(heap, type, index)`: as [`query_begin`].
 pub(super) extern "system" fn query_end(this: This, heap: This, kind: u32, index: u32) {
+    #[cfg(feature = "diagnostics")]
     if query_count::on() {
         query_count::end(kind);
     }
@@ -1872,6 +1879,7 @@ extern "system" fn resolve_queries(
     if end > size {
         return;
     }
+    #[cfg(feature = "diagnostics")]
     if query_count::on() {
         query_count::resolve(kind, count, crate::resource::buffer_heap(buffer), data as u64 + offset, end - offset);
     }
@@ -2298,6 +2306,7 @@ extern "system" fn execute_indirect(
     };
     let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
     let counter = crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset);
+    #[cfg(feature = "diagnostics")]
     if query_count::on() {
         query_count::indirect(address, counter);
     }
