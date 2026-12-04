@@ -31,9 +31,10 @@ the log says what, and the title upscales and presents as it does without them.
    - `victory upscaler-check --present`: as `--device`, then three seconds of frame generation in
      a window of ours, with how many frames it showed.
 3. Play with `scripts\play.ps1 -Dlss quality` (or `dlaa`, `balanced`, `performance`), and with
-   frame generation `-Dlss quality -FrameGen` (`-FrameGenX 2` to `6`). The in-game F1 menu
+   frame generation `-Dlss quality -FrameGen` (`-FrameGenX 2` to `6`, or `7` for DLSS's
+   dynamic mode on an RTX 50: as many as the display's refresh rate asks). The in-game F1 menu
    sets DLSS, its mode and frame generation for the next start, and the frames shown per frame
-   rendered (2x to 6x) at once while frame generation runs.
+   rendered (2x to 6x, dynamic) at once while frame generation runs.
 
 Needed: a GeForce RTX card (frame generation: RTX 40 or later), Windows 10 2004 or later,
 hardware-accelerated GPU scheduling on (frame generation needs it).
@@ -52,7 +53,7 @@ All are in `SWITCHES.md`; the ones that matter here:
 | `VICTORY_DLSS_PRESET` | `default` | the DLSS model: `default`, `e`, `f`, `j`, `k`, `l`, `m` |
 | `VICTORY_DLSS_REACTIVE=0` | on | the title's reactive mask not given to DLSS |
 | `VICTORY_FRAMEGEN=1` | off | frame generation; needs DLSS and a `VICTORY_OUTPUT` smaller than 3840x2160 (the interface is then on a plane of its own) |
-| `VICTORY_FRAMEGEN_X` | 2 | frames shown per frame rendered, 2 to 6 |
+| `VICTORY_FRAMEGEN_X` | 2 | frames shown per frame rendered, 2 to 6; 7: DLSS's dynamic mode (RTX 50) |
 | `VICTORY_FRAMEGEN_HUDLESS=0` | on | the scene plane not tagged as the frame without the interface |
 | `VICTORY_FRAMEGEN_ROOM_MB` | 1024 | MiB the texture room line is lowered by while frame generation is ready |
 | `VICTORY_STREAMLINE_DIR` | see above | the folder with the DLLs |

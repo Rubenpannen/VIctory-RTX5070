@@ -113,6 +113,172 @@ fn patches_clzero() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_PATCH_CLZERO").is_none_or(|v| v != "0"))
 }
 
+/// Whether `rdpru` (reading MPERF or APERF, `ecx` 0 or 1) is replaced in the title's code the
+/// first time it faults, by `rdtsc` and a no-op ([`RDPRU_PATCH`]): the value the emulation gives
+/// anyway, without a trip into Windows each time the title reads its clock this way (only CPUs
+/// without it fault: Intel's). On by default; `VICTORY_PATCH_RDPRU=0` emulates each time, as
+/// before. (From sixmoon 8943aa8, srmoon.)
+fn patches_rdpru() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PATCH_RDPRU").is_none_or(|v| v != "0"))
+}
+
+/// `rdtsc; nop`, in place of `rdpru` (`0f 01 fd`).
+const RDPRU_PATCH: [u8; 3] = [0x0f, 0x31, 0x90];
+
+/// Whether SSE4a's `extrq`/`insertq` with their fields in the instruction (6 or 7 bytes) are
+/// replaced the first time they fault by a jump to the same operation in SSE2 ([`sse4a_stub`]).
+/// Each one emulated is a trip into Windows and back, and the title has them in code it runs
+/// every frame (only CPUs without SSE4a fault: Intel's). On by default;
+/// `VICTORY_PATCH_SSE4A=0` emulates each time, as before. (From sixmoon 8943aa8, srmoon.)
+fn patches_sse4a() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PATCH_SSE4A").is_none_or(|v| v != "0"))
+}
+
+/// An SSE instruction `prefix [REX] 0f op` between XMM registers `reg` and `rm` (ModRM mod 11).
+fn sse_rr(prefix: u8, op: u8, reg: u8, rm: u8) -> Vec<u8> {
+    let rex = 0x40 | ((reg >> 3) & 1) << 2 | ((rm >> 3) & 1);
+    let mut code = vec![prefix];
+    if rex != 0x40 {
+        code.push(rex);
+    }
+    code.extend([0x0f, op, 0xc0 | (reg & 7) << 3 | (rm & 7)]);
+    code
+}
+
+/// `prefix [REX] 0f op reg, [rip + to]`, the instruction placed at `here`.
+fn sse_rip(prefix: u8, op: u8, reg: u8, here: usize, to: usize) -> Option<Vec<u8>> {
+    let mut code = vec![prefix];
+    if reg >= 8 {
+        code.push(0x44);
+    }
+    code.extend([0x0f, op, (reg & 7) << 3 | 5]);
+    let end = here + code.len() + 4;
+    code.extend(i32::try_from(to as i64 - end as i64).ok()?.to_le_bytes());
+    Some(code)
+}
+
+/// `psrlq`/`psllq xmm, imm` (`/2` and `/6` of `66 0f 73`).
+fn shift_q(right: bool, xmm: u8, by: u8) -> Vec<u8> {
+    let mut code = vec![0x66];
+    if xmm >= 8 {
+        code.push(0x41);
+    }
+    code.extend([0x0f, 0x73, 0xc0 | (if right { 2 } else { 6 }) << 3 | (xmm & 7), by]);
+    code
+}
+
+/// `extrq`/`insertq` with fields in the instruction (`what`, `len` bytes at `at`) as SSE2 code at
+/// `stub` (16-byte aligned): its two 16-byte masks first, then the code, which ends with a jump
+/// to the next instruction; with the offset of its first instruction. The low quadword comes out
+/// as [`decode::extrq`]/[`decode::insertq`] make it, the high one zero, as the emulation leaves
+/// it, every other register and the flags as they were. (`insertq` takes a third register, kept
+/// on the stack meanwhile, `lea` moving the stack pointer so that the flags stay.) `None` for
+/// the forms with the field in a register. (From sixmoon 8943aa8, srmoon.)
+fn sse4a_stub(at: usize, len: usize, stub: usize, what: Insn) -> Option<(Vec<u8>, usize)> {
+    let Insn::Sse4a { op, xmm: dst, field: Field::Imm { len: bits, idx } } = what else {
+        return None;
+    };
+    let ones = |bits: u8| match bits & 63 {
+        0 => u64::MAX,
+        b => (1u64 << b) - 1,
+    };
+    let put = |code: &mut Vec<u8>, low: u64| code.extend(u128::from(low).to_le_bytes());
+    let mut code = Vec::new();
+    let entry = 32;
+    match op {
+        FieldOp::Extract => {
+            put(&mut code, ones(bits));
+            put(&mut code, 0);
+            let idx = idx & 63;
+            if idx > 0 {
+                code.extend(shift_q(true, dst, idx)); // psrlq dst, idx
+            }
+            let here = stub + code.len();
+            code.extend(sse_rip(0x66, 0xdb, dst, here, stub)?); // pand dst, [ones]
+        }
+        FieldOp::Insert { from: src } => {
+            let idx = u32::from(idx & 63);
+            let ones = ones(bits);
+            put(&mut code, ones);
+            put(&mut code, !ones.checked_shl(idx).unwrap_or(0));
+            let t = (0..16u8).find(|&t| t != dst && t != src)?;
+            code.extend([0x48, 0x8d, 0x64, 0x24, 0xf0]); // lea rsp, [rsp - 16]
+            let save = |load: bool| {
+                let mut c = vec![0xf3];
+                if t >= 8 {
+                    c.push(0x44);
+                }
+                c.extend([0x0f, if load { 0x6f } else { 0x7f }, (t & 7) << 3 | 4, 0x24]);
+                c
+            };
+            code.extend(save(false)); // movdqu [rsp], t
+            code.extend(sse_rr(0x66, 0x6f, t, src)); // movdqa t, src
+            let here = stub + code.len();
+            code.extend(sse_rip(0x66, 0xdb, t, here, stub)?); // pand t, [ones]
+            if idx > 0 {
+                code.extend(shift_q(false, t, idx as u8)); // psllq t, idx
+            }
+            let here = stub + code.len();
+            code.extend(sse_rip(0x66, 0xdb, dst, here, stub + 16)?); // pand dst, [!(ones << idx)]
+            code.extend(sse_rr(0x66, 0xeb, dst, t)); // por dst, t
+            code.extend(save(true)); // movdqu t, [rsp]
+            code.extend([0x48, 0x8d, 0x64, 0x24, 0x10]); // lea rsp, [rsp + 16]
+        }
+    }
+    let end = stub + code.len();
+    code.extend(jump(end, at + len)?);
+    Some((code, entry))
+}
+
+/// Replaces the `extrq`/`insertq` at `at` (`len` bytes, 5 at least, the first of them `code`)
+/// by a jump to an [`sse4a_stub`] in a stub region ([`STUBS`], as [`patch_clzero`] takes them):
+/// whether it did. (From sixmoon 8943aa8, srmoon.)
+///
+/// # Safety
+/// `at` is in the title's code, which stays mapped, and holds `what`, `len` bytes long.
+unsafe fn patch_sse4a(at: usize, code: &[u8], len: usize, what: Insn) -> bool {
+    let Some(&[a, b, c, d, e]) = code.get(..5) else {
+        return false;
+    };
+    if len < 5 || (at & 15) + 5 > 16 || sse4a_stub(at, len, at + 0x1000, what).is_none() {
+        return false;
+    }
+    let mut stubs = STUBS.lock().unwrap_or_else(|e| e.into_inner());
+    // The first region with room whose next stub this instruction's jump reaches.
+    let fits = |&(place, used): &(usize, usize)| {
+        let stub = place + used;
+        let (body, entry) = sse4a_stub(at, len, stub, what)?;
+        (used + body.len() <= STUBS_LEN).then_some(())?;
+        Some((body, jump(at, stub + entry)?))
+    };
+    let mut chosen = stubs.iter().enumerate().find_map(|(i, region)| fits(region).map(|(body, jump)| (i, body, jump)));
+    if chosen.is_none() {
+        if stubs.len() >= STUB_REGIONS {
+            return false;
+        }
+        let Some(place) = near(at) else {
+            return false;
+        };
+        stubs.push((place, 0));
+        let i = stubs.len() - 1;
+        chosen = fits(&stubs[i]).map(|(body, jump)| (i, body, jump));
+    }
+    let Some((i, body, jump)) = chosen else {
+        return false;
+    };
+    let (place, used) = &mut stubs[i];
+    let stub = *place + *used;
+    // SAFETY: inside the memory made for it, which nothing runs yet; then the title's code (no
+    // thread is inside the instruction's other bytes: a thread is only ever at its start).
+    unsafe {
+        std::ptr::copy_nonoverlapping(body.as_ptr(), stub as *mut u8, body.len());
+        *used += body.len().next_multiple_of(16);
+        patch(at, [a, b, c, d, e], jump)
+    }
+}
+
 /// `jmp rel32` at `at` to `to`, if it reaches.
 pub fn jump(at: usize, to: usize) -> Option<[u8; 5]> {
     let rel = i32::try_from(to as i64 - (at as i64 + 5)).ok()?;
@@ -686,9 +852,22 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
             // counter stands for both (a title reads their ratio, which is then 1).
             // SAFETY: reads the time stamp counter.
             let t = unsafe { core::arch::x86_64::_rdtsc() };
-            let t = if ctx.Rcx as u32 <= 1 { t } else { 0 };
+            let known = ctx.Rcx as u32 <= 1;
+            let t = if known { t } else { 0 };
             ctx.Rax = t & 0xffff_ffff;
             ctx.Rdx = t >> 32;
+            // Without a prefix, so 3 bytes: replaced by `rdtsc; nop`, which does the same, and
+            // the next pass does not fault. (From sixmoon 8943aa8, srmoon.)
+            if len == 3
+                && known
+                && patches_rdpru()
+                // SAFETY: the title's code, where the instruction just faulted; `rdtsc` leaves
+                // the flags and every other register as the emulation does.
+                && unsafe { patch(rip, [code[0], code[1], code[2]], RDPRU_PATCH) }
+            {
+                #[cfg(feature = "diagnostics")]
+                sites::patched();
+            }
         }
         Insn::Monitorx | Insn::Mwaitx => {
             // A wait the emulation skips; replaced in the code, so it does not fault again.
@@ -707,7 +886,18 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
             let cpu = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() };
             set_register(ctx, reg, u64::from(cpu));
         }
-        Insn::Sse4a { op, xmm, field } => bit_field(ctx, op, xmm, field),
+        Insn::Sse4a { op, xmm, field } => {
+            bit_field(ctx, op, xmm, field);
+            // With the field in the instruction: replaced by a jump to the same in SSE2.
+            if matches!(field, Field::Imm { .. })
+                && patches_sse4a()
+                // SAFETY: the title's code, where the instruction just faulted.
+                && unsafe { patch_sse4a(rip, code, len, what) }
+            {
+                #[cfg(feature = "diagnostics")]
+                sites::patched();
+            }
+        }
     }
     ctx.Rip += len as u64;
     CONTINUE_EXECUTION
@@ -1105,5 +1295,127 @@ mod tests {
         }
         assert!(clzero_stub(0x1000, 0x2000, [0x48, 0x39, 0xc0]).is_none(), "against rax itself");
         assert!(jump(0x1000, 0x9000_0000_0000).is_none(), "out of reach");
+    }
+
+    /// Runs the code at `at` (ending in `ret`) with xmm0, xmm1, xmm8 and xmm9 set to `x`, and
+    /// returns them after it.
+    unsafe fn run_with_xmm(at: usize, x: [u128; 4]) -> [u128; 4] {
+        let mut x = x;
+        // SAFETY: the caller's code, which only changes these registers and returns.
+        unsafe {
+            std::arch::asm!(
+                "movdqu xmm0, [{p}]", "movdqu xmm1, [{p} + 16]", "movdqu xmm8, [{p} + 32]", "movdqu xmm9, [{p} + 48]",
+                "call {f}",
+                "movdqu [{p}], xmm0", "movdqu [{p} + 16], xmm1", "movdqu [{p} + 32], xmm8", "movdqu [{p} + 48], xmm9",
+                p = in(reg) x.as_mut_ptr(), f = in(reg) at, out("xmm8") _, out("xmm9") _, clobber_abi("system"),
+            );
+        }
+        x
+    }
+
+    /// SSE4a's `extrq`/`insertq` with fields in the instruction become SSE2 code at their first
+    /// fault: it gives what the emulation gives (and, on a processor with SSE4a, the low
+    /// quadword the real instruction gives), leaves the other registers and the stack as they
+    /// were, and the next instruction runs after it. (From sixmoon 8943aa8, srmoon.)
+    #[test]
+    fn sse4a_with_fields_in_the_instruction_becomes_sse2() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree};
+        if !patches_sse4a() {
+            return;
+        }
+        let a: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
+        let b: u128 = 0x1111_2222_3333_4444_8899_aabb_ccdd_eeff;
+        let c: u128 = 0x5a5a_5a5a_a5a5_a5a5_0f0f_f0f0_3c3c_c3c3;
+        let d: u128 = 0xdead_beef_cafe_f00d_0bad_c0de_1234_5678;
+        // (instruction, the register it changes: 0 xmm0, 2 xmm8)
+        let cases: [(&[u8], usize); 8] = [
+            (&[0xf2, 0x0f, 0x78, 0xc1, 0x10, 0x10], 0),       // insertq xmm0, xmm1, 16, 16
+            (&[0xf2, 0x0f, 0x78, 0xc1, 0x00, 0x00], 0),       // the whole quadword
+            (&[0xf2, 0x0f, 0x78, 0xc1, 0x08, 0x38], 0),       // the top byte
+            (&[0xf2, 0x45, 0x0f, 0x78, 0xc1, 0x0c, 0x05], 2), // insertq xmm8, xmm9, 12, 5
+            (&[0x66, 0x0f, 0x78, 0xc0, 0x10, 0x10], 0),       // extrq xmm0, 16, 16
+            (&[0x66, 0x0f, 0x78, 0xc0, 0x04, 0x00], 0),       // the low nibble
+            (&[0x66, 0x0f, 0x78, 0xc0, 0x00, 0x08], 0),       // all from bit 8
+            (&[0x66, 0x41, 0x0f, 0x78, 0xc0, 0x07, 0x21], 2), // extrq xmm8, 7, 33
+        ];
+        // SAFETY: memory of our own, written and run inside it.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE).cast::<u8>();
+            assert!(!page.is_null());
+            for (i, &(insn, changed)) in cases.iter().enumerate() {
+                let at = page as usize + 64 * i + 8; // inside its 16 bytes
+                let mut bytes = insn.to_vec();
+                bytes.push(0xc3);
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len());
+                let before = [a, b, c, d];
+                // On a processor with the instruction: what it gives, before it is replaced.
+                let native = std::is_x86_feature_detected!("sse4a").then(|| run_with_xmm(at, before));
+                // The emulation at its fault.
+                let mut context: CONTEXT = std::mem::zeroed();
+                context.Rip = at as u64;
+                let x = &mut context.Anonymous.FltSave.XmmRegisters;
+                for (k, v) in [(0, a), (1, b), (8, c), (9, d)] {
+                    x[k].Low = v as u64;
+                    x[k].High = (v >> 64) as i64;
+                }
+                assert_eq!(emulate(&mut context), CONTINUE_EXECUTION, "case {i}");
+                assert_eq!(context.Rip as usize, at + insn.len(), "case {i}");
+                let x = context.Anonymous.FltSave.XmmRegisters;
+                let reg = [0, 1, 8, 9][changed];
+                let emulated = u128::from(x[reg].Low) | u128::from(x[reg].High as u64) << 64;
+                assert_eq!(*(at as *const u8), 0xe9, "case {i}: replaced by a jump");
+                let after = run_with_xmm(at, before);
+                assert_eq!(after[changed], emulated, "case {i}: as emulated");
+                for k in 0..4 {
+                    if k != changed {
+                        assert_eq!(after[k], before[k], "case {i}: register {k} kept");
+                    }
+                }
+                if let Some(native) = native {
+                    assert_eq!(after[changed] as u64, native[changed] as u64, "case {i}: as the processor does");
+                }
+            }
+            VirtualFree(page.cast(), 0, MEM_RELEASE);
+        }
+    }
+
+    /// `rdpru; ret` reading MPERF: emulated as the time-stamp counter, then replaced by
+    /// `rdtsc; nop`, which runs; an `rdpru` of a counter it does not know reads 0 and stays.
+    /// (From sixmoon 8943aa8, srmoon.)
+    #[test]
+    fn rdpru_faults_once_and_becomes_rdtsc() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+        };
+        // SAFETY: memory of our own, read, written and run within its page.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE).cast::<u8>();
+            assert!(!page.is_null());
+            let code = [0x0f, 0x01, 0xfd, 0xc3];
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(4), code.len());
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(20), code.len());
+            let mut old = 0;
+            assert_ne!(VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut old), 0);
+            let at = page as usize;
+            let mut context: CONTEXT = std::mem::zeroed();
+            context.Rip = (at + 4) as u64;
+            context.Rcx = 0;
+            let before = std::arch::x86_64::_rdtsc();
+            assert_eq!(emulate(&mut context), CONTINUE_EXECUTION);
+            assert_eq!(context.Rip, (at + 7) as u64);
+            assert!(((context.Rdx << 32) | context.Rax) >= before, "the time-stamp counter, in edx:eax");
+            if patches_rdpru() {
+                assert_eq!(std::slice::from_raw_parts(page.add(4), 4), [0x0f, 0x31, 0x90, 0xc3]);
+                let run: extern "system" fn() = std::mem::transmute(page.add(4));
+                run();
+            }
+            context.Rip = (at + 20) as u64;
+            context.Rcx = 7;
+            context.Rax = 1;
+            assert_eq!(emulate(&mut context), CONTINUE_EXECUTION);
+            assert_eq!((context.Rax, context.Rdx), (0, 0));
+            assert_eq!(std::slice::from_raw_parts(page.add(20), 3), [0x0f, 0x01, 0xfd], "an unknown counter is left to the emulation");
+            VirtualFree(page.cast(), 0, MEM_RELEASE);
+        }
     }
 }

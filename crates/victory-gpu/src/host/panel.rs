@@ -31,7 +31,7 @@ const GLYPH: (u32, u32) = (5, 7);
 const CELL: (u32, u32) = (6, 9);
 /// Characters in a line, lines, and the box's rim in dots.
 const COLUMNS: u32 = 40;
-const LINES: u32 = 10;
+const LINES: u32 = 11;
 const RIM: u32 = 3;
 
 /// The texts are put into one of these in turn: the card reads the others,
@@ -179,9 +179,51 @@ fn generated(fps: f64, per: u32) -> String {
     }
 }
 
+/// The frame times of the last [`TIMES_SPAN_MS`] the panel was shown, for
+/// the average and the 1 % low. (From sixmoon 6debe56, srmoon.)
+#[derive(Default)]
+struct Times {
+    ms: std::collections::VecDeque<f32>,
+    sum: f64,
+}
+
+/// Two minutes.
+const TIMES_SPAN_MS: f64 = 120_000.0;
+
+impl Times {
+    fn push(&mut self, ms: f32) {
+        self.ms.push_back(ms);
+        self.sum += f64::from(ms);
+        while self.sum > TIMES_SPAN_MS && self.ms.len() > 1 {
+            self.sum -= f64::from(self.ms.pop_front().unwrap_or(0.0));
+        }
+    }
+
+    /// The average frame rate and the 1 % low (the rate of the 99th
+    /// percentile frame time); 0 without frames.
+    fn rates(&self) -> (f64, f64) {
+        if self.ms.is_empty() || self.sum <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let avg = self.ms.len() as f64 * 1e3 / self.sum;
+        let mut times: Vec<f32> = self.ms.iter().copied().collect();
+        let at = ((times.len() as f64 * 0.99) as usize).min(times.len() - 1);
+        let (_, slow, _) = times.select_nth_unstable_by(at, f32::total_cmp);
+        (avg, 1e3 / f64::from(*slow).max(0.001))
+    }
+}
+
 /// The text. `c`: [`Counters`] per frame, `ms` a frame's time, `worst` the
-/// longest frame's, `cost` what this takes of a frame, in microseconds.
-fn text(c: &[f64; COUNTERS], ms: f64, worst: f64, cost: f64, host: &Host) -> Vec<String> {
+/// longest frame's, `cost` what this takes of a frame, in microseconds,
+/// `rates` the average frame rate and the 1 % low ([`Times::rates`]).
+fn text(
+    c: &[f64; COUNTERS],
+    ms: f64,
+    worst: f64,
+    cost: f64,
+    rates: (f64, f64),
+    host: &Host,
+) -> Vec<String> {
     let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
     let (working, private) = process_memory();
     let [budget, used, _, shared] = host.video_memory().unwrap_or_default();
@@ -190,6 +232,7 @@ fn text(c: &[f64; COUNTERS], ms: f64, worst: f64, cost: f64, host: &Host) -> Vec
     vec![
         format!("FPS {fps:.1}  FRAME {ms:.1} MS  LONGEST {worst:.0}"),
         generated(fps, crate::streamline::shown_per_frame()),
+        format!("AVG {:.1}  1% LOW {:.1} FPS (2 MIN)", rates.0, rates.1),
         format!("DRAWS {:.0}  DROPPED {:.0}", c[10], c[8]),
         format!("SUBMIT BUSY {:.1}  WAITS FOR GPU {:.1}", c[0] / 1e3, c[3] / 1e3),
         format!("GPU BUSY {:.1}  IDLE BEHIND US {:.1}", ms - idle, c[2] / 1e3),
@@ -267,6 +310,8 @@ pub(super) struct Panel {
     frames: u32,
     last: Instant,
     worst: f64,
+    /// The frame times of the last two minutes shown.
+    times: Times,
     /// What this took since the last text.
     cost: Duration,
     before: Counters,
@@ -284,6 +329,7 @@ impl Panel {
             frames: 0,
             last: now,
             worst: 0.0,
+            times: Times::default(),
             cost: Duration::ZERO,
             before: Counters::default(),
             lines: Vec::new(),
@@ -308,9 +354,14 @@ impl Panel {
             // (Shown from here on.)
             (self.since, self.last, self.worst, self.before) = (now, now, 0.0, Counters::now());
             self.frames = 0;
+            self.times = Times::default();
         }
         self.frames += 1;
-        self.worst = self.worst.max((now - self.last).as_secs_f64() * 1e3);
+        let took = (now - self.last).as_secs_f64() * 1e3;
+        self.worst = self.worst.max(took);
+        if took > 0.0 {
+            self.times.push(took as f32);
+        }
         self.last = now;
         let elapsed = now - self.since;
         if elapsed < EVERY && !(line && elapsed * 2 >= EVERY) {
@@ -322,7 +373,8 @@ impl Panel {
         let c = counters.since(self.before, frames);
         self.before = counters;
         let cost = self.cost.as_secs_f64() * 1e6 / frames;
-        self.lines = text(&c, elapsed.as_secs_f64() * 1e3 / frames, self.worst, cost, host);
+        let ms = elapsed.as_secs_f64() * 1e3 / frames;
+        self.lines = text(&c, ms, self.worst, cost, self.times.rates(), host);
         self.changed = true;
         (self.since, self.frames, self.worst) = (now, 0, 0.0);
         self.cost = now.elapsed();
@@ -414,6 +466,27 @@ mod tests {
         assert_eq!(generated(27.5, 1), "FRAME GEN OFF");
         assert_eq!(generated(27.5, 6), "FRAME GEN 6X  SHOWN 165.0 FPS");
         assert!(generated(999.9, 6).len() <= COLUMNS as usize);
+    }
+
+    /// The average is of all frames, the 1 % low of the slowest; older than
+    /// two minutes is let go.
+    #[test]
+    fn average_and_one_percent_low_are_of_the_last_two_minutes() {
+        let mut times = Times::default();
+        assert_eq!(times.rates(), (0.0, 0.0));
+        for i in 0..1000 {
+            times.push(if i % 100 == 0 { 50.0 } else { 10.0 });
+        }
+        let (avg, low) = times.rates();
+        assert!((avg - 1e3 / 10.4).abs() < 1e-6, "{avg}");
+        assert!((low - 20.0).abs() < 1e-6, "{low}");
+        // 12,000 frames of 10 ms are two minutes: the slow ones go.
+        for _ in 0..12_000 {
+            times.push(10.0);
+        }
+        assert_eq!(times.rates(), (100.0, 100.0));
+        let widest = format!("AVG {:.1}  1% LOW {:.1} FPS (2 MIN)", 999.9, 999.9);
+        assert!(widest.len() <= COLUMNS as usize);
     }
 
     #[test]

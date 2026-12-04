@@ -1979,8 +1979,11 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
         // Frames shown for each one rendered ([`framegen_times`]), no more
         // than this card and driver generate (the state says how many: 5 on
-        // an RTX 50).
-        let mut generated = wanted.max(2) - 1;
+        // an RTX 50). [`DYNAMIC`]: DLSS's dynamic mode where the card has it
+        // (an RTX 50), as many as the display's refresh rate asks, up to all
+        // it generates; 2x elsewhere. (From sixmoon 0da644a, srmoon.)
+        let dynamic = wanted == DYNAMIC;
+        let mut generated = if dynamic { 5 } else { wanted.max(2) - 1 };
         // Asked when switching off too: Streamline refuses an off with more frames than the
         // card makes ("invalid state"), and it was asked again at every present, with frame
         // generation stuck off. (From VIctory-NVIDIA f9a889bd, PsyloZ.)
@@ -1995,7 +1998,24 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
             } else {
                 1
             };
-            if generated > most {
+            if dynamic {
+                if code == 0 && state.is_dynamic_mfg_supported != 0 {
+                    if on {
+                        options.mode = abi::DLSSG_DYNAMIC;
+                        // 0: the display's refresh rate, as Streamline finds it.
+                        options.dynamic_target_frame_rate = 0.0;
+                    }
+                    generated = most;
+                } else {
+                    if on {
+                        tracing::warn!(
+                            "DLSS Frame Generation: the dynamic mode is not on this card (an \
+                             RTX 50 has it): 2x instead"
+                        );
+                    }
+                    generated = 1;
+                }
+            } else if generated > most {
                 tracing::warn!(
                     asked = generated + 1,
                     given = most + 1,
@@ -2003,6 +2023,8 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
                 );
                 generated = most;
             }
+        } else if dynamic {
+            generated = 1;
         }
         options.num_frames_to_generate = generated;
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
@@ -2016,6 +2038,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
             frame,
             on,
             times = generated + 1,
+            dynamic = options.mode == abi::DLSSG_DYNAMIC,
             code,
             result = abi::result_name(code),
             "DLSS Frame Generation switched"
@@ -2111,19 +2134,34 @@ unsafe extern "C" fn present_error(error: *const i32) {
 
 /// Frames shown for each one rendered with frame generation on, as asked at
 /// the start: `VICTORY_FRAMEGEN_X=2..6` (2 unless set; more than 2 needs an
-/// RTX 50); 0: ready but off.
+/// RTX 50), 7 ([`DYNAMIC`]) for DLSS's dynamic mode (RTX 50; 2x on other
+/// cards); 0: ready but off.
 fn framegen_times() -> u32 {
     static TIMES: OnceLock<u32> = OnceLock::new();
     *TIMES.get_or_init(|| {
         std::env::var("VICTORY_FRAMEGEN_X")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
-            .map_or(2, |n| if n == 0 { 0 } else { n.clamp(2, 6) })
+            .map_or(2, asked_times)
     })
 }
 
+/// What `VICTORY_FRAMEGEN_X` and the settings menu ask for to have DLSS's
+/// dynamic multi-frame generation: as many frames as the display's refresh
+/// rate asks, up to all the card generates. (From sixmoon 0da644a, srmoon.)
+pub(crate) const DYNAMIC: u32 = 7;
+
+/// An amount of frames asked, as kept: 0 off, [`DYNAMIC`], else 2 to 6.
+fn asked_times(n: u32) -> u32 {
+    match n {
+        0 => 0,
+        DYNAMIC => DYNAMIC,
+        n => n.clamp(2, 6),
+    }
+}
+
 /// What is asked of frame generation now: 0 off, 2..6 frames shown for each
-/// one rendered; `u32::MAX`: as at the start ([`framegen_times`]).
+/// one rendered, [`DYNAMIC`]; `u32::MAX`: as at the start ([`framegen_times`]).
 static FG_WANTED: AtomicU32 = AtomicU32::new(u32::MAX);
 
 fn framegen_wanted() -> u32 {
@@ -2145,11 +2183,11 @@ pub(crate) fn framegen_live() -> bool {
 }
 
 /// Asks frame generation off (0) or for `times` frames shown for each one
-/// rendered (2..6), from the next present on: the F1 menu's change of
-/// `VICTORY_FRAMEGEN_X`. Nothing changes without [`framegen_live`].
+/// rendered (2..6, or [`DYNAMIC`]), from the next present on: the F1 menu's
+/// change of `VICTORY_FRAMEGEN_X`. Nothing changes without [`framegen_live`].
 /// (From VIctory-NVIDIA 22c6be2, trustno1-coder.)
 pub(crate) fn set_framegen(times: u32) {
-    FG_WANTED.store(if times == 0 { 0 } else { times.clamp(2, 6) }, Relaxed);
+    FG_WANTED.store(asked_times(times), Relaxed);
     tracing::info!(times, live = framegen_live(), "frame generation: asked from the settings menu");
 }
 
@@ -2651,6 +2689,21 @@ pub(crate) fn line(frames: f64) {
                 ms(T_UPSCALE_LOCK)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod asked_times_tests {
+    use super::{DYNAMIC, asked_times};
+
+    #[test]
+    fn frames_asked_are_off_dynamic_or_two_to_six() {
+        assert_eq!(asked_times(0), 0);
+        assert_eq!(asked_times(1), 2);
+        assert_eq!(asked_times(4), 4);
+        assert_eq!(asked_times(6), 6);
+        assert_eq!(asked_times(DYNAMIC), DYNAMIC);
+        assert_eq!(asked_times(8), 6);
     }
 }
 

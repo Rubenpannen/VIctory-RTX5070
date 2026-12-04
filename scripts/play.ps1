@@ -13,7 +13,8 @@
 #               performance; the scene renders at that mode's scale (-RenderScale only if DLSS
 #               turns out not to be available)
 # -FrameGen     DLSS frame generation as well (needs -Dlss); -FrameGenX 2 to 6:
-#               frames shown per frame rendered (2 by default)
+#               frames shown per frame rendered (2 by default); 7: DLSS's dynamic mode, as
+#               many as the display's refresh rate asks (RTX 50; 2x on other cards)
 # -More        other settings: -More @{VICTORY_PANEL='1'}
 # -Log          also write the whole log to <data_dir>\logs\play-<date>-<time>.log (data_dir from
 #               victory.toml or VICTORY_DATA_DIR); -LogFile <path> writes it there instead. The log
@@ -37,7 +38,7 @@ param(
     [ValidateSet('series-x', 'series-s')][string]$Console = 'series-x',
     [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'off',
     [switch]$FrameGen,
-    [ValidateRange(2, 6)][int]$FrameGenX = 2,
+    [ValidateRange(2, 7)][int]$FrameGenX = 2,
     [hashtable]$More = @{},
     [switch]$Log,
     [string]$LogFile = '',
@@ -139,8 +140,8 @@ if ($saved.Contains('VICTORY_FRAMEGEN_X')) {
     $value = $saved['VICTORY_FRAMEGEN_X']
     if ('FrameGenX' -in $given) { Register-Saved 'VICTORY_FRAMEGEN_X' $false }
     elseif ($value -eq '') { Register-Saved 'VICTORY_FRAMEGEN_X' $true }
-    elseif ($value -match '^[02-6]$') { $fgTimes = $value; Register-Saved 'VICTORY_FRAMEGEN_X' $true }
-    else { Skip-Saved 'VICTORY_FRAMEGEN_X' 'not 0 or 2 to 6' }
+    elseif ($value -match '^[02-7]$') { $fgTimes = $value; Register-Saved 'VICTORY_FRAMEGEN_X' $true }
+    else { Skip-Saved 'VICTORY_FRAMEGEN_X' 'not 0 or 2 to 7' }
 }
 if ($saved.Contains('VICTORY_OUTPUT')) {
     $value = $saved['VICTORY_OUTPUT']
@@ -246,7 +247,7 @@ if ($RenderScale -ne 'title') { $settings.VICTORY_RENDER_SCALE = $RenderScale }
 if ($Log -or $LogFile) { $settings.VICTORY_TEXTURE_MISS = '1000' }
 $shown = if ($output -eq 'console') { 'the title''s own (3840x2160)' } else { $output }
 $scale = if ($Dlss -ne 'off') {
-    $fg = if (-not $FrameGen) { '' } elseif ($fgTimes -eq '0') { ', frame generation ready (off)' } else { ", frame generation ${fgTimes}x" }
+    $fg = if (-not $FrameGen) { '' } elseif ($fgTimes -eq '0') { ', frame generation ready (off)' } elseif ($fgTimes -eq '7') { ', frame generation dynamic' } else { ", frame generation ${fgTimes}x" }
     "DLSS $Dlss$fg"
 } elseif ($RenderScale -eq 'title') { 'its own 2/3' } else { $RenderScale }
 Write-Note "Output size: $shown; render scale: $scale"

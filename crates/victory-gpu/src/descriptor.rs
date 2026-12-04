@@ -460,6 +460,8 @@ pub(crate) fn sync_heaps() {
         let began = std::time::Instant::now();
         let copied = host.copied_begin(step as usize);
         let samplers = heap.samplers();
+        // Title slots past the host heap's share (`heap_share`).
+        let capped = !samplers && mirrored_count < heap.desc.count;
         let in_place = sync_in_place() && step == 32 && crate::safecopy::on();
         let found: Vec<std::sync::Mutex<SyncPart>> = parts.chunks(pages_a_job).map(|_| Default::default()).collect();
         let phase = crate::timeline::span("the heaps' records: pages read and compared");
@@ -473,6 +475,12 @@ pub(crate) fn sync_heaps() {
             for &(from, to, check) in parts.chunks(pages_a_job).nth(n).unwrap_or_default() {
                 let checking = check.then(std::time::Instant::now);
                 let slots = changed_slots(from, to, start as usize, step, mirrored_count);
+                // Written records at or past the host heap's share, which are
+                // not mirrored: counted for the log (`heap_share`).
+                if capped {
+                    let at = |a: usize| (a - start as usize) as u64;
+                    crate::heap_share::written(at(from), at(to), step, mirrored_count);
+                }
                 // A record that straddles the range's ends is left
                 // to the range that holds its first byte.
                 let first = ((from - start as usize) as u64).div_ceil(step).max(slots.start);

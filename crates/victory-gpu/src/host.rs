@@ -852,6 +852,9 @@ pub(crate) fn removal_context() -> String {
 /// Says [`removal_context`] in the log, once: called by whoever finds the
 /// host device removed.
 pub(crate) fn log_removal_context() {
+    // The memory then and in the seconds before, whatever else is on
+    // (`VICTORY_VIDEO_LOOK=0`: not; `removal_memory`).
+    removal_memory::say(host());
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !(trail_on() || dred_any()) || SAID.swap(true, Ordering::Relaxed) {
         return;
@@ -1263,6 +1266,10 @@ fn create() -> windows::core::Result<Host> {
                 );
             }
         }
+        // Diagnostics: `VICTORY_PIX=1`, PIX's GPU capturer, before the device
+        // (a mark then also takes a capture; `pix`).
+        #[cfg(feature = "diagnostics")]
+        pix::load();
         let mut device: Option<ID3D12Device> = None;
         // Diagnostics: the software adapter, on which a shader's wild access
         // is an access violation in this process (a crash report with the
@@ -2686,12 +2693,40 @@ pub(crate) fn dred_any() -> bool {
 
 /// Whether only the faulting address of a removed device is kept
 /// (`VICTORY_D3D12_DRED=faults`): no breadcrumbs, no markers and no texts, so
-/// it costs next to nothing and can stay on while the title is played.
+/// it costs next to nothing and can stay on while the title is played. On by
+/// default in diagnostics builds (`VICTORY_D3D12_DRED=0`: off); off by default
+/// in release builds, at the owner's word, where `faults` or any other value
+/// but 0 asks for it (breadcrumbs and markers are the diagnostics build's).
+/// Without it a removed device's report cannot tell a bad address from a
+/// hang. What it
+/// costs: the runtime keeps a record of each allocation made and freed (at
+/// creation and release, nothing a frame); objects are named only when a
+/// level is asked for ([`dred_asked`]). (From foxhound eec45f4,
+/// readmet3xt-lab.)
 pub(crate) fn dred_faults() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("VICTORY_D3D12_DRED") {
+        Err(_) => cfg!(feature = "diagnostics"),
+        Ok(v) => match v.trim() {
+            "" => cfg!(feature = "diagnostics"),
+            "faults" => true,
+            "0" => false,
+            _ => !cfg!(feature = "diagnostics"),
+        },
+    })
+}
+
+/// Whether a level of device-removed data was asked for by
+/// `VICTORY_D3D12_DRED` (not only the default [`dred_faults`]): our objects
+/// are named, and diagnostics builds keep their memory book, only then (a
+/// name for every texture made costs at each creation). The faulting address
+/// is placed among our memory without them (`shadow::near`, `near_heaps`).
+/// (From foxhound eec45f4, readmet3xt-lab.)
+pub(crate) fn dred_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics")
-            && std::env::var_os("VICTORY_D3D12_DRED").is_some_and(|v| v == "faults")
+        dred_any()
+            && std::env::var_os("VICTORY_D3D12_DRED").is_some_and(|v| !v.is_empty() && v != "0")
     })
 }
 
@@ -2914,7 +2949,7 @@ fn name_it(object: &impl Interface, text: impl FnOnce() -> String) {
     if crate::replay::record::on() {
         let text = text();
         crate::replay::record::name(object, &text);
-        if dred_any()
+        if dred_asked()
             && let Ok(object) = object.cast::<ID3D12Object>()
         {
             // SAFETY: a plain call on a live object.
@@ -2922,7 +2957,7 @@ fn name_it(object: &impl Interface, text: impl FnOnce() -> String) {
         }
         return;
     }
-    if dred_any()
+    if dred_asked()
         && let Ok(object) = object.cast::<ID3D12Object>()
     {
         // SAFETY: a plain call on a live object.
@@ -5447,12 +5482,16 @@ use split::{CardTake, publish, split_send};
 mod font;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod indirects;
+mod mark;
 mod menu;
 mod pacing;
 mod panel;
+#[cfg(feature = "diagnostics")]
+pub(crate) mod pix;
 mod place;
 pub(crate) mod present_aside;
 pub(crate) mod rec;
+mod removal_memory;
 mod send;
 mod upq;
 pub use menu::set_settings_file;
@@ -7845,6 +7884,8 @@ impl Host {
         }
         let was_working = working(true);
         submitting(1, runs.len());
+        // At most every tenth of a second, for a removal's report (`removal_memory`).
+        removal_memory::look(self);
         // The heaps' records begun now, beside the planning of steps done on
         // the card and the look at flights ([`HEAP_SYNC_FIRST`]). (From
         // VIctory-NVIDIA 66f7e54, readmet3xt-lab.)
@@ -8597,6 +8638,11 @@ impl Host {
                 text.push_str(&crate::descriptor::host::near_heaps(va));
                 #[cfg(feature = "diagnostics")]
                 text.push_str(&crate::book::at_loss(va));
+            } else if dred_any() {
+                // The card stopped without a bad address: a hang the driver
+                // reset, or a fault of another kind. (From foxhound eec45f4,
+                // readmet3xt-lab.)
+                text.push_str("; no page fault was recorded (a hang or reset, not a bad address)");
             }
             // The plain output: the extended one (with marker texts) came
             // back without stopped lists on this host.
@@ -12584,6 +12630,8 @@ impl Meter {
             place::between_line();
             batch_pool_line();
             crate::descriptor::sync_line(frames);
+            crate::heap_share::line(frames);
+            removal_memory::row();
             late_line(frames);
             crate::queue::behind_line(frames);
             crate::streamline::line(frames);
@@ -13388,6 +13436,28 @@ impl Host {
             } else {
                 crate::popwatch::take(&self.device, list, texture)
             };
+            // F8: a mark, a line in the log and the picture of what is shown,
+            // without the panel and the menu (`mark`).
+            let marked = if mark::pressed() {
+                if composed {
+                    list.ResourceBarrier(&[transition(
+                        &back,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    )]);
+                    let taken = mark::take(&self.device, list, &back, frame);
+                    list.ResourceBarrier(&[transition(
+                        &back,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                    )]);
+                    taken
+                } else {
+                    mark::take(&self.device, list, texture, frame)
+                }
+            } else {
+                None
+            };
             p.panel.draw(self, copy, &back, (width, height), format);
             p.menu.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
@@ -13422,12 +13492,13 @@ impl Host {
                     0
                 }
             };
+            if let Some(taken) = marked {
+                mark::sent(taken, flown);
+            }
             #[cfg(feature = "diagnostics")]
             if let Some(taken) = watched {
                 crate::popwatch::sent(taken, flown, frame);
             }
-            #[cfg(not(feature = "diagnostics"))]
-            let _ = flown;
             #[cfg(feature = "diagnostics")]
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
@@ -13808,6 +13879,8 @@ impl Host {
         static LAST: [std::sync::atomic::AtomicU64; 3] =
             [const { std::sync::atomic::AtomicU64::new(0) }; 3];
         let now = [own.Budget, own.CurrentUsage, shared.CurrentUsage];
+        // For the rows kept for a removal (`removal_memory`).
+        removal_memory::seen(own.CurrentUsage, own.Budget, shared.CurrentUsage);
         let last = [0, 1, 2].map(|i| LAST[i].swap(now[i], Ordering::Relaxed));
         if last[0] != 0 && last[0].abs_diff(own.Budget) >= (256u64 << 20) {
             tracing::info!(

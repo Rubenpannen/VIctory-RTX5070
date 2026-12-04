@@ -69,7 +69,7 @@ the title's output size (`VICTORY_OUTPUT`, 2560x1440 by default), `-RenderScale`
 `-Build diag|release` the binary, `-More @{...}` adds switches, and `-Log` / `-LogFile <path>` also
 write the log to a file (under the data folder by default; it holds the title's data, so the script
 refuses a path inside the repo). It exits with what the title returned (1 where it refused a log
-path). `-Dlss <mode>`, `-FrameGen` and `-FrameGenX 2..6` turn on DLSS and
+path). `-Dlss <mode>`, `-FrameGen` and `-FrameGenX 2..7` turn on DLSS and
 frame generation (NVIDIA's files come from `scripts\get-nvidia-sdks.ps1`, which
 puts them under the data folder, and `victory upscaler-check` says whether they load). In the title, F3 shows the stats panel and F1 the settings menu,
 which saves to `<data_dir>\victory-settings.txt`; `play.ps1` applies that file over its defaults

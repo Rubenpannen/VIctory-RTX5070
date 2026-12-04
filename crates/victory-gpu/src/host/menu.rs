@@ -102,7 +102,8 @@ const ITEMS: &[Item] = &[
     // Live while this start has frame generation ready ([`live`]).
     item(FRAMEGEN_X, "FRAMES SHOWN PER FRAME", &[
         ("2", "2X"), ("3", "3X"), ("4", "4X"), ("5", "5X"), ("6", "6X (MOST)"),
-        ("0", "0 (READY, OFF)"),
+        // DLSS's dynamic mode (`streamline::DYNAMIC`; from sixmoon 0da644a, srmoon).
+        ("7", "DYNAMIC (RTX 50)"), ("0", "0 (READY, OFF)"),
     ]),
     item("VICTORY_OUTPUT", "OUTPUT SIZE", &[
         ("2560x1440", "2560X1440"), ("1920x1080", "1920X1080"), ("1664x936", "1664X936"),
@@ -154,6 +155,8 @@ pub fn set_settings_file(path: PathBuf) {
     // (`VICTORY_TEXTURE_MISS`, `crate::texmiss`).
     if let Some(folder) = path.parent() {
         crate::texmiss::set_folder(folder.to_path_buf());
+        // And for the pictures of the F8 marks (`super::mark`).
+        super::mark::set_folder(folder.to_path_buf());
     }
     let _ = SETTINGS_FILE.set(path);
 }
