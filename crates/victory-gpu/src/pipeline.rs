@@ -470,11 +470,27 @@ fn pipeline<'a>(this: This) -> &'a Pipeline {
 
 /// List method: logs each pipeline's shaders the first time a list binds
 /// it, so a run lists the shaders its frames need first.
+/// Whether a flag that every bind sets is read before it is written, so a
+/// flag already set is not written again (on by default;
+/// `VICTORY_THIN_QUIET_WRITES=0`: written every time, as before). An
+/// unconditional atomic write takes the cache line from every other list
+/// translator that reads it. (From foxhound f56d6bf, readmet3xt-lab; its
+/// other half, the texture pass's per-frame word read before it is swapped,
+/// was here already from Belobug PR #414.)
+fn quiet_writes() -> bool {
+    crate::toggled!("VICTORY_THIN_QUIET_WRITES")
+}
+
 pub(crate) fn bound(this: This) {
     if this.is_null() {
         return;
     }
     let p = pipeline(this);
+    // (A load first: a pipeline bound before is not written again by every
+    // list that binds it, `quiet_writes`.)
+    if quiet_writes() && p.bound.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     if p.bound.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }

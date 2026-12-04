@@ -1330,6 +1330,11 @@ struct Hosted {
     gone: std::sync::atomic::AtomicBool,
     /// A texture of [`PLACED_TEXTURES`].
     placed: std::sync::atomic::AtomicBool,
+    /// [`TARGETS_ADDED`] (plus one) when [`alias_found`] last found no target
+    /// at this texture's address; 0: not asked. A target only ever comes
+    /// with an insert, which bumps the count, so while it is unchanged the
+    /// answer is still none, without [`TARGETS_AT`]'s lock.
+    no_alias_at: std::sync::atomic::AtomicU64,
     /// The lowest level a view asked for since it had no host copy
     /// ([`want_level`]; `u32::MAX`: none said).
     wanted: std::sync::atomic::AtomicU32,
@@ -1552,6 +1557,21 @@ fn textures() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<usize
 static TARGETS_AT: std::sync::Mutex<std::collections::BTreeMap<u64, usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Inserts into [`TARGETS_AT`] so far: a texture's "no target at my address"
+/// stays true while this is unchanged (a removal cannot make one appear).
+/// Bumped under the table's lock.
+#[cfg(windows)]
+static TARGETS_ADDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether [`alias_found`] and [`texture_at`] answer from what they found
+/// before without the global locks (on by default; `VICTORY_THIN_LOOKUPS=0`:
+/// each lookup takes its lock, as before). The list translators ask both for
+/// every texture view of every draw. (From foxhound a53a646, readmet3xt-lab.)
+#[cfg(windows)]
+pub(crate) fn quick_lookups() -> bool {
+    crate::toggled!("VICTORY_THIN_LOOKUPS")
+}
+
 /// For `this`, a texture made for a view the title placed in memory
 /// ([`texture_at`]): the title texture the host writes that lies in the
 /// same memory, if there is one of the same size, levels and layers with
@@ -1654,9 +1674,24 @@ fn alias_found(this: This, pin: bool) -> Option<This> {
     if !r.host.placed.load(Relaxed) || !fills(&r.desc) || !one(&r.desc) {
         return None;
     }
+    // No target here when last asked, and none added anywhere since: still
+    // none ([`quick_lookups`]).
+    let quick = quick_lookups();
+    let added = || TARGETS_ADDED.load(std::sync::atomic::Ordering::Acquire);
+    if quick && r.host.no_alias_at.load(Relaxed) == added() + 1 {
+        return None;
+    }
     // Under the table's lock: a texture leaves it before it is freed.
     let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
-    let other = *targets.get(&(r.data() as u64))? as This;
+    let Some(&other) = targets.get(&(r.data() as u64)) else {
+        if quick {
+            // (Read under the lock, so no insert falls between the miss and
+            // the count.)
+            r.host.no_alias_at.store(added() + 1, Relaxed);
+        }
+        return None;
+    };
+    let other = other as This;
     let o = resource(other);
     const DEPTH: u32 = 0x2;
     let same = one(&o.desc)
@@ -3908,6 +3943,29 @@ pub(crate) fn at_title_address(this: This) -> bool {
     !this.is_null() && matches!(resource(this).backing, Backing::Address(_))
 }
 
+/// The heap a buffer lies in, as its type and CPU page property
+/// (`D3D12_HEAP_TYPE`, `D3D12_CPU_PAGE_PROPERTY`); `None` for a texture, a
+/// null resource, or a buffer over title memory by address (for
+/// `crate::list::query_count`; from foxhound ef48db1, readmet3xt-lab).
+pub(crate) fn buffer_heap(this: This) -> Option<(u32, u32)> {
+    if this.is_null() {
+        return None;
+    }
+    let r = resource(this);
+    if r.desc.dimension != BUFFER {
+        return None;
+    }
+    match r.backing {
+        Backing::Committed(_) => Some((r.heap.kind, r.heap.cpu_pages)),
+        // SAFETY: a placed resource's heap outlives it.
+        Backing::Placed { heap, .. } => {
+            let p = unsafe { &(*heap.cast::<Heap>()).desc.properties };
+            Some((p.kind, p.cpu_pages))
+        }
+        Backing::Address(_) => None,
+    }
+}
+
 /// A buffer's host memory and size; `None` for textures.
 pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
     if this.is_null() {
@@ -3971,6 +4029,7 @@ fn hand_out_resource(
             no_room: std::sync::atomic::AtomicU64::new(0),
             gone: std::sync::atomic::AtomicBool::new(false),
             placed: std::sync::atomic::AtomicBool::new(false),
+            no_alias_at: std::sync::atomic::AtomicU64::new(0),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
             grown: std::sync::atomic::AtomicBool::new(false),
             slot_evicted: std::sync::atomic::AtomicU64::new(0),
@@ -3985,10 +4044,11 @@ fn hand_out_resource(
         textures().insert(at);
         crate::texback::replaced(resource.data() as usize);
         if !fills(&desc) {
-            TARGETS_AT
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(resource.data() as u64, at);
+            let mut targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+            targets.insert(resource.data() as u64, at);
+            // (Under the lock: an asker that saw the table without it sees the
+            // count moved.)
+            TARGETS_ADDED.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
         if !lazy() {
             let _ = hosted(at as This, true);
@@ -4225,6 +4285,28 @@ pub(crate) extern "system" fn create_at_address(
 static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 14]), usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+#[cfg(windows)]
+thread_local! {
+    /// What [`texture_at`] found on this thread, by its key ([`quick_lookups`]).
+    static PLACED_SEEN: std::cell::RefCell<std::collections::HashMap<(u64, [u32; 14]), usize>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Keeps `r` as [`texture_at`]'s answer for `(address, desc)` on this
+/// thread; a thread's table is cleared at 64k entries, so it stays small.
+#[cfg(windows)]
+fn placed_seen(address: u64, desc: &[u32; 14], r: usize) {
+    if !quick_lookups() {
+        return;
+    }
+    PLACED_SEEN.with_borrow_mut(|seen| {
+        if seen.len() >= 1 << 16 {
+            seen.clear();
+        }
+        seen.insert((address, *desc), r);
+    });
+}
+
 /// The placed textures asked for with filler words set, as asked
 /// (address and description): for [`PLACED_TWINS`]. At most [`twin_room`]
 /// entries: past that, new twins go uncounted (it grew for good, in release
@@ -4413,8 +4495,18 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
     #[cfg(feature = "diagnostics")]
     count_twin(address, desc, &key);
     let desc = &key;
+    // PLACED_TEXTURES only grows (its resources are kept for the run), so an
+    // answer once found stays right: each list translator keeps the ones it
+    // found ([`quick_lookups`]).
+    if quick_lookups()
+        && let Some(r) = PLACED_SEEN.with_borrow(|seen| seen.get(&(address, *desc)).copied())
+    {
+        return Some(r as This);
+    }
     let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(&r) = map.get(&(address, *desc)) {
+        drop(map);
+        placed_seen(address, desc, r);
         return Some(r as This);
     }
     // SAFETY: 56 bytes in the description's layout.
@@ -4441,6 +4533,8 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
         .host
         .placed
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    drop(map);
+    placed_seen(address, desc, out as usize);
     Some(out)
 }
 

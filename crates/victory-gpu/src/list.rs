@@ -18,6 +18,7 @@ use crate::object::{
 use crate::queue::Written;
 use crate::resource::PAGEABLE_IIDS;
 
+pub(crate) mod query_count;
 #[cfg(windows)]
 pub(crate) mod thin;
 
@@ -1794,9 +1795,44 @@ extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
     let _ = (this, x, y, z, flags);
 }
 
-/// `BeginQuery`/`EndQuery(heap, type, index)`: queries are answered when
-/// resolved.
-extern "system" fn query_mark(_: This, _heap: This, _kind: u32, _index: u32) {}
+/// `BeginQuery(heap, type, index)`: queries are answered when resolved
+/// (counted with `VICTORY_QUERY_COUNT=1`, [`query_count`]). With
+/// `VICTORY_QUERIES=1` an occlusion query (types 0 and 1) runs on the card
+/// (`crate::query::occlusion`). (From foxhound ef48db1 and bcba355,
+/// readmet3xt-lab.)
+pub(super) extern "system" fn query_begin(this: This, heap: This, kind: u32, index: u32) {
+    if query_count::on() {
+        query_count::begin(kind);
+    }
+    #[cfg(windows)]
+    if kind <= 1
+        && crate::query::occlusion::enabled()
+        && let Some(list) = host_list(this)
+    {
+        let native = list.queries.lock().unwrap_or_else(|e| e.into_inner()).begin(&list.list, heap, kind, index);
+        if let Some(native) = native {
+            list.keep(&native);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (this, heap, index);
+}
+
+/// `EndQuery(heap, type, index)`: as [`query_begin`].
+pub(super) extern "system" fn query_end(this: This, heap: This, kind: u32, index: u32) {
+    if query_count::on() {
+        query_count::end(kind);
+    }
+    #[cfg(windows)]
+    if kind <= 1
+        && crate::query::occlusion::enabled()
+        && let Some(list) = host_list(this)
+    {
+        list.queries.lock().unwrap_or_else(|e| e.into_inner()).end(&list.list, heap, kind, index);
+    }
+    #[cfg(not(windows))]
+    let _ = (this, heap, index);
+}
 
 /// `ResolveQueryData(heap, type, first, count, buffer, offset)`: writes
 /// each query's result into the buffer once the list has run. Timestamps
@@ -1804,12 +1840,14 @@ extern "system" fn query_mark(_: This, _heap: This, _kind: u32, _index: u32) {}
 /// samples passed and binary occlusion (1) visible, so nothing is culled
 /// by a query.
 /// shortcut: no query runs on the host GPU; results are plausible values,
-/// not measured ones (time spans come out as the submission's length).
+/// not measured ones (time spans come out as the submission's length). With
+/// `VICTORY_QUERIES=1` occlusion results measured in this host list after
+/// their end are written instead (`crate::query::occlusion`).
 extern "system" fn resolve_queries(
     this: This,
-    _heap: This,
+    heap: This,
     kind: u32,
-    _first: u32,
+    first: u32,
     count: u32,
     buffer: This,
     offset: u64,
@@ -1834,7 +1872,37 @@ extern "system" fn resolve_queries(
     if end > size {
         return;
     }
+    if query_count::on() {
+        query_count::resolve(kind, count, crate::resource::buffer_heap(buffer), data as u64 + offset, end - offset);
+    }
+    // With `VICTORY_QUERIES=1`: occlusion results measured in this host list
+    // after their end, else "visible" as before (`crate::query::occlusion`).
+    #[cfg(windows)]
+    let measured = (kind == OCCLUSION || kind == BINARY) && crate::query::occlusion::enabled();
+    #[cfg(windows)]
+    let list = if measured { host_list(this) } else { None };
+    #[cfg(not(windows))]
+    let _ = (heap, first);
     for i in 0..u64::from(count) {
+        #[cfg(windows)]
+        let what = match (&list, what) {
+            (Some(list), Written::Value(fallback)) => {
+                use crate::query::occlusion;
+                let answer = list.queries.lock().unwrap_or_else(|e| e.into_inner()).answer(heap, kind, first + i as u32);
+                match answer {
+                    Ok(address) => Written::Measured { address, fallback },
+                    Err(why) => {
+                        occlusion::late(why);
+                        what
+                    }
+                }
+            }
+            (None, _) if measured => {
+                crate::query::occlusion::late(crate::query::occlusion::Late::NotHere);
+                what
+            }
+            _ => what,
+        };
         // Wider results are written as 8-byte pieces.
         for piece in 0..bytes / 8 {
             // SAFETY: inside the buffer, checked above.
@@ -1842,6 +1910,10 @@ extern "system" fn resolve_queries(
             let what = if piece == 0 { what } else { Written::Value(0) };
             defer_write(this, at as u64, what, 8);
         }
+    }
+    #[cfg(windows)]
+    if measured {
+        crate::query::occlusion::line();
     }
 }
 
@@ -2129,6 +2201,13 @@ mod state {
         if indirect != 0 {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!("indirect mesh dispatches dropped"));
+            // Open occlusion queries would count samples not drawn (`VICTORY_QUERIES=1`).
+            #[cfg(windows)]
+            if crate::query::occlusion::enabled()
+                && let Some(list) = super::host_list(this)
+            {
+                list.taint_queries();
+            }
             return;
         }
         with_state(this, |list, s| s.dispatch_mesh(list, x));
@@ -2208,10 +2287,20 @@ extern "system" fn execute_indirect(
 ) {
     count_draw();
     let Some((stride, args)) = crate::signature::layout(signature) else {
+        // Open occlusion queries would count samples not drawn (`VICTORY_QUERIES=1`).
+        #[cfg(windows)]
+        if crate::query::occlusion::enabled()
+            && let Some(list) = host_list(this)
+        {
+            list.taint_queries();
+        }
         return;
     };
     let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
     let counter = crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset);
+    if query_count::on() {
+        query_count::indirect(address, counter);
+    }
     let mut ran = false;
     #[cfg(windows)]
     if let ([[kind, ..]], Some(address)) = (args, address)
@@ -2233,6 +2322,13 @@ extern "system" fn execute_indirect(
     }
     if ran {
         return;
+    }
+    // Open occlusion queries would count samples not drawn (`VICTORY_QUERIES=1`).
+    #[cfg(windows)]
+    if crate::query::occlusion::enabled()
+        && let Some(list) = host_list(this)
+    {
+        list.taint_queries();
     }
     INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
@@ -2628,8 +2724,8 @@ const METHODS: [(usize, *const ()); 52] = [
 ];
 /// The rest of [`METHODS`], kept apart only to stay readable.
 const MORE_METHODS: [(usize, *const ()); 9] = [
-    (28, query_mark as *const ()),             // 0xe0 BeginQuery
-    (29, query_mark as *const ()),             // 0xe8 EndQuery
+    (28, query_begin as *const ()),            // 0xe0 BeginQuery
+    (29, query_end as *const ()),              // 0xe8 EndQuery
     (30, resolve_queries as *const ()),        // 0xf0
     (78, dispatch_x as *const ()),             // 0x270
     (98, state::dispatch_mesh_x as *const ()), // 0x310

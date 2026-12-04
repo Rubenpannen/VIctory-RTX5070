@@ -1048,6 +1048,21 @@ impl AskedFirst {
     }
 }
 
+/// The priority of the thread kept for [`ask_first`]
+/// (`VICTORY_ASK_PRIORITY=<n>`, -2 to 2, 2 the highest); not given: the
+/// helpers' priority (`crate::cores::Priority`), as before. The submitting
+/// thread waits for that asking. foxhound ran it at 2 by default (981f9c3,
+/// Grein, PR #93), measured on one 6-core PC and never on a 4-core one,
+/// where the title's threads would wait behind it, and went back to the
+/// helpers' priority in de5ac0d (readmet3xt-lab); so does this fork. Acts
+/// only with `VICTORY_ASK_FIRST=1`.
+fn ask_priority() -> Option<i32> {
+    static ASKED: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        std::env::var("VICTORY_ASK_PRIORITY").ok().and_then(|v| v.trim().parse::<i32>().ok()).map(|p| p.clamp(-2, 2))
+    })
+}
+
 /// [`ask_once`] of `ranges`, begun on the thread kept for it ([`first`]);
 /// here and now if there is no such thread.
 pub(crate) fn ask_first(ranges: Vec<(usize, usize)>) -> AskedFirst {
@@ -1069,6 +1084,15 @@ pub(crate) fn ask_first(ranges: Vec<(usize, usize)>) -> AskedFirst {
             .spawn(move || {
                 crate::cores::keep_on_fast_cores("victory-ask");
                 // (The submitting thread waits for it.)
+                if let Some(asked) = ask_priority() {
+                    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                    // SAFETY: our own thread.
+                    unsafe { SetThreadPriority(GetCurrentThread(), asked) };
+                    for job in jobs {
+                        job();
+                    }
+                    return;
+                }
                 let mut priority = crate::cores::Priority::new();
                 for job in jobs {
                     priority.keep();
@@ -2128,7 +2152,10 @@ fn open_one_view() -> bool {
 
 /// How long a block the title has just opened by a write is left open by
 /// those that take it (`VICTORY_GUARD_REST=<microseconds>`, 3,000 unless
-/// given; `0`: not at all, as before).
+/// given; `0`: not at all, as before). (foxhound 9c20cc1, Grein, took 500 by
+/// default, measured on one PC, an RTX 4070 with a 5600X; foxhound went back
+/// to 3,000 in de5ac0d until it is measured on more, and so does this fork:
+/// `VICTORY_GUARD_REST=500` gives it.)
 ///
 /// 220 of a frame's 586 faults came within 3 ms after a refresh had taken the
 /// block and made it read-only, while the title was still writing it, and
@@ -2980,6 +3007,36 @@ pub fn writing(at: usize, len: usize) {
     crate::descriptor::host::remapped(at, len);
 }
 
+/// The title changes the CPU protection of `[at, at + len)` itself (its own
+/// `VirtualProtect`, bound to the runtime's in `victory-hle`'s `xmem`):
+/// `change` makes that change. Blocks there that are read-only by our hand
+/// are opened and noted written first ([`open`]), and the change is made
+/// under the guards' lock, so no asking guards one of them again between the
+/// two: a protection the title set is never taken for ours, and the next
+/// asking checks them again. Before, such a change went to the host with
+/// nothing told: a block the title made writable stayed clean in the books,
+/// and its writes were never copied. Calls that opened blocks are counted and
+/// said at powers of two. (From foxhound de5ac0d, readmet3xt-lab.)
+pub fn title_memory_protecting<R>(at: usize, len: usize, change: impl FnOnce() -> R) -> R {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static OPENED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    if len == 0 {
+        return change();
+    }
+    let g = guards_timed();
+    let opened = open(&g, at, at.saturating_add(len));
+    if opened > 0 {
+        let calls = OPENED[0].fetch_add(1, Relaxed) + 1;
+        let blocks = OPENED[1].fetch_add(opened as u64, Relaxed) + opened as u64;
+        if calls.is_power_of_two() {
+            tracing::info!(calls, blocks, "the title changed the protection of memory the write watch guarded: those blocks are checked again");
+        }
+    }
+    let answer = change();
+    drop(g);
+    answer
+}
+
 /// The kernel writes title memory `[at, at + len)` until what this returns
 /// is dropped ([`kernel_writing`]).
 pub struct KernelWrite(usize, usize);
@@ -3085,7 +3142,9 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
             return;
         }
     }
-    {
+    // No block of the range read-only by our hand: nothing to count or open,
+    // and the guards' lock is not taken ([`lock_trim`]).
+    if !(lock_trim() && !PROTECTED.any(at / BLOCK, end.div_ceil(BLOCK))) {
         let g = guards();
         let guarded = g.protected.range(at / BLOCK..end.div_ceil(BLOCK)).count() as u64;
         if pages {
@@ -3097,6 +3156,26 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
     }
     // A placed texture there changed with no descriptor written.
     crate::descriptor::host::page_written(at, len);
+}
+
+/// Whether [`title_memory_written`] leaves the guards' lock alone for a range
+/// with no block set in [`PROTECTED`] (`VICTORY_LOCK_TRIM`, on; `=0` takes it
+/// every time, as before). DirectStorage's workers call it for every request
+/// they write, and each took the lock the faults and the refreshes wait on,
+/// mostly to find nothing guarded there.
+///
+/// The same answer either way: every block in the guards' `protected` set
+/// has its bit in [`PROTECTED`] (the bit is set ahead of the set, in
+/// [`protect_here`] and [`protect_alias`], and cleared with or after it where
+/// a block is opened), so a range with no bit holds no guarded block, and
+/// with none nothing is counted or opened. A block being guarded at the same
+/// moment is guarded with its bytes as they are then: the refresh that
+/// follows a guard copies what it reports, as when this call passes between
+/// that guard's takings of the lock. The test
+/// `every_guarded_block_has_its_protected_bit` pins the subset. (From
+/// foxhound 618da3c, readmet3xt-lab, after procotos-art's RFC #413 patch 09.)
+fn lock_trim() -> bool {
+    crate::toggled!("VICTORY_LOCK_TRIM")
 }
 
 /// The runtime mapped a view of the physical bytes `[offset, offset + len)`
@@ -3368,6 +3447,13 @@ pub fn title_memory_reading_now() -> Option<Reading> {
 pub fn title_memory_remapped(at: usize, len: usize) {
     crate::texback::remapped(at, len);
     open(&title_memory_changed(at, len), at, at.saturating_add(len));
+}
+
+/// Runs `f`, which changes many mappings of title memory on this thread: the
+/// texture pass's notes of them are recorded at its end, at once
+/// (`VICTORY_MAP_ONCE`, `crate::descriptor::host::remapped_gathered`).
+pub fn title_memory_notes_gathered<R>(f: impl FnOnce() -> R) -> R {
+    crate::descriptor::host::remapped_gathered(f)
 }
 
 /// The runtime is about to unmap title memory `[at, at + len)`: it is
@@ -3739,6 +3825,61 @@ mod tests {
         );
         // SAFETY: our allocation.
         unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// Every block in the guards' protected set has its bit in `PROTECTED`
+    /// (what `lock_trim` rests on): after guarding, after a write that opens,
+    /// after a second write through the fast path, after the unmapping.
+    /// (From foxhound 618da3c.)
+    #[test]
+    fn every_guarded_block_has_its_protected_bit() {
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, UnmapViewOfFile,
+        };
+        // SAFETY: a pagefile section of four blocks, mapped read-write.
+        let view = unsafe {
+            let section = CreateFileMappingW(
+                -1isize as _,
+                std::ptr::null(),
+                PAGE_READWRITE,
+                0,
+                (4 * BLOCK) as u32,
+                std::ptr::null(),
+            );
+            assert!(!section.is_null());
+            MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 4 * BLOCK).Value as usize
+        };
+        assert_ne!(view, 0);
+        let (first, last) = (view / BLOCK, view / BLOCK + 4);
+        let subset = |when: &str| {
+            let g = guards();
+            for block in g.protected.range(first..last) {
+                assert!(PROTECTED.any(block, block + 1), "{when}: block {block} guarded without its bit");
+            }
+        };
+        assert!(guard(view, view + 4 * BLOCK).is_some());
+        subset("guarded");
+        assert!(guards().protected.range(first..last).count() > 0, "the view was guarded");
+        // Opened by a write the guards do not see: no block keeps the set
+        // without the bit.
+        title_memory_written(view + BLOCK + 8, 16, true);
+        subset("one block opened");
+        // Written where nothing is guarded any more: the fast path's answer
+        // is the slow path's.
+        let before = guards().protected.range(first..last).count();
+        title_memory_written(view + BLOCK + 8, 16, true);
+        assert_eq!(guards().protected.range(first..last).count(), before);
+        subset("written again");
+        // Before the view goes, as the runtime does (the address may be
+        // another test's the moment it is free).
+        title_memory_unmapping(view, 4 * BLOCK);
+        subset("unmapped");
+        // SAFETY: our view.
+        unsafe {
+            UnmapViewOfFile(windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: view as *mut _,
+            })
+        };
     }
 
     /// A kernel read into a guarded view block fails; opened first, it

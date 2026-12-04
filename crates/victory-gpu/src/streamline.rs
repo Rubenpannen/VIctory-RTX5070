@@ -313,6 +313,14 @@ struct Functions {
 static FUNCTIONS: OnceLock<Functions> = OnceLock::new();
 static DLSS_READY: AtomicBool = AtomicBool::new(false);
 static FG_READY: AtomicBool = AtomicBool::new(false);
+/// Reflex low latency was asked for (frame generation's setup): it stays on
+/// for the process. (From foxhound b36cd3e, Aaron, PR #152.)
+static REFLEX_ON: AtomicBool = AtomicBool::new(false);
+
+/// Whether Reflex paces this process (set up with frame generation).
+pub(crate) fn reflex_on() -> bool {
+    REFLEX_ON.load(Acquire)
+}
 /// Bytes of the card's memory the texture queue leaves to frame generation
 /// while it is ready ([`room_kept`]).
 static ROOM_KEPT: AtomicU64 = AtomicU64::new(0);
@@ -1095,6 +1103,7 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
                 };
                 // SAFETY: filled options.
                 let code = unsafe { reflex(&options) };
+                REFLEX_ON.store(true, Release);
                 tracing::info!(
                     code,
                     result = abi::result_name(code),

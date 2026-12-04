@@ -742,18 +742,216 @@ static MADE_MORE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
 /// bytes, and submissions that waited instead, refused by a check.
 static DONE: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
+/// Whether the copies and barriers of the list of steps done on the card are
+/// recorded on a thread of ours (`victory-card-steps`) while the submitting
+/// thread goes on with the submission (`VICTORY_CARD_STEPS_ASIDE=1`; off by
+/// default: unset or `0`, they are recorded on the submitting thread, and the
+/// list closed there at once, as before). (From foxhound e922ac0 and be11465,
+/// readmet3xt-lab, pull request 404 by leixner.)
+///
+/// Why: that list holds some 2,000-3,000 commands a submission (a copy into
+/// the buffer between for each span read, one out of it for each copy, their
+/// barriers). Measured by the pull request's author with them recorded aside
+/// and the list closed there too (8 cores, an 8 GB card): the steps on the
+/// card 5.2 -> 3.3 ms at the median, the submitting thread 4.5 ms shorter at
+/// the median and 10.5 ms at the 99th percentile. Here the list is closed on
+/// the submitting thread, after the wait (below); not measured here.
+///
+/// The rule between the two threads:
+/// - The helper is handed its own references to the list's command list and
+///   to the buffers ([`Record`]); it never touches the [`HostList`] itself
+///   (its steps, its close).
+/// - From then until [`Taken::command_list`] has waited for the helper, the
+///   submitting thread does not touch the command list: no recording, no
+///   close, no reset, not even a query of its interface (`cast`). It may read
+///   the list's steps meanwhile (they were all made before the hand-over, and
+///   the helper does not read them).
+/// - The helper lets go of its references before it says it is done; the
+///   submitting thread then closes the list with [`HostList::close`] (its end
+///   stamp and every other close step, as before) and only then takes its
+///   command list to send. With `VICTORY_SUBMIT_SPLIT` that is before the
+///   submission is handed to the thread that sends it, so the sending thread
+///   gets a closed list as before.
+/// - A panic on the helper is never a wait without end: its guard ([`Told`])
+///   says so as it goes, and the submitting thread stops the run there
+///   ([`fail`]), a crash with the reason.
+/// - The list goes back to [`POOL`] only once waited for and closed
+///   ([`Taken::landed`]); one let go before that waits for the helper first
+///   ([`AsideRecording`]'s drop).
+pub(super) fn aside() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_CARD_STEPS_ASIDE"))
+}
+
+/// One side of a level of the list of steps done on the card as [`record`]
+/// takes it, the buffers held.
+type Copies = Vec<(ID3D12Resource, u64, u64, u64)>;
+
+/// What the helper records ([`aside`]): every level, in order (the copies
+/// into the buffer between, then those out of it), into `list` (open), with
+/// `between`. Its own references to the list's command list and to the
+/// buffers: not the [`HostList`].
+struct Record {
+    list: ID3D12GraphicsCommandList,
+    between: ID3D12Resource,
+    levels: Vec<(Copies, Copies)>,
+}
+
+// SAFETY: D3D12 objects are free-threaded; the command list is recorded by
+// the helper alone while it holds it ([`aside`] has the rule).
+unsafe impl Send for Record {}
+
+/// `copies` (one side of a level, as [`record`] takes it) with the buffers
+/// held, for the helper.
+fn holding(copies: &[(&ID3D12Resource, u64, u64, u64)]) -> Copies {
+    copies.iter().map(|&(buffer, from, at, len)| (buffer.clone(), from, at, len)).collect()
+}
+
+impl Record {
+    /// What the submitting thread would have recorded, level by level.
+    fn run(&self) {
+        fn lend(copies: &Copies) -> Vec<(&ID3D12Resource, u64, u64, u64)> {
+            copies.iter().map(|(b, o, a, l)| (b, *o, *a, *l)).collect()
+        }
+        for (level, (reads, writes)) in self.levels.iter().enumerate() {
+            record(level == 0, &self.list, &self.between, &lend(reads), &lend(writes));
+        }
+    }
+}
+
+/// How the helper's recording ended: not yet (`None`), done, or not done (it
+/// panicked, or was dropped without being run).
+type Ended = Arc<(Mutex<Option<bool>>, std::sync::Condvar)>;
+
+/// The submitting thread's side of a recording on the helper ([`record_aside`]).
+struct AsideRecording(Ended);
+
+impl AsideRecording {
+    /// Until the helper has recorded every level and let go of its
+    /// references. If it did not (it panicked), the run stops here ([`fail`]):
+    /// a crash with the reason, never a wait without end.
+    fn wait(&self) {
+        let (ended, moved) = &*self.0;
+        let mut ended = ended.lock().unwrap_or_else(|e| e.into_inner());
+        while ended.is_none() {
+            ended = moved.wait(ended).unwrap_or_else(|e| e.into_inner());
+        }
+        if *ended != Some(true) {
+            fail(format_args!(
+                "the list of steps done on the card was not recorded: its thread panicked (VICTORY_CARD_STEPS_ASIDE)"
+            ));
+        }
+    }
+}
+
+impl Drop for AsideRecording {
+    /// Let go of before it was waited for: the helper is waited for all the
+    /// same, so that the list it records into is not let go of or used again
+    /// under it.
+    fn drop(&mut self) {
+        self.wait();
+    }
+}
+
+/// The helper's side of a recording ([`record_aside`]): says how it ended
+/// when it goes. Gone before it was marked done (the recording panicked and
+/// this went with the unwinding, or the work was dropped unrun), it says not
+/// done, and [`AsideRecording::wait`] stops the run instead of waiting for good.
+struct Told {
+    ended: Ended,
+    done: bool,
+}
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        let (ended, moved) = &*self.ended;
+        *ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.done);
+        moved.notify_all();
+    }
+}
+
+/// Records `work` on the thread kept for it ([`aside`]); here if there is
+/// none. Its references go before the submitting thread is told.
+fn record_aside(work: Record) -> AsideRecording {
+    type Job = (Record, Told);
+    static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Job>>>> = OnceLock::new();
+    let ended: Ended = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+    let told = Told { ended: ended.clone(), done: false };
+    let thread = THREAD.get_or_init(|| {
+        let (send, jobs) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("victory-card-steps".into())
+            .spawn(move || {
+                crate::cores::keep_helper_on_fast_cores("victory-card-steps");
+                for (work, mut told) in jobs {
+                    work.run();
+                    drop(work);
+                    told.done = true;
+                    // Its drop tells the submission the recording ended (`Told`).
+                    drop(told);
+                }
+            })
+            .ok()
+            .map(|_| Mutex::new(send))
+    });
+    let unsent = match thread {
+        Some(send) => send.lock().unwrap_or_else(|e| e.into_inner()).send((work, told)).err().map(|e| e.0),
+        None => Some((work, told)),
+    };
+    if let Some((work, mut told)) = unsent {
+        work.run();
+        drop(work);
+        told.done = true;
+        drop(told);
+    }
+    AsideRecording(ended)
+}
+
 /// What [`Host::card_steps`] took off a submission: the list that does it,
 /// for the submission to run first, and the steps the CPU leaves out (their
 /// list by address, their place in it).
 pub(super) struct Taken {
+    /// With [`aside`]: the helper recording `own`'s list, until
+    /// [`Taken::command_list`] has waited for it and closed the list. Before
+    /// `own`: a `Taken` let go of before then waits for the helper
+    /// (`AsideRecording`'s drop) before its list goes.
+    aside: Mutex<Option<AsideRecording>>,
     own: Own,
     steps: std::collections::HashSet<(usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
     copied: Vec<(Arc<Shadow>, usize, usize)>,
 }
 
 impl Taken {
+    /// The list, for its steps. While the helper records it ([`aside`]) its
+    /// command list is not to be touched: it is taken with
+    /// [`Taken::command_list`].
     pub(super) fn list(&self) -> &HostList {
         &self.own.list
+    }
+
+    /// Whether the helper records the list ([`aside`]) and it was not waited
+    /// for yet.
+    pub(super) fn aside(&self) -> bool {
+        self.aside.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// The list's command list, to send. Recorded by the helper ([`aside`]):
+    /// waited for first, and the list closed here ([`HostList::close`], with
+    /// its close steps), once; on this thread its command list is touched only
+    /// from there on.
+    pub(super) fn command_list(&self) -> Option<ID3D12CommandList> {
+        self.join();
+        self.own.list.list.cast().ok()
+    }
+
+    /// With [`aside`], once: waits for the helper, then closes the list.
+    fn join(&self) {
+        let Some(aside) = self.aside.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return;
+        };
+        aside.wait();
+        drop(aside);
+        self.own.list.close();
     }
 
     /// Whether step `i` of `list` is done by this.
@@ -772,6 +970,11 @@ impl Taken {
 
     /// The submission has run and landed: the list and its buffer are free.
     pub(super) fn landed(self) {
+        // Recorded by the helper ([`aside`]): waited for and closed before it
+        // was sent ([`Taken::command_list`]), so nothing is left to do here;
+        // were it not, it would be done now, before the list goes back to the
+        // pool (which holds closed lists, not ones the helper records into).
+        self.join();
         // The host copies its steps held go; its commands stay until the
         // next use resets it.
         drop(std::mem::take(&mut *self.own.list.deferred()));
@@ -960,7 +1163,8 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         own.list.note_op(|| format!("{} copies of title memory done on the card, {end} bytes (steps on the card)", ops.len()));
         let levels = ops.iter().map(|op| op.level).max().unwrap_or(0);
-        for level in 0..=levels {
+        // A level's copies, as `record` takes them.
+        let mut level_copies = |level: u32| {
             let mut reads = Vec::new();
             let mut writes = Vec::new();
             for op in ops.iter().filter(|op| op.level == level) {
@@ -976,9 +1180,29 @@ impl Host {
                     To::Slot(..) => {}
                 }
             }
-            record(level == 0, &own.list.list, &own.between, &reads, &writes);
-        }
-        own.list.close();
+            (reads, writes)
+        };
+        // With `VICTORY_CARD_STEPS_ASIDE` the same levels are recorded by the
+        // helper, which is handed its own references to the command list and
+        // the buffers; from here until `Taken::command_list` this thread does
+        // not touch the command list ([`aside`] has the rule). Else recorded
+        // and closed here, as before.
+        let recording = if aside() {
+            let levels: Vec<(Copies, Copies)> = (0..=levels)
+                .map(|level| {
+                    let (reads, writes) = level_copies(level);
+                    (holding(&reads), holding(&writes))
+                })
+                .collect();
+            Some(record_aside(Record { list: own.list.list.clone(), between: own.between.clone(), levels }))
+        } else {
+            for level in 0..=levels {
+                let (reads, writes) = level_copies(level);
+                record(level == 0, &own.list.list, &own.between, &reads, &writes);
+            }
+            own.list.close();
+            None
+        };
         // SAFETY: a live buffer.
         let gpu = unsafe { own.between.GetGPUVirtualAddress() };
         spent.next("steps on the card: the slots");
@@ -1004,6 +1228,7 @@ impl Host {
         noted(&ops);
         spent.end();
         Ok(Some(Taken {
+            aside: Mutex::new(recording),
             own,
             steps: chosen.iter().map(|&(i, _)| steps[i]).collect(),
             copied,
@@ -1494,6 +1719,63 @@ mod tests {
         let large = host.own_list(BETWEEN_MORE).unwrap();
         assert_eq!(large.size, BETWEEN_MORE);
         large.list.close();
+    }
+
+    /// With `VICTORY_CARD_STEPS_ASIDE`: the helper records the levels it is
+    /// handed as this thread would have, and once it is waited for, the list
+    /// is closed here and runs. (From foxhound e922ac0.)
+    #[test]
+    fn the_helper_records_what_it_is_handed() {
+        let Some(host) = host() else {
+            return; // no host GPU
+        };
+        let (a, a_data) = host.shared_buffer(1 << 16).unwrap();
+        let (b, b_data) = host.shared_buffer(1 << 16).unwrap();
+        // SAFETY: mappings of 64 KiB.
+        let (a_bytes, b_bytes) =
+            unsafe { (std::slice::from_raw_parts_mut(a_data, 1 << 16), std::slice::from_raw_parts_mut(b_data, 1 << 16)) };
+        for (i, (x, y)) in a_bytes.iter_mut().zip(b_bytes.iter_mut()).enumerate() {
+            (*x, *y) = (i as u8 ^ (i >> 8) as u8, 0xee);
+        }
+        let was = a_bytes.to_vec();
+        let own = host.own_list(0).unwrap();
+        // From `a` to `b`, and a level behind it of what it wrote.
+        let levels = vec![
+            (vec![(a.clone(), 33, 0, 100)], vec![(b.clone(), 77, 0, 100)]),
+            (vec![(b.clone(), 77, 2048, 100)], vec![(b.clone(), 1077, 2048, 100)]),
+        ];
+        let recording = record_aside(Record { list: own.list.list.clone(), between: own.between.clone(), levels });
+        recording.wait();
+        drop(recording);
+        own.list.close();
+        host.execute(&[&own.list]);
+        // With the debug layer (`VICTORY_D3D12_DEBUG=1`, diagnostics).
+        assert_eq!(host.log_messages(), None);
+        assert_eq!(b_bytes[77..177], was[33..133]);
+        assert_eq!(b_bytes[1077..1177], was[33..133]);
+        assert!(b_bytes[..77].iter().all(|&x| x == 0xee));
+        assert_eq!(a_bytes, &was[..]);
+        // As the landing does: closed, back to the pool.
+        POOL.lock().unwrap().push(own);
+    }
+
+    /// A recording on the helper that goes without being done (it panicked)
+    /// says so as its guard goes, so that the submitting thread stops the run
+    /// (`fail`) instead of waiting for good; one done says done. (From
+    /// foxhound e922ac0.)
+    #[test]
+    fn a_recording_that_panics_says_so() {
+        let ended: Ended = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+        let told = Told { ended: ended.clone(), done: false };
+        let helper = std::thread::spawn(move || {
+            let _told = told;
+            panic!("a recording that panics");
+        });
+        assert!(helper.join().is_err());
+        assert_eq!(*ended.0.lock().unwrap_or_else(|e| e.into_inner()), Some(false));
+        let ended: Ended = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+        drop(Told { ended: ended.clone(), done: true });
+        AsideRecording(ended).wait();
     }
 
     /// The whole way, in a process of its own:

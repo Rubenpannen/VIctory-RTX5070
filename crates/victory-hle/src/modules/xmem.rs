@@ -733,6 +733,58 @@ struct Shown {
     pages: HashMap<(usize, usize), Vec<usize>>,
     /// Address, bytes, section, first page.
     long: Vec<(usize, usize, usize, usize)>,
+    /// How often a page stopped being shown at an address, by the page's
+    /// section and index; counted only when asked for ([`count_let_go`]).
+    let_go: HashMap<(usize, usize), u32>,
+}
+
+/// Whether [`Shown::let_go`] is kept ([`count_let_go`]).
+static COUNT_LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How often [`Shown::let_go`] was emptied for its size: a count from before
+/// says nothing about one from after.
+static LET_GO_EMPTIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// From now on a page that stops being shown at an address is counted
+/// ([`pages_let_go`]): for DirectStorage's repeats into a destination that
+/// holds what they would get (`VICTORY_DSTORAGE_SAME`). (From foxhound
+/// ae3dfb3, readmet3xt-lab.)
+pub(crate) fn count_let_go() {
+    COUNT_LET_GO.store(true, Ordering::Relaxed);
+}
+
+/// How often the pages under bytes `[offset, offset + len)` of `pages`
+/// stopped being shown at an address since [`count_let_go`], summed, and how
+/// often the counts were emptied (two sums compare only with the same
+/// number there).
+pub(crate) fn pages_let_go(pages: &[usize], offset: usize, len: usize) -> (u64, u32) {
+    let numbers = pages.get(offset / PAGE..(offset + len).div_ceil(PAGE)).unwrap_or_default();
+    let slices: Vec<Slice> = {
+        let table = page_table();
+        numbers.iter().filter_map(|n| table.pages.get(n)).cloned().collect()
+    };
+    (let_go_of(&slices), LET_GO_EMPTIED.load(Ordering::Relaxed))
+}
+
+/// As [`pages_let_go`] for the pages that title addresses `[at, at + len)`
+/// show now (none: memory that is not pages of the books, or nothing mapped
+/// there). Waits for the title's mapping call under way, if any.
+pub(crate) fn address_let_go(at: usize, len: usize) -> (u64, u32) {
+    let slices: Vec<Slice> = {
+        let physical = physical();
+        (at / PAGE..at.saturating_add(len).div_ceil(PAGE)).filter_map(|page| physical.slice_at(page * PAGE)).collect()
+    };
+    (let_go_of(&slices), LET_GO_EMPTIED.load(Ordering::Relaxed))
+}
+
+/// [`Shown::let_go`] summed over `slices`.
+fn let_go_of(slices: &[Slice]) -> u64 {
+    let shown = SHOWN.read().unwrap_or_else(|e| e.into_inner());
+    slices
+        .iter()
+        .filter_map(|slice| shown.let_go.get(&(Arc::as_ptr(&slice.section) as usize, slice.index)))
+        .map(|&n| u64::from(n))
+        .sum()
 }
 
 /// Pages of a view noted page by page in [`Shown::pages`].
@@ -758,20 +810,42 @@ impl Shown {
     }
 
     fn forget(&mut self, base: usize, len: usize, slice: &Slice) {
+        let section = Arc::as_ptr(&slice.section) as usize;
+        let count = COUNT_LET_GO.load(Ordering::Relaxed);
         if len / PAGE > SHORT {
+            let before = self.long.len();
             self.long.retain(|view| view.0 != base);
+            if self.long.len() != before && count {
+                for k in 0..len / PAGE {
+                    self.left((section, slice.index + k));
+                }
+            }
             return;
         }
-        let section = Arc::as_ptr(&slice.section) as usize;
         for k in 0..len / PAGE {
             let key = (section, slice.index + k);
             if let Some(at) = self.pages.get_mut(&key) {
+                let before = at.len();
                 at.retain(|&at| at != base + k * PAGE);
+                let left = at.len() != before;
                 if at.is_empty() {
                     self.pages.remove(&key);
                 }
+                if left && count {
+                    self.left(key);
+                }
             }
         }
+    }
+
+    /// The page `key` stopped being shown at an address ([`Shown::let_go`]).
+    fn left(&mut self, key: (usize, usize)) {
+        // (Bounded: a title's pages are some hundred thousand.)
+        if self.let_go.len() >= 1 << 21 {
+            self.let_go.clear();
+            LET_GO_EMPTIED.fetch_add(1, Ordering::Relaxed);
+        }
+        *self.let_go.entry(key).or_default() += 1;
     }
 
     /// Where the title sees the page at `slice`: addresses and bytes.
@@ -1366,12 +1440,18 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
 /// the title maps pages into a pool view, then has the GPU map them into its tiled
 /// heap. Page by page; false if a source page is not mapped physical memory.
 pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
-    let (to, from, len) = (to as usize, from as usize, len as usize);
     let _costed = Costed::begin(None);
     let mut physical = physical();
     // As in `XMemMapPhysicalPages`: no read in place meets the gap.
     let _changing = victory_gpu::title_memory_remapping();
-    unmap(&mut physical, to, len);
+    map_alias_held(&mut physical, to, from, len)
+}
+
+/// [`map_alias`] with [`PHYSICAL`] and the change of mapping held by the
+/// caller.
+fn map_alias_held(physical: &mut Physical, to: u64, from: u64, len: u64) -> bool {
+    let (to, from, len) = (to as usize, from as usize, len as usize);
+    unmap(physical, to, len);
     for k in (0..len).step_by(PAGE) {
         if from == 0 {
             break;
@@ -1380,7 +1460,7 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
         let Some(slice) = physical.slice_at(at) else {
             return false;
         };
-        if !map(&mut physical, to + k, PAGE, slice) {
+        if !map(physical, to + k, PAGE, slice) {
             return false;
         }
     }
@@ -1392,7 +1472,39 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
 /// [`map_alias`] itself (counted here too, a batch of n was n + 1 copies).
 pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
     lift_thread();
-    ranges.iter().all(|&(to, from, len)| map_alias(to, from, len))
+    if !map_once() {
+        return ranges.iter().all(|&(to, from, len)| map_alias(to, from, len));
+    }
+    victory_gpu::title_memory_notes_gathered(|| {
+        let mut physical = physical();
+        let _changing = victory_gpu::title_memory_remapping();
+        ranges.iter().all(|&(to, from, len)| {
+            let _costed = Costed::begin(None);
+            map_alias_held(&mut physical, to, from, len)
+        })
+    })
+}
+
+/// Whether a page-mapping copy of many ranges (`CopyPageMappingsBatchX`,
+/// [`map_aliases`]) takes its locks once for all of them rather than once a
+/// range (`VICTORY_MAP_ONCE=1`; off by default: a range at a time, as
+/// before).
+///
+/// Each range took [`PHYSICAL`] and the change of mapping
+/// (`victory_gpu::title_memory_remapping`, which waits for every read of
+/// title memory in place to end) again, and its notes for the texture pass
+/// took that queue's lock again, against the DirectStorage workers that take
+/// it for every request. With it: [`PHYSICAL`] and the change once for the
+/// call, each range done as [`map_alias`] did it alone, in order (the first
+/// that fails ends the call, as before), and the notes into the queue at the
+/// end, at once (`victory_gpu::title_memory_notes_gathered`). What it costs:
+/// readers of title memory in place wait for the whole call, not a range.
+/// (From foxhound 9d16e4d, readmet3xt-lab, a port of VIctory-NVIDIA 59605c93,
+/// duckey-dev, PR #3850; there the worst frame while the world streams went
+/// from 300-555 ms to 170-210 ms. Not measured here.)
+fn map_once() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_MAP_ONCE").is_some_and(|v| v == "1"));
+    *ON
 }
 
 /// Maps `slice` and the slices after it over `[base, base + len)`, which
@@ -1681,12 +1793,28 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
     unsafe { VirtualFree(address, size, kind) }
 }
 
+/// The title's own `VirtualProtect`: the write watch is told first
+/// (`victory_gpu::title_memory_protecting`), so that a block it had made
+/// read-only there is opened and checked again, and the change is made under
+/// its lock. It went to the host unseen: a guard the title's call undid left
+/// the block clean in the books, and the title's writes there were never
+/// copied. The arguments go to the host as they are. (From foxhound de5ac0d,
+/// readmet3xt-lab, where it is bound with its soft views only.)
+extern "system" fn title_virtual_protect(address: *const c_void, size: usize, protect: u32, old: *mut u32) -> BOOL {
+    use windows_sys::Win32::System::Memory::VirtualProtect;
+    victory_gpu::title_memory_protecting(address as usize, size, || {
+        // SAFETY: the title's own arguments.
+        unsafe { VirtualProtect(address, size, protect, old) }
+    })
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "xmem",
         dlls: &["xmem.dll", "kernel32.dll", "kernelbase.dll", "api-ms-win-core-memory-*"],
         exports: vec![
             crate::HleExport { name: "VirtualFree", address: title_virtual_free as *const () as usize },
+            crate::HleExport { name: "VirtualProtect", address: title_virtual_protect as *const () as usize },
             hle_export!(XMemAlloc),
             hle_export!(XMemFree),
             hle_export!(XMemAllocDefault),

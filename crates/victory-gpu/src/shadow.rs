@@ -5928,6 +5928,37 @@ pub(crate) fn find_any(address: u64, len: u64) -> Option<Arc<Shadow>> {
     lookup(address, len, true)
 }
 
+/// Whether the card may have written title memory `[address, address + len)`
+/// in a copy of ours: a copy that holds any of it (a title buffer's, or a
+/// window outside buffers) was ever declared written by shaders, or a
+/// submission not yet copied back may be writing there. No copy is made by
+/// asking. Conservative ("ever", not "since"): for DirectStorage's
+/// `VICTORY_DSTORAGE_SAME`, which skips a repeat only where the card cannot
+/// have changed the bytes. (From foxhound d406463, 8789a1f and a148fef,
+/// readmet3xt-lab; here every copy over the range is asked, as
+/// [`in_place_let_go`] finds them.)
+pub fn card_may_have_written(address: u64, len: u64) -> bool {
+    let end = address.saturating_add(len.max(1));
+    // (Taken out of the maps first: the copies are asked with no map locked.)
+    // As `lookup` finds a buffer: among the 256 that start below the end.
+    let mut copies: Vec<Arc<Shadow>> = buffers_read()
+        .range(..(end, 0))
+        .rev()
+        .take(256)
+        .filter(|(_, entry)| entry.end > address)
+        .filter_map(|(_, entry)| entry.shadow.clone())
+        .collect();
+    copies.extend(
+        LOOSE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .range((address.saturating_sub(WINDOW), 0)..(end, 0))
+            .filter(|(key, _)| key.0 + key.1 > address)
+            .map(|(_, copy)| copy.clone()),
+    );
+    copies.iter().any(|copy| copy.written() || copy.writes_pending_in(address as usize, end as usize))
+}
+
 /// The copy [`find`] gives for a range inside a title buffer, if it was made.
 pub(crate) fn peek(address: u64, len: u64) -> Option<Arc<Shadow>> {
     let end = address.checked_add(len.max(1))?;

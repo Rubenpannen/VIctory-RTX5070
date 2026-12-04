@@ -103,6 +103,9 @@ pub(super) struct Handoff {
     pub(super) number: u64,
     pub(super) fence: u64,
     pub(super) lists: Vec<Option<ID3D12CommandList>>,
+    /// Preludes being recorded, and their places in `lists`
+    /// (`VICTORY_PRELUDE_AWAY`).
+    pub(super) preludes: Vec<(usize, Recording)>,
     /// Where each run's lists begin in `lists`, and the runs at which
     /// another part begins.
     pub(super) firsts: Vec<usize>,
@@ -151,6 +154,8 @@ static EVER_PUBLISHED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 /// Waits until [`sender`] has sent every submission published so far.
 pub(super) fn wait_sent() {
+    // A present out on its own thread goes first (`VICTORY_PRESENT_ASIDE`).
+    super::present_aside::wait();
     // (Set by the thread that publishes, under the submission lock, which
     // every caller of this holds: never missed by one that must wait.)
     if !EVER_PUBLISHED.load(Ordering::Relaxed) {
@@ -190,6 +195,8 @@ fn sender() {
                     sends = SENDS_MOVED.wait(sends).unwrap_or_else(|e| e.into_inner());
                 }
             };
+            // Behind a present out on its own thread (`VICTORY_PRESENT_ASIDE`).
+            super::present_aside::wait();
             host.send_published(*handoff);
             SENDS.lock().unwrap_or_else(|e| e.into_inner()).2 += 1;
             SENDS_MOVED.notify_all();
@@ -278,6 +285,7 @@ impl Host {
         // The slots that waited for a texture's host copy, before the
         // lists that may read them run.
         crate::descriptor::make_waiting();
+        place_preludes(&mut h.lists, std::mem::take(&mut h.preludes));
         stage.next("sending: the lists");
         // When it runs on the card, for the timeline.
         #[cfg(feature = "diagnostics")]

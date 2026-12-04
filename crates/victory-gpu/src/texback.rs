@@ -177,11 +177,95 @@ pub(crate) fn want(wanted: &mut Vec<Target>, resource: This) {
 /// The readback resources and the allocation the pixels belong to.
 pub(crate) struct Back {
     buffer: ID3D12Resource,
+    /// Its bytes, the size it goes back to the pool by ([`read_back_pool`]).
+    size: u64,
     footprints: Vec<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>,
     rows: Vec<u32>,
     mips: u32,
     layout: victory_formats::texture::Layout,
     ticket: Arc<Ticket>,
+}
+
+/// Whether read-back buffers of textures copied back are kept for the next
+/// copy of the same size (`VICTORY_READBACK_POOL`, on by default; `0`: one
+/// made for each copy and let go, as before).
+///
+/// Making one (`CreateCommittedResource`, a kernel allocation) at each list's
+/// close was some 3 % of the list threads' busy time in the world, ~10 copies
+/// a frame of the same few sizes (RTX 4070, Ryzen 5 5600X, Series S,
+/// 2026-11-30). A buffer goes back when its `Back` is let go: with the list's
+/// deferred steps at its reset, after the list has run and [`land`] has read
+/// it. Kept (25 neighbouring 20 s windows by turns): the list threads'
+/// translating 12.5 ms a frame less in all (24 of 25), the frame median
+/// 0.85 ms less (23 of 25). Not kept while the PC's memory is short, and let
+/// go then ([`trim_pool`]). (From foxhound 662cffc, Grein, PR #116, and
+/// 235a59c, readmet3xt-lab.)
+fn read_back_pool() -> bool {
+    crate::toggled!("VICTORY_READBACK_POOL")
+}
+
+/// A read-back buffer let go, kept by size ([`read_back_pool`]).
+struct Kept(ID3D12Resource);
+
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Kept {}
+
+static POOL: Mutex<Vec<(u64, Kept)>> = Mutex::new(Vec::new());
+
+/// The bytes of the buffers in [`POOL`] now (changed under its lock): memory
+/// of the PC that no list holds, for the lines that say where the PC's
+/// memory is.
+static POOL_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// The most buffers kept.
+const POOL_MOST: usize = 64;
+
+/// The bytes of read-back buffers kept for the next copy ([`read_back_pool`]).
+pub(crate) fn pool_bytes() -> u64 {
+    POOL_BYTES.load(Ordering::Relaxed)
+}
+
+/// Lets go of every read-back buffer kept: the host's sweep calls it while
+/// the PC's memory is short, beside the spare scratch chunks. The next copies
+/// make their buffers anew, as before the pool.
+pub(crate) fn trim_pool() {
+    let gone = {
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.is_empty() {
+            return;
+        }
+        POOL_BYTES.store(0, Ordering::Relaxed);
+        std::mem::take(&mut *pool)
+    };
+    // Released outside the lock.
+    drop(gone);
+}
+
+/// A read-back buffer of `size` bytes: one kept, else a new one.
+fn read_back_buffer(host: &crate::host::Host, size: u64) -> Option<ID3D12Resource> {
+    if read_back_pool() {
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = pool.iter().position(|(s, _)| *s == size) {
+            POOL_BYTES.fetch_sub(size, Ordering::Relaxed);
+            return Some(pool.swap_remove(i).1.0);
+        }
+    }
+    host.read_back_buffer(size)
+}
+
+impl Drop for Back {
+    fn drop(&mut self) {
+        // (Not kept while the PC's memory is short: `trim_pool` lets the
+        // others go then.)
+        if !read_back_pool() || crate::residency::pressured() {
+            return;
+        }
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.len() < POOL_MOST {
+            pool.push((self.size, Kept(self.buffer.clone())));
+            POOL_BYTES.fetch_add(self.size, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Back {
@@ -227,7 +311,7 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
             .checked_mul(u64::from(format.Depth))?;
         total = total.max(footprint.Offset.checked_add(pitched)?);
     }
-    let buffer = host.read_back_buffer(total)?;
+    let buffer = read_back_buffer(host, total)?;
     for (i, footprint) in footprints.iter().enumerate() {
         let to = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
@@ -244,7 +328,7 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
         // SAFETY: an open list; the texture is in the copy-source state.
         unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
-    Some(Back { buffer, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
+    Some(Back { buffer, size: total, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
 }
 
 /// Whether texture read-backs are written into title memory by a thread of

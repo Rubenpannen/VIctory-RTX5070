@@ -1158,7 +1158,7 @@ const DSV_TAG: u32 = u32::from_le_bytes(*b"vDSV");
 
 /// A shader view or sampler as the title described it (descriptions in the
 /// host's layout, kept as words), for the host to build its own from.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum View {
     /// Constant buffer: GPU address and size.
     Constant(u64, u32),
@@ -1218,13 +1218,14 @@ impl View {
 struct Views {
     /// Each entry's view and generation.
     list: Vec<(View, u32)>,
-    index: std::collections::BTreeMap<View, u32>,
+    index: FastMap<View, u32>,
     /// Entries naming each resource.
-    by_resource: std::collections::BTreeMap<usize, Vec<u32>>,
+    by_resource: FastMap<usize, Vec<u32>>,
     free: Vec<u32>,
-    /// The shapes of views of placed memory, and where each is.
-    shapes: Vec<Shape>,
-    shape_index: std::collections::BTreeMap<Shape, u32>,
+    /// The shapes of views of placed memory while they share this lock
+    /// (`VICTORY_VIEWS_SPLIT=0`); otherwise empty, the shapes being in
+    /// [`VIEW_SHAPES`].
+    shapes: ViewShapes,
     /// Entries of views that no resource releases (constant buffer views
     /// and views of placed memory that did not fit a record), oldest first,
     /// with the generation each was made at: past [`ownerless_cap`] the
@@ -1232,19 +1233,113 @@ struct Views {
     ownerless: std::collections::VecDeque<(u32, u32)>,
 }
 
+/// The shapes of views of placed memory, and where each is. They only ever
+/// grow, and a shape keeps its number.
+struct ViewShapes {
+    shapes: Vec<Shape>,
+    shape_index: FastMap<Shape, u32>,
+}
+
+impl ViewShapes {
+    const fn new() -> Self {
+        ViewShapes {
+            shapes: Vec::new(),
+            shape_index: fast_map(),
+        }
+    }
+}
+
+/// A hasher for the maps of views and shapes: a multiply and a rotate per
+/// word, much cheaper than the default's, and none of the maps is keyed by
+/// anything an attacker picks. Nothing walks these maps in order, so they
+/// answer as the ordered maps they replace did. (From foxhound 6e4cff9,
+/// readmet3xt-lab, a port of VIctory-NVIDIA 9a8249b29, Capt-Speed.)
+#[derive(Default, Clone, Copy)]
+struct FxHasher(u64);
+
+impl FxHasher {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    /// (Rotated so that the low bits, which pick the bucket, depend on all
+    /// of the words and not only on the low bits of the last.)
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            let mut word = [0u8; 8];
+            word.copy_from_slice(chunk);
+            self.add(u64::from_le_bytes(word));
+        }
+        for &b in chunks.remainder() {
+            self.add(u64::from(b));
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+}
+
+type FastMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
+
+const fn fast_map<K, V>() -> FastMap<K, V> {
+    std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new())
+}
+
 /// Read far more often than written: every slot a draw reads through a
 /// table is looked up here, on several recording threads at once in the
-/// world. Readers share it; only a view not seen before (a new table entry
-/// or shape) and a released resource take it alone.
+/// world. Readers share it; only a view not seen before (a new table entry,
+/// or a new shape while the shapes share this lock) and a released resource
+/// take it alone.
 static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
     list: Vec::new(),
-    index: std::collections::BTreeMap::new(),
-    by_resource: std::collections::BTreeMap::new(),
+    index: fast_map(),
+    by_resource: fast_map(),
     free: Vec::new(),
-    shapes: Vec::new(),
-    shape_index: std::collections::BTreeMap::new(),
+    shapes: ViewShapes::new(),
     ownerless: std::collections::VecDeque::new(),
 });
+
+/// The shapes of views of placed memory under a lock of their own
+/// ([`views_split`]): every placed view a draw reads, and every one the
+/// title writes, looks its shape up, and those lookups need not wait behind
+/// a new table entry or a released resource.
+static VIEW_SHAPES: std::sync::RwLock<ViewShapes> = std::sync::RwLock::new(ViewShapes::new());
+
+/// Whether the shapes of placed views are under their own lock
+/// ([`VIEW_SHAPES`]) and [`forget`] looks under the read lock first whether
+/// the resource has entries at all. On by default; `VICTORY_VIEWS_SPLIT=0`:
+/// the shapes share [`VIEWS`]' lock and `forget` always takes the write
+/// lock, as before. Read once: the shapes must stay in one place for the
+/// run. (From foxhound 6e4cff9, readmet3xt-lab, a port of VIctory-NVIDIA
+/// 9a8249b29, Capt-Speed.)
+fn views_split() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_VIEWS_SPLIT").is_none_or(|v| v != "0"))
+}
 
 /// How many table entries of views without a resource are kept
 /// ([`Views::ownerless`]). Once the shapes of placed views are full (the
@@ -1356,7 +1451,7 @@ fn placed_words(shape: u32, address: u64) -> [u32; 2] {
     kind_words(PLACED, u64::from(shape) << PLACED_ADDRESS_BITS | address)
 }
 
-impl Views {
+impl ViewShapes {
     /// The number of `shape`, a new one if it is not there yet; `None` when
     /// the shapes are full (the view is then a table entry).
     fn shape(&mut self, shape: Shape) -> Option<u32> {
@@ -1369,21 +1464,31 @@ impl Views {
         let at = self.shapes.len() as u32;
         self.shapes.push(shape);
         self.shape_index.insert(shape, at);
+        // (Under the shapes' write lock: the threads' copies start again.)
+        SHAPES_ADDED.fetch_add(1, std::sync::atomic::Ordering::Release);
         Some(at)
     }
 
     /// The view of placed memory [`placed_words`] named.
     fn placed_of(&self, i: u32, generation: u32) -> Option<View> {
         let payload = payload(i, generation);
-        let address = payload & ((1 << PLACED_ADDRESS_BITS) - 1);
-        let &(unordered, resource, rest) = self.shapes.get((payload >> PLACED_ADDRESS_BITS) as usize)?;
-        let mut desc = [0u32; 16];
-        desc[..10].copy_from_slice(&rest[..10]);
-        (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
-        desc[12..].copy_from_slice(&rest[10..]);
-        Some(View::Placed(unordered, resource, desc))
+        let shape = self.shapes.get((payload >> PLACED_ADDRESS_BITS) as usize)?;
+        Some(placed_from(shape, payload))
     }
+}
 
+/// The view of placed memory a record's payload names, from its shape.
+fn placed_from(shape: &Shape, payload: u64) -> View {
+    let address = payload & ((1 << PLACED_ADDRESS_BITS) - 1);
+    let &(unordered, resource, rest) = shape;
+    let mut desc = [0u32; 16];
+    desc[..10].copy_from_slice(&rest[..10]);
+    (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
+    desc[12..].copy_from_slice(&rest[10..]);
+    View::Placed(unordered, resource, desc)
+}
+
+impl Views {
     /// The record words of `view` as a table entry, if it has one.
     fn entry_of(&self, view: &View) -> Option<[u32; 2]> {
         let &i = self.index.get(view)?;
@@ -1421,6 +1526,8 @@ impl Views {
         if current != generation || self.index.get(&view) != Some(&i) {
             return;
         }
+        // Before the entry changes ([`view_at`]'s threads read again).
+        FORGOTTEN.fetch_add(1, std::sync::atomic::Ordering::Release);
         self.index.remove(&view);
         self.list[i as usize].1 = ((generation + 1) & GENERATIONS).max(1);
         self.free.push(i);
@@ -1432,6 +1539,9 @@ impl Views {
             None => {
                 let i = match self.free.pop() {
                     Some(i) => {
+                        // (A freed entry given a new view: what threads read
+                        // of it goes too, [`view_at`].)
+                        FORGOTTEN.fetch_add(1, std::sync::atomic::Ordering::Release);
                         self.list[i as usize].0 = view.clone();
                         i
                     }
@@ -1467,8 +1577,12 @@ fn words_for(view: View) -> [u32; 2] {
                 let (shape, address) = shape_of(*unordered, resource, desc);
                 if address >> PLACED_ADDRESS_BITS == 0 {
                     // Nearly every placed view has a shape seen before.
-                    let known = views_read().shape_index.get(&shape).copied();
-                    let shape = known.or_else(|| views_write().shape(shape));
+                    let known = if shape_cache() {
+                        cached_shape_id(&shape)
+                    } else {
+                        with_shapes(|shapes| shapes.shape_index.get(&shape).copied())
+                    };
+                    let shape = known.or_else(|| with_shapes_mut(|shapes| shapes.shape(shape)));
                     if let Some(shape) = shape {
                         NAMED_WHOLE[1].fetch_add(1, Relaxed);
                         return placed_words(shape, address);
@@ -1513,10 +1627,140 @@ fn views_write() -> std::sync::RwLockWriteGuard<'static, Views> {
     }
 }
 
+/// Waits for the shapes' own lock count as waits for the views table's.
+fn shapes_read() -> std::sync::RwLockReadGuard<'static, ViewShapes> {
+    match VIEW_SHAPES.try_read() {
+        Ok(shapes) => shapes,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let started = std::time::Instant::now();
+            let shapes = VIEW_SHAPES.read().unwrap_or_else(|e| e.into_inner());
+            waited(1, started);
+            shapes
+        }
+    }
+}
+
+fn shapes_write() -> std::sync::RwLockWriteGuard<'static, ViewShapes> {
+    match VIEW_SHAPES.try_write() {
+        Ok(shapes) => shapes,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let started = std::time::Instant::now();
+            let shapes = VIEW_SHAPES.write().unwrap_or_else(|e| e.into_inner());
+            waited(1, started);
+            shapes
+        }
+    }
+}
+
+/// `read` with the shapes of placed views under their read lock: their own
+/// ([`views_split`]) or [`VIEWS`]'. Not to be called with [`VIEWS`] held.
+fn with_shapes<R>(read: impl FnOnce(&ViewShapes) -> R) -> R {
+    if views_split() {
+        read(&shapes_read())
+    } else {
+        read(&views_read().shapes)
+    }
+}
+
+/// `write` with the shapes of placed views under their write lock, as
+/// [`with_shapes`].
+fn with_shapes_mut<R>(write: impl FnOnce(&mut ViewShapes) -> R) -> R {
+    if views_split() {
+        write(&mut shapes_write())
+    } else {
+        write(&mut views_write().shapes)
+    }
+}
+
+/// `VICTORY_SHAPE_CACHE=1`: the shapes of placed views are looked up in the
+/// thread's own copies first ([`cached_shape_id`], [`cached_shape`]), and
+/// the shared table and its lock only when a copy does not have them. Every
+/// placed view a draw reads, and every one the title writes, looks its shape
+/// up, on the list translators at once, and taking the read lock moves its
+/// shared word between their cores each time. Off by default (unset or `0`:
+/// the lock at every lookup, as before): not measured. (From foxhound
+/// ab22657, readmet3xt-lab, a port of VIctory-NVIDIA a6d883525, Demos974.)
+fn shape_cache() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_SHAPE_CACHE"))
+}
+
+/// Shapes each thread keeps of [`ViewShapes`], by number and by shape: a
+/// slot each, taken over by whichever comes to it next.
+const CACHED: usize = 1024;
+
+/// Shapes added so far ([`ViewShapes::shape`]), bumped under the shapes'
+/// write lock with each. A thread's copies hold the value they were filled
+/// under, and start again when it has moved. (The table only grows and a
+/// shape keeps its number, so a copy could not go wrong without this; it
+/// keeps the copies right should that ever change.)
+static SHAPES_ADDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A thread's copy: [`SHAPES_ADDED`] when it was filled, and its slots.
+type ShapeCopy<K, V> = std::cell::RefCell<(u64, Vec<Option<(K, V)>>)>;
+
+thread_local! {
+    /// Shape number and shape, in the slot of the number.
+    static SHAPES_BY_NUMBER: ShapeCopy<u32, Shape> = const { std::cell::RefCell::new((0, Vec::new())) };
+    /// Shape and its number, in the slot of the shape's hash.
+    static NUMBERS_BY_SHAPE: ShapeCopy<Shape, u32> = const { std::cell::RefCell::new((0, Vec::new())) };
+}
+
+/// What `read` finds for `key` in the table of shapes, from slot `slot` of
+/// the thread's copy `copy` if it has it there, else from the table under
+/// its read lock (and the copy keeps it). Nothing found is not kept.
+fn from_copy<K: Copy + PartialEq, V: Copy>(
+    copy: &'static std::thread::LocalKey<ShapeCopy<K, V>>,
+    slot: usize,
+    key: K,
+    read: impl FnOnce(&ViewShapes) -> Option<V>,
+) -> Option<V> {
+    use std::sync::atomic::Ordering::Acquire;
+    let now = SHAPES_ADDED.load(Acquire);
+    let kept = copy.with_borrow(|(at, slots)| {
+        let (kept, value) = slots.get(slot).copied().flatten().filter(|_| *at == now)?;
+        (kept == key).then_some(value)
+    });
+    if kept.is_some() {
+        return kept;
+    }
+    // (Under the read lock no shape is added, so the count read here is the
+    // table's.)
+    let (at, found) = with_shapes(|shapes| (SHAPES_ADDED.load(Acquire), read(shapes)));
+    let value = found?;
+    copy.with_borrow_mut(|(filled, slots)| {
+        if *filled != at || slots.is_empty() {
+            slots.clear();
+            slots.resize(CACHED, None);
+            *filled = at;
+        }
+        slots[slot] = Some((key, value));
+    });
+    Some(value)
+}
+
+/// The number of `shape` in [`ViewShapes`], if it is there: the thread's
+/// copy first, else the table.
+fn cached_shape_id(shape: &Shape) -> Option<u32> {
+    use std::hash::BuildHasher;
+    let slot = std::hash::BuildHasherDefault::<FxHasher>::new().hash_one(shape) as usize % CACHED;
+    from_copy(&NUMBERS_BY_SHAPE, slot, *shape, |shapes| shapes.shape_index.get(shape).copied())
+}
+
+/// Shape number `number` of [`ViewShapes`], if there is one: the thread's
+/// copy first, else the table.
+fn cached_shape(number: u32) -> Option<Shape> {
+    from_copy(&SHAPES_BY_NUMBER, number as usize % CACHED, number, |shapes| {
+        shapes.shapes.get(number as usize).copied()
+    })
+}
+
 /// For the memory line: the distinct views kept ([`Views`]), those of them
 /// free for reuse, and the bytes the table and its index hold for them (an
 /// estimate: an entry of the table, and one of the index with its share of
-/// a tree node; the shapes likewise); then the entries that are constant
+/// the map's spare room; the shapes likewise); then the entries that are constant
 /// buffer views and views of placed memory (those that did not fit a
 /// record, or all of them with `VICTORY_VIEW_INLINE=0`), the shapes of
 /// placed views kept, and the views named whole in their records since the
@@ -1525,6 +1769,11 @@ fn views_write() -> std::sync::RwLockWriteGuard<'static, Views> {
 pub(crate) fn views_kept() -> [u64; 8] {
     use std::sync::atomic::Ordering::Relaxed;
     let views = views_read();
+    // (Their own lock taken after [`VIEWS`]', as nowhere takes them the other
+    // way round; not [`with_shapes`], which would take [`VIEWS`]' read lock a
+    // second time.)
+    let split = views_split().then(shapes_read);
+    let shapes = split.as_deref().unwrap_or(&views.shapes);
     let each = size_of::<(View, u32)>() as u64;
     let shape = size_of::<Shape>() as u64;
     let (mut constants, mut placed) = (0, 0);
@@ -1540,11 +1789,11 @@ pub(crate) fn views_kept() -> [u64; 8] {
         views.free.len() as u64,
         views.list.capacity() as u64 * each
             + views.index.len() as u64 * each * 3 / 2
-            + views.shapes.capacity() as u64 * shape
-            + views.shape_index.len() as u64 * shape * 3 / 2,
+            + shapes.shapes.capacity() as u64 * shape
+            + shapes.shape_index.len() as u64 * shape * 3 / 2,
         constants,
         placed,
-        views.shapes.len() as u64,
+        shapes.shapes.len() as u64,
         NAMED_WHOLE[0].load(Relaxed),
         NAMED_WHOLE[1].load(Relaxed),
     ]
@@ -1785,10 +2034,21 @@ pub(crate) fn forget(resource: usize) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&resource);
+    // Many resources released have no view entry (a buffer read only through
+    // constant buffer or placed views, say): seen under the read lock, so the
+    // threads looking views up do not wait behind the write lock for nothing.
+    // The same as taking the write lock and finding nothing there
+    // ([`views_split`]).
+    if views_split() && !views_read().by_resource.contains_key(&resource) {
+        return;
+    }
     let mut views = views_write();
     let Some(entries) = views.by_resource.remove(&resource) else {
         return;
     };
+    // Before any entry changes, under the write lock ([`view_at`]'s threads
+    // read again).
+    FORGOTTEN.fetch_add(1, std::sync::atomic::Ordering::Release);
     for i in entries {
         let (view, generation) = views.list[i as usize].clone();
         // Entries freed through a view's other resource may hold another
@@ -1805,17 +2065,81 @@ pub(crate) fn forget(resource: usize) {
     }
 }
 
+/// Changes of table entries so far: an entry's view and generation change
+/// only when [`forget`] or [`Views::free_ownerless`] frees it (its generation
+/// moved on) and when a freed entry is given a new view, so what a thread
+/// read of the table stays right while this is unchanged. Bumped under the
+/// table's write lock, before the entry changes. (A new entry at the table's
+/// end does not bump it: [`view_at`] keeps no answer past the end.)
+static FORGOTTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether [`view_at`] answers from what this thread read of the table
+/// before, while no entry has changed since ([`FORGOTTEN`]), without
+/// [`VIEWS`]' read lock (on by default; `VICTORY_THIN_VIEWS=0`: the lock at
+/// every lookup, as before). The list translators look up every slot every
+/// draw reads through a table, and the read lock's shared word moved between
+/// their cores at each. (From foxhound 16f8d72 and 3932299, readmet3xt-lab.)
+fn quick_views() -> bool {
+    crate::toggled!("VICTORY_THIN_VIEWS")
+}
+
+thread_local! {
+    /// What [`view_at`] read on this thread: `FORGOTTEN` then, and entry
+    /// `(i, generation)`'s view (or none).
+    static VIEWS_SEEN: std::cell::RefCell<(u64, FastMap<(u32, u32), Option<View>>)> =
+        const { std::cell::RefCell::new((0, fast_map())) };
+}
+
 /// The view the record words `i` and `generation` name: the one they hold
 /// whole, or the view of entry `i` if `generation` is still its own.
 fn view_at(i: u32, generation: u32) -> Option<View> {
     match generation >> KIND_SHIFT {
+        0 if quick_views() => {
+            use std::sync::atomic::Ordering::Acquire;
+            let now = FORGOTTEN.load(Acquire);
+            let known = VIEWS_SEEN.with_borrow(|(at, seen)| {
+                if *at == now { seen.get(&(i, generation)).cloned() } else { None }
+            });
+            if let Some(found) = known {
+                return found;
+            }
+            let (now, found, in_table) = {
+                let views = views_read();
+                // (Under the read lock no entry changes, so `now` read again
+                // here is the table's.)
+                let now = FORGOTTEN.load(Acquire);
+                let entry = views.list.get(i as usize);
+                let found = entry.and_then(|(view, current)| (*current == generation).then(|| view.clone()));
+                (now, found, entry.is_some())
+            };
+            // (An entry past the table's end can be added by a push, which
+            // does not move `FORGOTTEN`: that "none" is not kept. A generation
+            // that is not the entry's can become its own only through a
+            // freeing, which does.)
+            if !in_table {
+                return found;
+            }
+            VIEWS_SEEN.with_borrow_mut(|(at, seen)| {
+                if *at != now || seen.len() >= 1 << 16 {
+                    seen.clear();
+                    *at = now;
+                }
+                seen.insert((i, generation), found.clone());
+            });
+            found
+        }
         0 => {
             let views = views_read();
             let (view, current) = views.list.get(i as usize)?;
             (*current == generation).then(|| view.clone())
         }
         CONSTANT => Some(constant_of(i, generation)),
-        PLACED => views_read().placed_of(i, generation),
+        PLACED if shape_cache() => {
+            let payload = payload(i, generation);
+            let shape = cached_shape((payload >> PLACED_ADDRESS_BITS) as u32)?;
+            Some(placed_from(&shape, payload))
+        }
+        PLACED => with_shapes(|shapes| shapes.placed_of(i, generation)),
         _ => None,
     }
 }
@@ -2170,6 +2494,59 @@ mod tests {
     use super::*;
     use crate::object::{S_OK, slot};
 
+    /// The per-thread copies of the shapes of placed views answer as the
+    /// shared table does, for more shapes than they hold (their slots taken
+    /// over by others and filled again), the second time round too, and
+    /// after a shape is added. (From foxhound ab22657.)
+    #[test]
+    fn cached_shapes_answer_as_the_table_does() {
+        let shape = |n: u32| -> Shape {
+            let mut desc = [0u32; 14];
+            (desc[0], desc[1]) = (0x7e57_0000 | n, n.rotate_left(7));
+            (n.is_multiple_of(3), desc, [n; 14])
+        };
+        let ids: Vec<u32> =
+            (0..3 * CACHED as u32).map(|n| with_shapes_mut(|shapes| shapes.shape(shape(n))).unwrap()).collect();
+        for _ in 0..2 {
+            for (n, &id) in ids.iter().enumerate() {
+                assert_eq!(cached_shape_id(&shape(n as u32)), Some(id));
+                assert_eq!(cached_shape(id), Some(shape(n as u32)));
+            }
+        }
+        // A shape the table does not have has no number (and that is not
+        // kept: once added, it has one), and no number past the table a shape.
+        let late = shape(u32::MAX);
+        assert_eq!(cached_shape_id(&late), None);
+        let id = with_shapes_mut(|shapes| shapes.shape(late)).unwrap();
+        assert_eq!(cached_shape_id(&late), Some(id));
+        assert_eq!(cached_shape(id), Some(late));
+        assert_eq!(cached_shape_id(&shape(0)), Some(ids[0]));
+        assert_eq!(cached_shape((SHAPES - 1) as u32), None);
+    }
+
+    /// A table entry's view read once on a thread is answered again while no
+    /// entry changed, and read anew once one did; a "none" past the table's
+    /// end is not kept (foxhound 3932299).
+    #[test]
+    fn views_read_before_stay_right_while_no_entry_changes() {
+        if !quick_views() {
+            return;
+        }
+        let view = View::Sampler([0x7e57_1111; 13]);
+        let [i, generation] = views_write().entry(view.clone());
+        assert_eq!(view_at(i, generation), Some(view.clone()));
+        assert_eq!(view_at(i, generation), Some(view.clone()));
+        // Past the end: none, and not kept for when the entry comes.
+        let past = views_read().list.len() as u32 + 1000;
+        assert_eq!(view_at(past, 1), None);
+        assert!(VIEWS_SEEN.with_borrow(|(_, seen)| !seen.contains_key(&(past, 1))));
+        // Freed: the generation moves on and what was read goes.
+        let before = FORGOTTEN.load(std::sync::atomic::Ordering::Relaxed);
+        views_write().free_ownerless(i, generation);
+        assert!(FORGOTTEN.load(std::sync::atomic::Ordering::Relaxed) > before);
+        assert_eq!(view_at(i, generation), None);
+    }
+
     /// What newer titles pass; tests use it throughout, so that reading the
     /// placement stays inside the value.
     #[repr(C)]
@@ -2453,11 +2830,10 @@ mod tests {
     fn ownerless_entries_are_capped() {
         let mut views = Views {
             list: Vec::new(),
-            index: std::collections::BTreeMap::new(),
-            by_resource: std::collections::BTreeMap::new(),
+            index: fast_map(),
+            by_resource: fast_map(),
             free: Vec::new(),
-            shapes: Vec::new(),
-            shape_index: std::collections::BTreeMap::new(),
+            shapes: ViewShapes::new(),
             ownerless: std::collections::VecDeque::new(),
         };
         let placed = |n: u32| View::Placed(false, [n; 14], [n; 16]);
@@ -2511,7 +2887,7 @@ mod tests {
             _ => false,
         };
         let entries = || VIEWS.read().unwrap().list.iter().filter(|(v, _)| mine(v)).count();
-        let shapes = || VIEWS.read().unwrap().shapes.iter().filter(|s| s.1 == resource).count();
+        let shapes = || with_shapes(|shapes| shapes.shapes.iter().filter(|s| s.1 == resource).count());
         for n in 0..20_000u64 {
             let address = 0x6_0000_0000 + n * 0x100;
             create_cbv(null, &[address as u32, (address >> 32) as u32, 512, 0], at);

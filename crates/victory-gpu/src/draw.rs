@@ -4082,6 +4082,9 @@ impl State {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
+            // Open occlusion queries would count samples not drawn
+            // (`VICTORY_QUERIES=1`).
+            list.taint_queries();
         }
     }
 
@@ -4615,6 +4618,9 @@ impl State {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
+            // Open occlusion queries would count samples not drawn
+            // (`VICTORY_QUERIES=1`).
+            list.taint_queries();
         }
     }
 
@@ -4723,6 +4729,9 @@ impl State {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
+            // Open occlusion queries would count samples not drawn
+            // (`VICTORY_QUERIES=1`).
+            list.taint_queries();
         }
     }
 }

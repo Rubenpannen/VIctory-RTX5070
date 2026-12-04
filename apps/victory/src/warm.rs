@@ -109,7 +109,9 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         },
         |n, why| {
             println!("pipeline {n} {}: {why}", keys[n]);
-            let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
+            // The fingerprint last: a run leaves the pipeline out only under the same one, and
+            // only if it hung or is named twice (`library::bad`; from foxhound 59ce361).
+            let _ = writeln!(lock(&bad_out), "{} {why} fingerprint={fingerprint}", keys[n]);
             lock(&state).2 += 1;
         },
     )?;

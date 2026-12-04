@@ -23,7 +23,7 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,17 @@ pub(crate) struct Pending {
     /// Taken by a worker from [`Queue::slow`].
     was_slow: AtomicBool,
     made: OnceLock<Option<HostPipeline>>,
+    /// Wakes those waiting for this pipeline alone ([`Completion`]).
+    completion: Completion,
+    /// Moved to the front of its list once already ([`hurry`]).
+    hurried: AtomicBool,
+    /// Held by a build ([`Pending::make_with`]).
+    building: Mutex<()>,
+    /// When a pipeline the driver refused for want of memory may be tried
+    /// again ([`crate::host::now_ms`]; 0: not put off), and how many times it
+    /// was put off ([`SHORT_TRIES`]).
+    retry_at: AtomicU64,
+    short_tries: AtomicU32,
     /// What identifies it across runs (shader containers and state), and
     /// whether a draw or dispatch has requested it yet.
     key: String,
@@ -121,12 +132,16 @@ impl Pending {
             key.update(s.hash.as_bytes());
         }
         key.update(graphics.as_ref().map(|g| g.describe()).unwrap_or_default().as_bytes());
+        let key = key.finalize().to_hex()[..32].to_owned();
+        // (Named in warm-bad.txt: from foxhound 59ce361, after pull request 412 by kwaadrat.)
+        let left_out = left_out(&shaders)
+            .or_else(|| super::library::bad(&key).then_some("named in warm-bad.txt, left out"));
         Pending {
             formats: graphics.as_ref().map_or([0; 9], |g| g.formats()),
             variant: OnceLock::new(),
             screen: graphics.as_ref().is_some_and(|g| g.screen_pass()),
             dispatch: graphics.is_none() && !shaders.is_empty(),
-            left_out: left_out(&shaders),
+            left_out,
             waited_us: AtomicU64::new(0),
             asked_frame: AtomicU64::new(0),
             shaders,
@@ -134,7 +149,12 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             was_slow: AtomicBool::new(false),
             made: OnceLock::new(),
-            key: key.finalize().to_hex()[..32].to_owned(),
+            completion: Completion::default(),
+            hurried: AtomicBool::new(false),
+            building: Mutex::new(()),
+            retry_at: AtomicU64::new(0),
+            short_tries: AtomicU32::new(0),
+            key,
             used: AtomicBool::new(false),
         }
     }
@@ -158,17 +178,76 @@ impl Pending {
     /// not expect) leaves it refused: its entry is still finished, so the
     /// worker goes on with the queue and nobody waits for it forever, and
     /// the draws with it are dropped as an untranslated one's are.
+    ///
+    /// One the driver refused for want of memory (`E_OUTOFMEMORY`) is not
+    /// recorded as refused: it is put off and made again by the next ask a
+    /// second later ([`Pending::put_off`]), up to [`SHORT_TRIES`] times.
     fn make_with(&self, build: impl FnOnce() -> Option<HostPipeline>) {
-        self.made.get_or_init(|| match catch_unwind(AssertUnwindSafe(build)) {
-            Ok(made) => made,
-            Err(_) => {
-                tracing::warn!(shaders = ?self.shaders, "host pipeline build panicked: refused");
-                None
+        let published = {
+            let _one = self.building.lock().unwrap_or_else(|e| e.into_inner());
+            if self.made.get().is_some() {
+                false
+            } else {
+                super::library::take_short();
+                let (built, short) = match catch_unwind(AssertUnwindSafe(build)) {
+                    Ok(made) => (made, super::library::take_short()),
+                    Err(_) => {
+                        tracing::warn!(shaders = ?self.shaders, "host pipeline build panicked: refused");
+                        super::library::take_short();
+                        (None, false)
+                    }
+                };
+                if built.is_none() && short && self.put_off() {
+                    false
+                } else {
+                    self.made.set(built).is_ok()
+                }
             }
-        });
-        let (lock, done) = &DONE;
-        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        done.notify_all();
+        };
+        if published {
+            self.completion.notify();
+        }
+    }
+
+    /// Whether a pipeline put off for want of memory waits for its time to be
+    /// tried again ([`Pending::put_off`]).
+    fn retry_waits(&self) -> bool {
+        let at = self.retry_at.load(Ordering::Relaxed);
+        at != 0 && crate::host::now_ms() < at
+    }
+
+    /// The driver refused the pipeline for want of memory: put off, to be
+    /// queued again by the next ask [`RETRY_AFTER_MS`] later, unless it was
+    /// put off [`SHORT_TRIES`] times already (then false: refused for the run).
+    ///
+    /// Two hours into a run, with 41 GB of the PC's memory committed, the
+    /// driver refused one compute pipeline so (0x8007000e) and it was refused
+    /// for good: the keypad of a locked door showed no digits for the rest of
+    /// the run, though a run started afresh made it at once. (From sixmoon
+    /// 7688f3f, srmoon.)
+    fn put_off(&self) -> bool {
+        let n = self.short_tries.fetch_add(1, Ordering::Relaxed) + 1;
+        if n > SHORT_TRIES {
+            tracing::warn!(
+                shaders = ?self.shaders,
+                "host pipeline refused for want of memory {SHORT_TRIES} times: refused for the run"
+            );
+            return false;
+        }
+        static SAID: AtomicU64 = AtomicU64::new(0);
+        let said = SAID.fetch_add(1, Ordering::Relaxed) + 1;
+        if said.is_power_of_two() {
+            tracing::warn!(
+                shaders = ?self.shaders,
+                so_far = said,
+                "host pipeline refused by the driver for want of memory: tried again \
+                 {RETRY_AFTER_MS} ms later, its draws are dropped until then"
+            );
+        }
+        self.retry_at.store(crate::host::now_ms() + RETRY_AFTER_MS, Ordering::Relaxed);
+        self.hurried.store(false, Ordering::Relaxed);
+        self.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
+        true
     }
 }
 
@@ -205,8 +284,48 @@ pub(crate) fn hashes(p: &Pending) -> String {
     hashes.join("+")
 }
 
-/// Signalled whenever a worker has made a pipeline.
-static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+/// How long a pipeline the driver refused for want of memory waits before it
+/// is tried again ([`Pending::put_off`]).
+const RETRY_AFTER_MS: u64 = 1000;
+
+/// How many times one pipeline the driver refused for want of memory is put
+/// off and made again before it is refused for the run.
+const SHORT_TRIES: u32 = 120;
+
+/// Wakes only the waiters of the pipeline that published a result (a host
+/// pipeline or a refusal, which lives in `made`), where one condition for all
+/// pipelines woke every waiting thread at each pipeline made. (From foxhound
+/// 968d2f6, JokerAttack.)
+#[derive(Default)]
+struct Completion {
+    lock: Mutex<()>,
+    done: Condvar,
+    #[cfg(test)]
+    notifications: AtomicU64,
+}
+
+impl Completion {
+    /// Called after publication. Serialised with the check a waiter makes
+    /// just before it releases this lock and sleeps.
+    fn notify(&self) {
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(test)]
+        self.notifications.fetch_add(1, Ordering::Relaxed);
+        self.done.notify_all();
+    }
+
+    /// Waits until `made` holds or `budget` from `started` has passed.
+    fn wait(&self, started: Instant, budget: Duration, mut made: impl FnMut() -> bool) {
+        let mut held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !made() {
+            let rest = budget.saturating_sub(started.elapsed());
+            if rest.is_zero() {
+                break;
+            }
+            held = self.done.wait_timeout(held, rest).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
 
 /// Waiting allowed per title frame, over all threads.
 fn wait_budget() -> Duration {
@@ -279,7 +398,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         let frame = crate::frame::current();
         p.asked_frame.store(frame, Ordering::Relaxed);
         start(p, REQUESTED);
-        wait(p, frame);
+        // (One put off for want of memory is not waited for: nothing makes
+        // it until its pause is over.)
+        if !p.retry_waits() {
+            wait(p, frame);
+        }
     }
     p.made.get()?.as_ref()
 }
@@ -471,18 +594,10 @@ fn wait(p: &Pending, frame: u64) {
     if left.is_zero() {
         return;
     }
+    hurry(p);
     let waiting = crate::timeline::span("pipeline: first use waits for a host pipeline");
     let started = Instant::now();
-    let (lock, done) = &DONE;
-    let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
-    while p.made.get().is_none() {
-        let rest = left.saturating_sub(started.elapsed());
-        if rest.is_zero() {
-            break;
-        }
-        held = done.wait_timeout(held, rest).unwrap_or_else(|e| e.into_inner()).0;
-    }
-    drop(held);
+    p.completion.wait(started, left, || p.made.get().is_some());
     let waited = started.elapsed().min(left);
     waiting.end();
     if wait_once() && p.made.get().is_none() {
@@ -611,6 +726,23 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
+    /// Moves `p` to the front of the list of requested ones it waits in;
+    /// whether it moved ([`hurry`]).
+    fn hurry(&mut self, p: &Pending) -> bool {
+        for list in [&mut self.screen, &mut self.dispatches, &mut self.requested] {
+            if let Some(at) = list.iter().position(|q| std::ptr::eq(Arc::as_ptr(q), p)) {
+                if at == 0 {
+                    return false;
+                }
+                if let Some(q) = list.remove(at) {
+                    list.push_front(q);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn pop(&mut self, screens_only: bool, slow_limit: usize) -> Option<Arc<Pending>> {
         // An early entry can have been promoted and claimed already.
         let unclaimed = |list: &mut VecDeque<Arc<Pending>>| {
@@ -666,7 +798,7 @@ static AVAILABLE: Condvar = Condvar::new();
 /// Start or promote work for a draw without waiting behind the entire early
 /// list. Queue changes and worker claims happen under the same lock.
 fn start(p: &Arc<Pending>, priority: u8) {
-    if p.queue_state.load(Ordering::Relaxed) >= priority {
+    if p.queue_state.load(Ordering::Relaxed) >= priority || p.retry_waits() {
         return;
     }
     if !workers() {
@@ -683,6 +815,37 @@ fn start(p: &Arc<Pending>, priority: u8) {
         // (One woken could be a worker that takes passes over the screen
         // alone: it would leave the pipeline to nobody.)
         AVAILABLE.notify_all();
+    }
+}
+
+/// Whether a pipeline a draw or dispatch waits for moves to the front of the
+/// list it is queued in, once ([`hurry`]): a draw waits for it now, while
+/// those queued before it may be asked for by nobody any more. In the order
+/// asked, compute pipelines on a fresh shader cache were made 22 to 33 s after
+/// their first dispatch, behind some 1,800 others ([`Queue::dispatches`]).
+/// (From foxhound ef0b06b, readmet3xt-lab.) On by default;
+/// `VICTORY_PIPELINE_HURRY=0` leaves the order as asked, as before.
+fn hurry_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_HURRY").is_none_or(|v| v != "0"))
+}
+
+/// Pipelines moved to the front by [`hurry`] since the start.
+static HURRIED: AtomicU64 = AtomicU64::new(0);
+
+/// Moves `p` to the front of its list, once ([`hurry_on`]).
+fn hurry(p: &Pending) {
+    if !hurry_on()
+        || p.queue_state.load(Ordering::Relaxed) != REQUESTED
+        || p.hurried.swap(true, Ordering::Relaxed)
+    {
+        return;
+    }
+    if QUEUE.lock().unwrap_or_else(|e| e.into_inner()).hurry(p) {
+        let n = HURRIED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_power_of_two() && n >= 64 {
+            tracing::info!(n, "pipelines a draw waited for moved to the front of the queue so far");
+        }
     }
 }
 
@@ -784,6 +947,99 @@ fn drained() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pipeline the driver refused for want of memory is not recorded as
+    /// refused: it is put off, a second, up to `SHORT_TRIES` times.
+    #[test]
+    fn a_pipeline_refused_for_want_of_memory_is_put_off_not_refused() {
+        let p = Pending::new(Vec::new(), None);
+        p.queue_state.store(MAKING, Ordering::Relaxed);
+        p.make_with(|| {
+            super::super::library::note_short();
+            None
+        });
+        assert!(p.made.get().is_none());
+        assert!(p.retry_waits());
+        assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+        // A refusal for another reason is recorded.
+        p.retry_at.store(0, Ordering::Relaxed);
+        p.make_with(|| None);
+        assert!(matches!(p.made.get(), Some(None)));
+        // Past the tries, refused for the run.
+        let q = Pending::new(Vec::new(), None);
+        q.short_tries.store(SHORT_TRIES, Ordering::Relaxed);
+        q.make_with(|| {
+            super::super::library::note_short();
+            None
+        });
+        assert!(matches!(q.made.get(), Some(None)));
+        // The flag does not outlive the build.
+        assert!(!super::super::library::take_short());
+    }
+
+    /// A pipeline a draw waits for goes to the front of its list.
+    #[test]
+    fn a_waited_pipeline_goes_to_the_front() {
+        let new = || Arc::new(Pending::new(Vec::new(), None));
+        let (a, b, c) = (new(), new(), new());
+        let mut queue = Queue::new();
+        for p in [&a, &b, &c] {
+            assert_eq!(queue.push(p, REQUESTED), Some(true));
+        }
+        assert!(queue.hurry(&c));
+        assert!(!queue.hurry(&c));
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &c));
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &a));
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &b));
+    }
+
+    #[test]
+    fn completing_another_pipeline_does_not_notify_this_waiter() {
+        let wanted = Pending::new(Vec::new(), None);
+        let other = Pending::new(Vec::new(), None);
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (finished, results) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let wanted = &wanted;
+            s.spawn(move || {
+                let mut entered = Some(entered);
+                wanted.completion.wait(Instant::now(), Duration::from_secs(5), || {
+                    if let Some(entered) = entered.take() {
+                        entered.send(()).unwrap();
+                    }
+                    wanted.made.get().is_some()
+                });
+                finished.send(wanted.made.get().is_some()).unwrap();
+            });
+            waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+            // The waiter has released the lock at least once.
+            drop(wanted.completion.lock.lock().unwrap());
+            other.make_with(|| None);
+            other.make_with(|| None);
+            assert_eq!(other.completion.notifications.load(Ordering::Relaxed), 1);
+            assert_eq!(wanted.completion.notifications.load(Ordering::Relaxed), 0);
+            wanted.make_with(|| None);
+            assert!(results.recv_timeout(Duration::from_secs(2)).unwrap());
+            assert_eq!(wanted.completion.notifications.load(Ordering::Relaxed), 1);
+        });
+    }
+
+    #[test]
+    fn pipeline_completion_observes_a_result_made_before_and_keeps_its_timeout() {
+        let p = Pending::new(Vec::new(), None);
+        let began = Instant::now();
+        let budget = Duration::from_millis(10);
+        p.completion.wait(began, budget, || p.made.get().is_some());
+        assert!(p.made.get().is_none() && began.elapsed() >= budget);
+        p.make_with(|| None);
+        let mut calls = 0;
+        p.completion.wait(Instant::now(), budget, || {
+            calls += 1;
+            p.made.get().is_some()
+        });
+        assert_eq!(calls, 1);
+        assert!(matches!(p.made.get(), Some(None)));
+    }
 
     #[test]
     fn worker_count_follows_the_processors_and_the_switch() {

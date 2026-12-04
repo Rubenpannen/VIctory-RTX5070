@@ -147,11 +147,112 @@ struct Last {
     /// first checks, and after the hash found a change the guard had not
     /// seen ([`hot_textures`]). 0: not checked under the guard yet.
     hot_until: u64,
+    /// A guarded texture is hashed on its turn every `1 << turn_shift`
+    /// frames ([`turn_frames`]); 0: not set yet (the first interval,
+    /// [`TURN_FIRST`]).
+    turn_shift: u8,
+    /// `frame + 1` of the last blind hash that found no change (0: none), so
+    /// a texture named in several submissions of a frame is hashed blind at
+    /// most once a frame ([`should_blind_hash`]).
+    blind_frame: u64,
 }
 
 /// Frames a guarded texture is hashed at every check from its first check,
 /// and after the hash found a change the guard did not see.
 const HOT_FRAMES: u64 = 64;
+
+/// The first interval of a guarded texture's turns (frames, as a shift):
+/// every eighth frame, as before.
+const TURN_FIRST: u8 = 3;
+
+/// The longest interval of a guarded texture's turns, as a shift
+/// (`VICTORY_TEXTURE_TURN_MAX=<frames>`, a power of two from 8 to 1024; 64 by
+/// default; 8: every eighth frame for all, as before).
+///
+/// A turn hashes the whole texture to find a write the guard cannot see
+/// (through another view of its pages). In the world those turns read about
+/// 30 MB a frame and found nothing changed in a whole run (32 textures a
+/// frame, 0 MB changed; RTX 4070, Ryzen 5 5600X, Series S). Backed off up to
+/// 64 frames, 5 textures (4 MB) a frame are left, and texture refreshes took
+/// 3 ms a frame over all threads instead of 12. So each turn that finds
+/// nothing doubles the texture's interval, up to this; a turn that finds a
+/// change takes it back to the first one, and the texture is hashed at every
+/// check for a while as before ([`hot_textures`]). (From foxhound 07b83aa,
+/// Grein, PR #83.)
+fn turn_max() -> u8 {
+    static MAX: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        let frames = std::env::var("VICTORY_TEXTURE_TURN_MAX")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(64);
+        (frames.clamp(8, 1024).ilog2() as u8).max(TURN_FIRST)
+    })
+}
+
+/// The interval in frames of a texture whose turns are `shift` (0: the first).
+fn turn_frames(shift: u8) -> u64 {
+    1 << if shift == 0 { TURN_FIRST } else { shift }
+}
+
+/// Whether frame `frame` is the turn of the texture at `start` with turns
+/// every `turn_frames(shift)`: by the address, so that textures take turns.
+fn turn_due(frame: u64, start: usize, shift: u8) -> bool {
+    frame.wrapping_add((start >> 16) as u64).is_multiple_of(turn_frames(shift))
+}
+
+/// The shift after a turn that found nothing (its texture's interval
+/// doubled, up to `max`).
+fn turn_backed_off(shift: u8, max: u8) -> u8 {
+    (if shift == 0 { TURN_FIRST } else { shift } + 1).min(max.max(TURN_FIRST))
+}
+
+/// Whether an unwritten guarded texture is hashed blind on `frame`: not again
+/// in a frame in which a blind hash found no change (`blind_frame == frame +
+/// 1`), else while `hot` or on its `turn` ([`turn_due`]). A texture named by
+/// several submissions of a frame was hashed, and its pages asked for, in
+/// each of them. (From foxhound 59bf110, leixner, PR #287.)
+fn should_blind_hash(frame: u64, turn: bool, hot: bool, blind_frame: u64) -> bool {
+    if blind_frame == frame.saturating_add(1) {
+        return false;
+    }
+    hot || turn
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    #[test]
+    fn turns_back_off_while_nothing_changes() {
+        assert_eq!(turn_frames(0), 8);
+        assert_eq!([0, 3, 4, 5, 6, 6].map(|s| turn_backed_off(s, 6)), [4, 4, 5, 6, 6, 6]);
+        // With the longest interval at eight frames, as before.
+        assert_eq!(turn_backed_off(0, 3), 3);
+        // Every 8th frame by the address, and every 64th once backed off.
+        let at = 5 << 16;
+        assert_eq!((0..64).filter(|&f| turn_due(f, at, 0)).count(), 8);
+        assert_eq!((0..64).filter(|&f| turn_due(f, at, 6)).count(), 1);
+        assert!(turn_due(3, at, 0) && turn_due(59, at, 6));
+    }
+
+    /// A blind hash runs at most once a frame when it finds nothing, at every
+    /// check while hot, and otherwise on the texture's turn.
+    #[test]
+    fn blind_hash_dedups_within_frame() {
+        let turn = |frame: u64| turn_due(frame, 0, 0);
+        // Hot: the first check in frame 10 runs, the second in frame 10 not.
+        assert!(should_blind_hash(10, turn(10), true, 0));
+        assert!(!should_blind_hash(10, turn(10), true, 11));
+        // The next frame runs again while hot.
+        assert!(should_blind_hash(11, turn(11), true, 11));
+        // Cooled: its turn (every 8th frame at first), once in the frame.
+        assert!(should_blind_hash(16, turn(16), false, 0));
+        assert!(!should_blind_hash(16, turn(16), false, 17));
+        assert!(!should_blind_hash(17, turn(17), false, 17));
+        assert!(should_blind_hash(24, turn(24), false, 17));
+    }
+}
 
 /// Whether a guarded texture whose memory the hash found changed although
 /// the guard saw no write is hashed at every check for a while
@@ -812,8 +913,30 @@ pub(crate) struct Digest(pub(crate) u128);
 /// [`upload`] of the levels from `first` on, the ones a view shows: of a
 /// texture the title placed there may be no memory of the larger ones, and
 /// what lies there is another texture's. (After victory-amd 4436f8f1.)
+/// The key a list knows an upload by: once a list for each first level
+/// ([`upload_from`]).
+fn upload_key(resource: This, first: u32) -> usize {
+    1 << 63 | (resource as usize) << 4 | first as usize & 15
+}
+
+/// Whether [`upload_from`] asks the list whether it has seen the upload's key
+/// before it takes [`HOST_WRITTEN`]'s lock (on by default;
+/// `VICTORY_THIN_SEEN_FIRST=0`: the lock first, as before). Both orders return
+/// at once for a key the list has seen; this one spares the list translators a
+/// global lock on every read of a texture already handled in the list. (From
+/// foxhound d24e009, readmet3xt-lab.)
+fn seen_first() -> bool {
+    crate::toggled!("VICTORY_THIN_SEEN_FIRST")
+}
+
 pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     let first = if crate::resource::held_only() { first } else { 0 };
+    // (Seen in this list: nothing to do, whatever HOST_WRITTEN says; `list.used`
+    // asks without marking, so the order below is unchanged for a key not
+    // seen yet.)
+    if seen_first() && list.used(upload_key(resource, first)) {
+        return;
+    }
     // (Every texture a table shows comes here, on every translating thread:
     // diagnostics builds count how often another thread held the lock.)
     #[cfg(feature = "diagnostics")]
@@ -829,7 +952,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     }
     // Once a list for each first level; not again for one that the list's
     // upload of larger ones held too.
-    if !list.first_use(1 << 63 | (resource as usize) << 4 | first as usize & 15) {
+    if !list.first_use(upload_key(resource, first)) {
         return;
     }
     if !list.first_use(resource as usize) && staged_from(resource) <= first {
@@ -1586,34 +1709,50 @@ impl Staging {
         static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         // The guard saw no write: a change the hash finds came another way.
         let mut blind = false;
+        let mut guard_frame = 0u64;
         if !alone
             && *GUARD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_GUARD").is_none_or(|v| v != "0"))
             && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, true))
         {
-            const HASH_EVERY: u64 = 8;
             let unwritten = last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked);
             last.asked = now;
             let frame = crate::frame::current();
-            let turn = frame
-                .wrapping_add((start >> 16) as u64)
-                .is_multiple_of(HASH_EVERY);
+            let turn = turn_due(frame, start, last.turn_shift);
+            guard_frame = frame;
             // A texture starts hot: one written that way from its first
             // frames on changes before the hash has ever caught it.
             if last.hot_until == 0 {
                 last.hot_until = frame + HOT_FRAMES;
             }
             let hot = hot_textures() && frame < last.hot_until;
-            if unwritten && !turn && !hot {
+            if unwritten && !should_blind_hash(frame, turn, hot, last.blind_frame) {
                 return 0;
+            }
+            // Read on its turn alone: the next turn comes later, unless this
+            // one finds a change (`found_blind` takes it back to the first
+            // interval). Once a frame ([`should_blind_hash`]).
+            if unwritten && turn && !hot {
+                last.turn_shift = turn_backed_off(last.turn_shift, turn_max());
             }
             blind = unwritten;
         }
-        // A change the guard did not see: hashed at every check for a while.
+        // A change the guard did not see: hashed at every check for a while,
+        // and on its turns from the first interval again.
         let found_blind = |last: &mut Last| {
-            if blind && hot_textures() {
-                last.hot_until = crate::frame::current() + HOT_FRAMES;
-                #[cfg(feature = "diagnostics")]
-                crate::copystat::add(crate::copystat::C::TexHot, 1);
+            if blind {
+                last.turn_shift = TURN_FIRST;
+                last.blind_frame = 0;
+                if hot_textures() {
+                    last.hot_until = crate::frame::current() + HOT_FRAMES;
+                    #[cfg(feature = "diagnostics")]
+                    crate::copystat::add(crate::copystat::C::TexHot, 1);
+                }
+            }
+        };
+        // A blind hash found no change: not again this frame.
+        let note_blind_unchanged = |last: &mut Last| {
+            if blind {
+                last.blind_frame = guard_frame.saturating_add(1);
             }
         };
         // From here on the texture's memory may be read in place. Held until
@@ -1655,6 +1794,8 @@ impl Staging {
                         self.keep_whole(bytes);
                         #[cfg(feature = "diagnostics")]
                         crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
+                    } else {
+                        note_blind_unchanged(last);
                     }
                     true
                 });
@@ -1666,7 +1807,15 @@ impl Staging {
         // is read through the kernel instead, whole or not at all
         // ([`Staging::refresh_unlocked`]).
         let Some(_mapped) = crate::watch::title_memory_reading_now() else {
-            return self.refresh_unlocked(last, size);
+            let (bytes, changed) = self.refresh_unlocked(last, size);
+            if bytes > 0 {
+                if changed {
+                    found_blind(last);
+                } else {
+                    note_blind_unchanged(last);
+                }
+            }
+            return bytes;
         };
         if !committed(self.memory, size) {
             // Partly mapped: a streamed texture with only some mips' pages
@@ -1702,6 +1851,8 @@ impl Staging {
             }
             if changed {
                 found_blind(last);
+            } else {
+                note_blind_unchanged(last);
             }
             return size;
         }
@@ -1711,6 +1862,7 @@ impl Staging {
                 #[cfg(feature = "diagnostics")]
                 crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
                 if last.hash == Some(hash) {
+                    note_blind_unchanged(last);
                     return size;
                 }
                 last.hash = Some(hash);
@@ -1729,6 +1881,7 @@ impl Staging {
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
         if last.hash == Some(hash) {
+            note_blind_unchanged(last);
             return size;
         }
         last.hash = Some(hash);
@@ -1746,9 +1899,11 @@ impl Staging {
     /// before keeps what it holds and the texture is looked at again at its
     /// next refresh (what was learnt about writes to it is forgotten, so
     /// that it is not passed over as unwritten); one never filled takes the
-    /// pages that are there ([`Staging::fill`]). Returns the bytes read.
-    fn refresh_unlocked(&self, last: &mut Last, size: usize) -> usize {
+    /// pages that are there ([`Staging::fill`]). Returns the bytes read, and
+    /// whether what the buffer holds changed.
+    fn refresh_unlocked(&self, last: &mut Last, size: usize) -> (usize, bool) {
         use std::sync::atomic::Ordering::Relaxed;
+        let mut changed = false;
         let read = with_read(size, |read| {
             if !crate::host::read_into(self.memory, read) {
                 return false;
@@ -1758,18 +1913,19 @@ impl Staging {
                 last.hash = Some(hash);
                 self.detile(read);
                 self.keep_whole(read);
+                changed = true;
             }
             true
         });
         if read {
             UNLOCKED[0].fetch_add(1, Relaxed);
-            size
+            (size, changed)
         } else if last.hash.is_none() && fill_unlocked() {
-            self.fill(last, size)
+            (self.fill(last, size), true)
         } else {
             UNLOCKED[1].fetch_add(1, Relaxed);
             last.asked = 0;
-            0
+            (0, false)
         }
     }
 

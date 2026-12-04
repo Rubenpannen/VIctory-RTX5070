@@ -38,6 +38,7 @@ pub mod xgame;
 pub mod xgameruntime;
 pub mod xgamesave;
 pub mod xgameui;
+pub mod xboxbvh;
 #[cfg(windows)]
 pub mod xmem;
 pub mod xnetworking;

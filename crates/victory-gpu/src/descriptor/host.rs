@@ -761,7 +761,11 @@ pub(crate) struct Spans {
     /// its filler words (`crate::resource::without_filler`), which do not
     /// change the size.
     sizes: std::collections::HashMap<[u32; 14], Option<u64>>,
+    /// `VICTORY_VIEW_REPOINT`: the slots left out, by span ([`repoint`]).
+    orphans: repoint::Orphans,
 }
+
+mod repoint;
 
 /// When a view the title writes makes an older view of other memory stale.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -854,11 +858,16 @@ impl Spans {
             Rule::Overlap | Rule::Never => self.overlapping(start, end),
         };
         let mut stale = Vec::new();
+        // (The clock only when slots left out are kept: a title writes
+        // thousands of views a frame.)
+        let now = if repoint::on() { crate::host::now_ms() } else { 0 };
         for at in clashing {
             if at == start && same(self.by_start.get(&at)) {
                 continue;
             }
             if !newer || rule == Rule::Never {
+                // Left out: due again when memory under it changes ([`repoint`]).
+                self.orphans.left_out(index, start, end, now);
                 return stale;
             }
             if let Some((old_end, slots)) = self.by_start.remove(&at) {
@@ -879,6 +888,7 @@ impl Spans {
                 }
                 for slot in slots {
                     self.by_slot.remove(&slot);
+                    self.orphans.left_out(slot, at, old_end, now);
                     stale.push(slot);
                 }
             }
@@ -918,13 +928,20 @@ impl Spans {
     /// Slot `index` holds no placed texture view any more.
     fn forget(&mut self, index: u32) {
         self.first.remove(&index);
+        // (Holds something else now: not kept as left out either.)
+        self.orphans.forget(index);
         let Some(start) = self.by_slot.remove(&index) else {
             return;
         };
         if let Some(span) = self.by_start.get_mut(&start) {
             span.1.remove(&index);
             if span.1.is_empty() {
+                let end = span.0;
                 self.by_start.remove(&start);
+                // The slots its view left out may be noted now ([`repoint`]).
+                if repoint::on() {
+                    self.orphans.touched(start, end, repoint::Why::Freed, crate::host::now_ms());
+                }
             }
         }
     }
@@ -1136,17 +1153,71 @@ fn stale_rule() -> Rule {
 /// ([`HostHeap::texture_slots_remapped`]). Called with the runtime's own
 /// locks held: this locks one mutex of its own and calls nothing.
 pub(crate) fn remapped(at: usize, len: usize) {
-    use std::sync::atomic::Ordering::Relaxed;
-    let (start, end) = (at as u64, at.saturating_add(len) as u64);
-    if end <= SPANNED[0].load(Relaxed) || start >= SPANNED[1].load(Relaxed) {
-        return;
+    // While this thread changes many mappings at once ([`remapped_gathered`])
+    // the range waits for the queue until the end of them.
+    let kept = GATHERED.with_borrow_mut(|kept| match kept {
+        Some(kept) => {
+            kept.push((at, len));
+            true
+        }
+        None => false,
+    });
+    if !kept {
+        record_ranges([(at, len)]);
     }
-    let mut ranges = REMAPPED.lock().unwrap_or_else(|e| e.into_inner());
-    STALE[1].fetch_add(1, Relaxed);
-    // No pass may run for long (no shader that picks textures by index is
-    // bound): at capacity the ranges are widened, not dropped.
-    if ranges.insert(start, end) {
-        STALE[2].fetch_add(1, Relaxed);
+}
+
+thread_local! {
+    /// The ranges [`remapped`] keeps for the queue while this thread is in
+    /// [`remapped_gathered`]; `None` outside it.
+    static GATHERED: std::cell::RefCell<Option<Vec<(usize, usize)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f`, which changes many mappings of title memory on this thread
+/// (`VICTORY_MAP_ONCE=1`, the GPU's page-mapping copies): the ranges it tells
+/// [`remapped`] of go into the queue at its end, in order, under one taking of
+/// the queue's lock rather than one a range (the lock DirectStorage's workers
+/// take for every request they write). Nothing reads the queue for what `f`
+/// changes before the title has its call back: the texture pass that takes
+/// them runs at a later submission. Inside another such call: as that one.
+/// (From foxhound 9d16e4d, readmet3xt-lab, a port of VIctory-NVIDIA 59605c93,
+/// duckey-dev.)
+pub(crate) fn remapped_gathered<R>(f: impl FnOnce() -> R) -> R {
+    /// At the end (or a panic): what was kept, into the queue.
+    struct Flush;
+    impl Drop for Flush {
+        fn drop(&mut self) {
+            if let Some(kept) = GATHERED.with_borrow_mut(Option::take) {
+                record_ranges(kept);
+            }
+        }
+    }
+    if GATHERED.with_borrow(Option::is_some) {
+        return f();
+    }
+    GATHERED.with_borrow_mut(|kept| *kept = Some(Vec::new()));
+    let _flush = Flush;
+    f()
+}
+
+/// Records ranges in order, as [`remapped`] did each, taking the queue's
+/// lock once (for the first range that touches made memory).
+fn record_ranges(spans: impl IntoIterator<Item = (usize, usize)>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut ranges = None;
+    for (at, len) in spans {
+        let (start, end) = (at as u64, at.saturating_add(len) as u64);
+        if end <= SPANNED[0].load(Relaxed) || start >= SPANNED[1].load(Relaxed) {
+            continue;
+        }
+        let ranges = ranges.get_or_insert_with(|| REMAPPED.lock().unwrap_or_else(|e| e.into_inner()));
+        STALE[1].fetch_add(1, Relaxed);
+        // No pass may run for long (no shader that picks textures by index is
+        // bound): at capacity the ranges are widened, not dropped.
+        if ranges.insert(start, end) {
+            STALE[2].fetch_add(1, Relaxed);
+        }
     }
 }
 
@@ -2888,10 +2959,13 @@ impl HostHeap {
         self.texture_slots_page_written(frame);
         self.texture_slots_guard_written(frame);
         let mut ranges = std::mem::take(&mut *REMAPPED.lock().unwrap_or_else(|e| e.into_inner())).into_vec();
+        join(&mut ranges);
+        // `VICTORY_VIEW_REPOINT`: slots left out of the spans under this
+        // memory, or whose clashing span went, due next frame ([`repoint`]).
+        self.repoint(&ranges, frame, 1);
         if ranges.is_empty() {
             return 0;
         }
-        join(&mut ranges);
         let mut slots: Vec<u32> = {
             let placed = self.placed.lock().unwrap_or_else(|e| e.into_inner());
             ranges.iter().flat_map(|&(start, end)| placed.slots_in(start, end)).collect()
@@ -2962,6 +3036,7 @@ impl HostHeap {
         if ranges.is_empty() {
             return 0;
         }
+        self.repoint(&ranges, frame, PAGE_WRITE_AFTER);
         self.slots_written_under(&ranges, frame, crate::watch::page_writes() & 2 != 0)[2]
     }
 

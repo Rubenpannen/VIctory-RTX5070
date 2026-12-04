@@ -230,6 +230,11 @@ pub fn run(
     // VIctory-NVIDIA e31f474, CuteBooty; written by C-GDev, fxceless/victory-fork
     // pull request 613.)
     let with_dlls = victory_hle::modules::bink::SkipMovies { inner: &with_dlls };
+    // The structure builder library's builds, copies, rehydrations and
+    // validations do nothing with VICTORY_BVH_STUB=1 while the builder's
+    // programs are off (bound as before otherwise). (From foxhound 467bbf6,
+    // readmet3xt-lab, pull request 418 by wellisrite.)
+    let with_dlls = victory_hle::modules::xboxbvh::Interpose { inner: &with_dlls };
     let show = |name: &str, report: BindReport| {
         println!(
             "bound          {name}: {} hle, {} host, {} title, {} missing",

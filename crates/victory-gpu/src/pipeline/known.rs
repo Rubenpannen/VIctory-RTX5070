@@ -245,12 +245,21 @@ pub fn keys(dir: &Path) -> Vec<String> {
 }
 
 /// What a driver's cached pipelines depend on besides the title's: the
-/// translator with its settings, and the driver.
+/// translator with its settings, the driver, and the program that made them.
+/// The driver keeps its cache per program path, so pipelines `victory warm`
+/// made through the release binary are not in the cache the diagnostics one
+/// reads: without the path, each found the other's `warm-done.txt`, a
+/// diagnostics warm made 4 of 93,782 pipelines and its start drew with
+/// thousands being made. Each program now warms its own once. (From foxhound
+/// 5124128, readmet3xt-lab.)
 pub fn fingerprint() -> String {
     let mut h = blake3::Hasher::new();
     h.update(&crate::shader_cache::translation());
     if let Some(host) = crate::host::host() {
         h.update(&host.driver().to_le_bytes());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        h.update(exe.to_string_lossy().to_lowercase().as_bytes());
     }
     // (`VICTORY_SAMPLER_ORDER=1`: nothing without it.)
     h.update(&super::samplers::order());
