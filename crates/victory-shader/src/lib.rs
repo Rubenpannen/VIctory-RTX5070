@@ -28,7 +28,12 @@ pub mod structure;
 /// translates again what an earlier build of the translator cached and says
 /// how many came out different: if any did, the bump was due.
 /// 16: `VICTORY_WATER_ALL_WRITE` on unless 0 (`victory-game`'s `water_programs.rs`).
-pub const TRANSLATOR_VERSION: u32 = 16;
+/// 17: the ports of section B from foxhound and sixmoon: VOP3 accumulators' modifiers, a null
+/// image view's words, fixed trip counts past the stage's cap, atomic subtractions as loops on
+/// NVIDIA, native integer operations, the exact wave-wide form first for sixmoon's list, the
+/// underwater light's loops per console wave, one fault note per wave, shared directory looks,
+/// instance nodes with the builder on.
+pub const TRANSLATOR_VERSION: u32 = 17;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};

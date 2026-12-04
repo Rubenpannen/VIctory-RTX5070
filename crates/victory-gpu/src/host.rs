@@ -1339,6 +1339,15 @@ fn create() -> windows::core::Result<Host> {
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
         if let Some(desc) = adapter.as_ref().and_then(|a| a.GetDesc1().ok()) {
+            // Which the vendor decides for every translation from here on (the shader cache
+            // keys on it): NVIDIA's compiler refuses atomic subtractions on group memory.
+            // (From foxhound 8713051, readmet3xt-lab.)
+            victory_shader::emit::set_host_nvidia(desc.VendorId == 0x10DE);
+            if victory_shader::emit::atomic_sub_loops() {
+                tracing::info!(
+                    "atomic subtractions on group memory are compare-exchange loops (VICTORY_ATOMIC_SUB_LOOP=0: not)"
+                );
+            }
             let name = String::from_utf16_lossy(&desc.Description);
             tracing::info!(
                 adapter = name.trim_end_matches('\0'),

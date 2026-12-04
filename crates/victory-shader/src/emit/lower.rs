@@ -25,12 +25,19 @@ use crate::structure::{Atom, Bool, LaneExit, Structured};
 /// it shares the emitter's state.
 #[path = "intersect.rs"]
 pub(super) mod intersect;
+/// Loops whose trip count the program fixes (VIctory-NVIDIA #3844), a child module.
+#[path = "trips.rs"]
+mod trips;
 
 /// Format loads that move 16-bit halves without the d16 form, a child
 /// module so it shares the emitter's state.
 #[path = "halves.rs"]
 mod halves;
 mod index;
+/// Partial-channel typed buffer stores ([`Lower::partial_typed_buffer_store`]).
+mod buffer_store;
+#[cfg(test)]
+mod buffer_store_tests;
 /// Opt-in LDS forms and loop branches (`lower/`: this file is at the policy's size).
 mod lds;
 pub(super) mod loops;
@@ -304,6 +311,12 @@ struct Lower<'a> {
     root_copy: Option<V>,
     /// Whether the page [`Lower::memory`] last looked for has a copy.
     page_there: Option<V>,
+    /// The looks in the directory of title memory that loads of a program
+    /// that walks have made so far ([`Lower::memory_near`]), in the order
+    /// they were lowered.
+    looks: Vec<Look>,
+    /// The IR blocks' immediate dominators, once a load asked for them.
+    idom: Option<Vec<usize>>,
     mask_phis: FxHashMap<Value, V>,
     pending_masks: Vec<(V, usize, usize)>,
     data_phis: Vec<(V, usize, usize)>,
@@ -430,8 +443,35 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+    /// Loop headers whose trip count the program fixes, with that count
+    /// ([`trips::constant_trip`]): above the stage's cap, it is theirs.
+    trips: HashMap<usize, u32>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+}
+
+/// One look in the directory of title memory ([`Lower::memory_near`]): what
+/// a later load of the same 64 KiB page needs in place of a look of its own.
+#[derive(Clone, Copy)]
+struct Look {
+    /// The IR block whose code made it. (Its values are made at the top of
+    /// that block's code, in no branch of an instruction's own: they hold in
+    /// every block that one dominates.)
+    ir: usize,
+    /// The address registers' values the load named, before its offset.
+    base: (V, V),
+    /// The page's number (clamped: its entry in the directory).
+    page: V,
+    /// The heap slot of the copy's view and the page's first byte in it.
+    slot: V,
+    start: V,
+    /// Whether the page has a copy.
+    there: V,
+    /// The host block `slot` and `start` are made in (not in a branch of an
+    /// instruction's own), and the handle of the view at `slot` if that
+    /// block has one.
+    home: usize,
+    view: Option<V>,
 }
 
 /// Iterations after which a loop is left (per entry into it), unless
@@ -1981,14 +2021,33 @@ fn own_bits_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_OWN_BITS").is_none_or(|v| v != "0"))
 }
 
-/// Host capabilities and lowering choices that distinguish cached translations.
-pub fn host_settings() -> [u32; 4] {
+/// Host capabilities and lowering choices that distinguish cached translations: the widest
+/// wave, the view heap's limit, where the raw twins of its views start, the split group base,
+/// and whether atomic subtractions are loops ([`super::atomic_sub_loops`]: the host's vendor
+/// decides it, `VICTORY_ATOMIC_SUB_LOOP` overrides it).
+pub fn host_settings() -> [u32; 5] {
     [
         host_max_wave(),
         super::shader::view_heap_limit(),
         super::shader::raw_views(),
         u32::from(split_group_base()),
+        u32::from(super::atomic_sub_loops()),
     ]
+}
+
+static HOST_NVIDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the host's shaders run on NVIDIA hardware: the runtime says so when it makes its
+/// device (before any translation of its own), tools as they are told. Atomic subtractions
+/// are loops there unless asked otherwise ([`super::atomic_sub_loops`]). (From foxhound
+/// 8713051, readmet3xt-lab.)
+pub fn set_host_nvidia(nvidia: bool) {
+    HOST_NVIDIA.store(nvidia, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// [`set_host_nvidia`]'s answer; part of the cache key through [`host_settings`].
+pub(in crate::emit) fn host_is_nvidia() -> bool {
+    HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The refusal of a first half of an interpolation whose result is read
@@ -2459,6 +2518,16 @@ fn half_input_partners(io: &StageIo, inputs: &[SigElement]) -> HashMap<u8, u8> {
     partners
 }
 
+/// Whether integer bit-field extracts and min/max/med3 lower to DXIL's native operations
+/// (`ibfe`/`ubfe`, `imax`/`imin`/`umax`/`umin`; on by default; `VICTORY_INT_NATIVE=0`: a compare
+/// and a select, and the bit-field extract by shifts, as before). Part of the translation: the
+/// shader cache keys on it. (From foxhound 22c44cc, readmet3xt-lab, carrying foxhound PR 381 by
+/// HDFreitas.)
+fn int_native() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_INT_NATIVE").is_none_or(|v| v != "0"))
+}
+
 fn unsupported(offset: usize, what: Why) -> Stop {
     Stop::Fail(ShaderError::Unsupported { offset, what })
 }
@@ -2847,6 +2916,8 @@ impl<'a> Lower<'a> {
             coherent: HashSet::new(),
             root_copy: None,
             page_there: None,
+            looks: Vec::new(),
+            idom: None,
             ordered: if x.native.stage == HwStage::Ps {
                 ordered_section(p)
             } else {
@@ -2953,6 +3024,7 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
+            trips: HashMap::new(),
             abort: None,
         }
     }
@@ -3631,6 +3703,7 @@ impl<'a> Lower<'a> {
                 self.counters.insert(b, (phi, Vec::new()));
             }
         }
+        self.find_trips(p);
         self.cur = self.s.entry;
         self.find_sections();
         self.inputs()?;
@@ -4377,9 +4450,18 @@ impl<'a> Lower<'a> {
     /// With `store`, a page that is not to be written ([`super::shader::MEMORY_READ_ONLY`])
     /// is the null view.
     fn memory(&mut self, lo: V, hi: V, guard: Option<V>, store: bool) -> (V, V) {
-        use super::shader::{MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, SLOT_FAULTS, SLOT_MEMORY, USER_MEMORY_BASE};
+        let page = self.memory_page(lo, hi);
+        let (slot, start, there) = self.memory_entry(page, guard, store);
+        self.page_there = Some(there);
+        self.memory_view(slot, start, lo)
+    }
+
+    /// The number of the 64 KiB page of the address `lo`, `hi`: its entry in
+    /// the directory.
+    fn memory_page(&mut self, lo: V, hi: V) -> V {
+        use super::shader::MEMORY_PAGES;
         let c = self.cur;
-        let (i32t, res) = (self.s.t.i32, self.s.t.res_ret);
+        let i32t = self.s.t.i32;
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
         let (k16, k8) = (k(self, 16), k(self, 0xFF));
         let low = self.s.m.bin(c, Bin::LShr, lo, k16);
@@ -4393,6 +4475,20 @@ impl<'a> Lower<'a> {
             .s
             .op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[page, last]);
         self.s.m.tag(page, Tag::Clamp);
+        page
+    }
+
+    /// The look in the directory for `page` ([`Lower::memory_page`]): the heap
+    /// slot of the view of the copy that holds it (the null view's without a
+    /// copy, and with `store` for a page that is not to be written), the
+    /// page's first byte in that view, and whether there is a copy. Leaves
+    /// the number of a page without one for the host, for lanes that run
+    /// (`guard`). Goes on in another block.
+    fn memory_entry(&mut self, page: V, guard: Option<V>, store: bool) -> (V, V, V) {
+        use super::shader::{MEMORY_FAULTS, MEMORY_READ_ONLY, SLOT_FAULTS, SLOT_MEMORY, USER_MEMORY_BASE};
+        let c = self.cur;
+        let (i32t, res) = (self.s.t.i32, self.s.t.res_ret);
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
         let k3 = k(self, 3);
         let at = self.s.m.bin(c, Bin::Shl, page, k3);
         let directory = self.s.root_srv_handle(SLOT_MEMORY);
@@ -4420,6 +4516,24 @@ impl<'a> Lower<'a> {
         let places = k(self, MEMORY_FAULTS - 1);
         let faults = self.s.root_uav_handle(SLOT_FAULTS);
         let noting = self.begin_guarded(Some(missing));
+        // One note per page a host wave finds without a copy, not one per lane: the lanes of a
+        // wave walking one structure mostly miss the same page, and every note is a write over
+        // the bus. The pages noted are the same; a lane whose page is the first noting lane's
+        // leaves its note to it. `VICTORY_FAULT_NOTES_WAVE=0`: a note per lane. (From foxhound
+        // 68cbc30 and 909f10a, readmet3xt-lab, after bigsplash 9d1cf611, SloppyBro: the walkers
+        // from 2.8 to 1.0 ms there.)
+        let once = super::fault_notes_wave().then(|| {
+            let c = self.cur;
+            let i32t = self.s.t.i32;
+            self.s.flags |= flags::WAVE_OPS;
+            let lane = self.s.op(c, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
+            let first_lane = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[lane]);
+            let first_page = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[page]);
+            let is_first = self.s.m.cmp(c, pred::EQ, lane, first_lane);
+            let other = self.s.m.cmp(c, pred::NE, page, first_page);
+            let note = self.s.m.bin(c, Bin::Or, is_first, other);
+            self.begin_guarded(Some(note))
+        });
         let c = self.cur;
         let place = self.s.m.bin(c, Bin::URem, page, places);
         let one = k(self, 1);
@@ -4436,9 +4550,12 @@ impl<'a> Lower<'a> {
             140,
             &[faults, place, iu, page, iu, iu, iu, mask, align],
         );
+        if let Some(once) = once {
+            self.end_guarded(once, &[]);
+        }
         self.end_guarded(noting, &[]);
         let c = self.cur;
-        self.page_there = Some(self.s.m.cmp(c, pred::NE, copy, zero));
+        let there = self.s.m.cmp(c, pred::NE, copy, zero);
         let copy = if store {
             let closed = self.s.m.cmp(c, pred::SLT, number, zero);
             self.s.m.select(c, closed, zero, copy)
@@ -4447,14 +4564,226 @@ impl<'a> Lower<'a> {
         };
         let base = self.host_word(RootType::Other(USER_MEMORY_BASE), 0, 0);
         let slot = self.s.m.bin(c, Bin::Add, base, copy);
+        (slot, start, there)
+    }
+
+    /// The raw view at heap slot `slot` and the byte in it of the address
+    /// whose low dword is `lo`, for a page that begins at byte `start` there
+    /// ([`Lower::memory_entry`]).
+    fn memory_view(&mut self, slot: V, start: V, lo: V) -> (V, V) {
+        let c = self.cur;
         // The builder's threads read what others of the dispatch wrote (a
         // refit climbs from children to parents): globally coherent.
         let coherent = if crate::spill::is_spilled(self.x.native) { 0x4000 } else { 0 };
         let h = self.s.heap_handle(c, slot, false, true, (11 | 0x1000 | coherent, 0));
-        let k64k = k(self, 0xFFFF);
+        let k64k = self.s.m.i32(0xFFFF);
         let within = self.s.m.bin(c, Bin::And, lo, k64k);
         let byte = self.s.m.bin(c, Bin::Add, start, within);
         (h, byte)
+    }
+
+    /// Whether this program's loads by address share their looks in the
+    /// directory ([`Lower::memory_near`]): the programs that walk the
+    /// title's structures. Not the structure builder's (they also store, and
+    /// are not what a frame's time goes to), and not with
+    /// `VICTORY_MEMORY_NEAR=0`.
+    fn memory_shares(&self) -> bool {
+        super::memory_near() && !crate::spill::is_spilled(self.x.native)
+    }
+
+    /// [`Lower::memory`] for a read of a program that walks the title's
+    /// structures; `base` is what names the address before the
+    /// instruction's offset (its address registers' values).
+    ///
+    /// A read of the page an earlier read looked up takes that look's copy
+    /// and start: no load from the directory, no test for a missing page.
+    ///
+    /// This form gives a view's handle, for the node test's own loads; it
+    /// saves the look but picks the view anew (a handle cannot be joined).
+    /// [`Lower::memory_near_words`] reads through the earlier look's view.
+    pub(super) fn memory_near(&mut self, lo: V, hi: V, base: (V, V), guard: Option<V>) -> (V, V) {
+        if !self.memory_shares() {
+            return self.memory(lo, hi, guard, false);
+        }
+        let page = self.memory_page(lo, hi);
+        let (slot, start, there) = match self.look_before(base) {
+            None => self.memory_entry(page, guard, false),
+            Some(earlier) => {
+                let look = self.looks[earlier];
+                let head = self.cur;
+                let same = self.s.m.cmp(head, pred::EQ, page, look.page);
+                let near = self.s.m.bin(head, Bin::And, same, look.there);
+                let (far, join) = (self.s.m.new_block(), self.s.m.new_block());
+                self.s.m.terminate(head, Term::CondBr(near, join, far));
+                self.cur = far;
+                let (slot, start, there) = self.memory_entry(page, guard, false);
+                let far_end = self.cur;
+                self.s.m.terminate(far_end, Term::Br(join));
+                self.cur = join;
+                self.memory_joined(join, (head, look.slot, look.start, look.there), (far_end, slot, start, there))
+            }
+        };
+        self.page_there = Some(there);
+        let (view, byte) = self.memory_view(slot, start, lo);
+        self.looks.push(Look {
+            ir: self.cur_ir,
+            base,
+            page,
+            slot,
+            start,
+            there,
+            home: self.cur,
+            view: Some(view),
+        });
+        (view, byte)
+    }
+
+    /// The slot, the start and "there is a copy" of a look at `join`, from
+    /// the earlier look's (coming from block `near.0`) and this read's own
+    /// (from `far.0`).
+    fn memory_joined(&mut self, join: usize, near: (usize, V, V, V), far: (usize, V, V, V)) -> (V, V, V) {
+        let (i32t, i1t) = (self.s.t.i32, self.s.t.i1);
+        let mut joined = |ty, a: V, b: V| {
+            let phi = self.s.m.phi(join, ty);
+            self.s.m.set_phi(phi, vec![(a, near.0), (b, far.0)]);
+            phi
+        };
+        (joined(i32t, near.1, far.1), joined(i32t, near.2, far.2), joined(i1t, near.3, far.3))
+    }
+
+    /// `n` dwords at `byte` of the raw view `h`, read by one call.
+    fn memory_words(&mut self, h: V, byte: V, n: u8) -> Vec<V> {
+        let c = self.cur;
+        let (iu, align) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
+        let mask = self.s.m.i8((1u8 << n) - 1);
+        let r = self.s.op(
+            c,
+            "rawBufferLoad.f32",
+            Attr::ReadOnly,
+            self.s.t.res_ret,
+            139,
+            &[h, byte, iu, mask, align],
+        );
+        (0..n)
+            .map(|k| {
+                let x = self.s.m.extract(c, r, u32::from(k));
+                self.as_int(x)
+            })
+            .collect()
+    }
+
+    /// The `n` dwords at the address `lo`, `hi` of title memory, for a
+    /// program that walks ([`Lower::memory_shares`]); see
+    /// [`Lower::memory_near`].
+    fn memory_near_words(&mut self, lo: V, hi: V, base: (V, V), guard: Option<V>, n: u8) -> Vec<V> {
+        let page = self.memory_page(lo, hi);
+        let Some(earlier) = self.look_before(base) else {
+            let (slot, start, there) = self.memory_entry(page, guard, false);
+            self.page_there = Some(there);
+            let (view, byte) = self.memory_view(slot, start, lo);
+            self.looks.push(Look {
+                ir: self.cur_ir,
+                base,
+                page,
+                slot,
+                start,
+                there,
+                home: self.cur,
+                view: Some(view),
+            });
+            return self.memory_words(view, byte, n);
+        };
+        let look = self.looks[earlier];
+        let head = self.cur;
+        let same = self.s.m.cmp(head, pred::EQ, page, look.page);
+        let near = self.s.m.bin(head, Bin::And, same, look.there);
+        let (short, far, join) = (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(head, Term::CondBr(near, short, far));
+        // The earlier look's page: its view, the same start.
+        self.cur = short;
+        let view = match look.view {
+            Some(view) => view,
+            None if look.base == base => {
+                let view = self.memory_handle(look.home, look.slot);
+                self.looks[earlier].view = Some(view);
+                view
+            }
+            None => self.memory_handle(short, look.slot),
+        };
+        let k64k = self.s.m.i32(0xFFFF);
+        let within = self.s.m.bin(short, Bin::And, lo, k64k);
+        let byte = self.s.m.bin(short, Bin::Add, look.start, within);
+        let near_words = self.memory_words(view, byte, n);
+        self.s.m.terminate(short, Term::Br(join));
+        // Another page: a look of its own.
+        self.cur = far;
+        let (slot, start, there) = self.memory_entry(page, guard, false);
+        let (view, byte) = self.memory_view(slot, start, lo);
+        let far_words = self.memory_words(view, byte, n);
+        let far_end = self.cur;
+        self.s.m.terminate(far_end, Term::Br(join));
+        self.cur = join;
+        let i32t = self.s.t.i32;
+        let words = near_words
+            .iter()
+            .zip(&far_words)
+            .map(|(&a, &b)| {
+                let phi = self.s.m.phi(join, i32t);
+                self.s.m.set_phi(phi, vec![(a, short), (b, far_end)]);
+                phi
+            })
+            .collect();
+        let (slot, start, there) =
+            self.memory_joined(join, (short, look.slot, look.start, look.there), (far_end, slot, start, there));
+        self.page_there = Some(there);
+        self.looks.push(Look {
+            ir: self.cur_ir,
+            base,
+            page,
+            slot,
+            start,
+            there,
+            home: join,
+            view: None,
+        });
+        words
+    }
+
+    /// The handle of the raw view of title memory at heap slot `slot`, made
+    /// in `block`.
+    fn memory_handle(&mut self, block: usize, slot: V) -> V {
+        let coherent = if crate::spill::is_spilled(self.x.native) { 0x4000 } else { 0 };
+        self.s.heap_handle(block, slot, false, true, (11 | 0x1000 | coherent, 0))
+    }
+
+    /// The earlier look (its place in `looks`) a read from `base` in the
+    /// block being lowered may take its page from ([`Lower::memory_near`]):
+    /// the first one from the same address registers (a record's dwords: its
+    /// view serves them all), else the latest.
+    fn look_before(&mut self, base: (V, V)) -> Option<usize> {
+        if self.looks.is_empty() {
+            return None;
+        }
+        if self.idom.is_none() {
+            let p = self.x.p;
+            let order = crate::ir::reverse_postorder(&p.blocks);
+            self.idom = Some(crate::ir::idoms(&p.blocks, &order, &self.rpo));
+        }
+        let idom = self.idom.as_ref().expect("made above");
+        // This block and those that dominate it, up to the header of the
+        // innermost loop around it: a look from before the loop is of
+        // another node.
+        let mut above = vec![self.cur_ir];
+        let mut d = self.cur_ir;
+        while !self.counters.contains_key(&d) && idom[d] != d && idom[d] != usize::MAX {
+            d = idom[d];
+            above.push(d);
+        }
+        let known = |l: &Look| above.contains(&l.ir);
+        self.looks
+            .iter()
+            .position(|l| known(l) && l.base == base)
+            .or_else(|| self.looks.iter().rposition(known))
     }
 
     /// The title address in the root view `src` is built around, in a program
@@ -4538,8 +4867,8 @@ impl<'a> Lower<'a> {
             let v = inst.read(Reg::V(areg + k)).ok_or("a global address")?;
             l.i32_of(v)
         };
-        let (lo, hi) = (word(self, 0)?, word(self, 1)?);
-        let (lo, hi) = self.address_plus(lo, hi, i32::from(*offset));
+        let base = (word(self, 0)?, word(self, 1)?);
+        let (lo, hi) = self.address_plus(base.0, base.1, i32::from(*offset));
         let guard = self.memory_guard(b, i)?;
         let (i32t, res, void) = (self.s.t.i32, self.s.t.res_ret, self.s.t.void);
         let iu = self.s.m.undef(i32t);
@@ -4557,6 +4886,13 @@ impl<'a> Lower<'a> {
             let Some(Operand::Vector { reg, .. }) = *dst else {
                 return Err("a global load result");
             };
+            if self.memory_shares() {
+                let words = self.memory_near_words(lo, hi, base, guard, n);
+                for (k, x) in words.into_iter().enumerate() {
+                    self.write(inst, Reg::V(reg + k as u8), x, guard);
+                }
+                return Ok(());
+            }
             let (h, byte) = self.memory(lo, hi, guard, false);
             let c = self.cur;
             let mask = self.s.m.i8((1u8 << n) - 1);
@@ -8136,6 +8472,7 @@ impl<'a> Lower<'a> {
             Some(kind) => {
                 let one = self.s.m.i32(1);
                 let w = field(self, 0);
+                let raw_w = w;
                 let (height, depth) = match kind {
                     1 => (one, one),
                     2 => (field(self, 1), one),
@@ -8167,6 +8504,24 @@ impl<'a> Lower<'a> {
                 let base = k(self, 0xFAC | ty << 28);
                 let last = self.s.m.bin(c, Bin::Shl, levels, k16);
                 let d3 = self.s.m.bin(c, Bin::Or, base, last);
+                // Bound or null. On the console a null view's dword 1 is 0 and a bound
+                // view's is not: the console compiler's size query gives 0 exactly when
+                // dword 1 is 0, and a valid image's dword 1 holds its format code, which is
+                // not 0. Dword 1 as made above is only the width's lowest two bits less
+                // one: 0 for a bound texture 1, 5, 9... wide, which the title's test then
+                // took for no texture, and 0xC000_0000 for a null view (the host's width
+                // 0), which it took for one 65,536 wide. So a bound view gets a format
+                // mark (bit 20, the format field's lowest) beside its width bits, and a
+                // null view gets 0 in all four. (From foxhound bf2ce1d, readmet3xt-lab,
+                // after VIctory-xmem 109cdb56, lobomfz; here without its switch.)
+                let zero = k(self, 0);
+                let bound = self.s.m.cmp(c, pred::NE, raw_w, zero);
+                let mark = k(self, 1 << 20);
+                let d1 = self.s.m.bin(c, Bin::Or, d1, mark);
+                let d1 = self.s.m.select(c, bound, d1, zero);
+                let d2 = self.s.m.select(c, bound, d2, zero);
+                let d3 = self.s.m.select(c, bound, d3, zero);
+                let depth = self.s.m.select(c, bound, depth, zero);
                 vec![(1, d1), (2, d2), (3, d3), (4, depth)]
             }
             None => {
@@ -9994,13 +10349,23 @@ impl<'a> Lower<'a> {
                     return Err("an accumulator");
                 };
                 let acc = inst.read(Reg::V(reg)).ok_or("an accumulator")?;
-                let acc = match self.floats.get(&acc) {
+                let mut acc = match self.floats.get(&acc) {
                     Some(&x) => x,
                     None => {
                         let x = self.i32_of(acc)?;
                         self.as_float(x)
                     }
                 };
+                // In the VOP3 form the accumulator is source 2: its abs and
+                // neg bits apply to it. (From foxhound 6055234, Bobee, PR
+                // 213, after VIctory-NVIDIA#2387.)
+                if v.abs >> 2 & 1 != 0 {
+                    acc = self.unary(6, acc);
+                }
+                if v.neg >> 2 & 1 != 0 {
+                    let z = self.s.m.f32(0x8000_0000);
+                    acc = self.s.m.bin(c, Bin::Sub, z, acc);
+                }
                 let r = match name {
                     "v_fmac_f32" => self.fmad(a, bb, acc),
                     "v_mac_f32" => {
@@ -11088,8 +11453,16 @@ impl<'a> Lower<'a> {
                 } else {
                     x
                 };
-                let m = self.s.m.i32(0xFFFF);
-                let x = self.s.m.bin(c, Bin::And, x, m);
+                // VOP3: source 2's abs and neg bits apply to it, as to
+                // v_fmac_f32's; on the bits, where they only touch the sign.
+                // (From foxhound 6055234, Bobee.)
+                let keep = if v.abs >> 2 & 1 != 0 { 0x7FFF } else { 0xFFFF };
+                let m = self.s.m.i32(keep);
+                let mut x = self.s.m.bin(c, Bin::And, x, m);
+                if v.neg >> 2 & 1 != 0 {
+                    let sign = self.s.m.i32(0x8000);
+                    x = self.s.m.bin(c, Bin::Xor, x, sign);
+                }
                 self.s
                     .op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[x])
             } else {
@@ -11581,8 +11954,13 @@ impl<'a> Lower<'a> {
             }
             "v_bfe_u32" | "v_bfe_i32" => {
                 let (a, off, w) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
-                let w = m31(self, w);
-                self.bfe(a, off, w, name == "v_bfe_i32")
+                if int_native() {
+                    let op = if name == "v_bfe_i32" { 51 } else { 52 };
+                    self.s.op(c, "tertiary.i32", Attr::ReadNone, self.s.t.i32, op, &[w, off, a])
+                } else {
+                    let w = m31(self, w);
+                    self.bfe(a, off, w, name == "v_bfe_i32")
+                }
             }
             "v_bfi_b32" => {
                 let (m, a, b) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
@@ -11594,14 +11972,25 @@ impl<'a> Lower<'a> {
             }
             "v_max_i32" | "v_min_i32" | "v_max_u32" | "v_min_u32" => {
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
-                let p = match name {
-                    "v_max_i32" => pred::SGT,
-                    "v_min_i32" => pred::SLT,
-                    "v_max_u32" => pred::IUGT,
-                    _ => pred::IULT,
-                };
-                let t = self.s.m.cmp(c, p, a, b);
-                self.s.m.select(c, t, a, b)
+                if int_native() {
+                    let op = match name {
+                        "v_max_i32" => 37,
+                        "v_min_i32" => 38,
+                        "v_max_u32" => 39,
+                        _ => 40,
+                    };
+                    self.s.op(c, "binary.i32", Attr::ReadNone, self.s.t.i32, op, &[a, b])
+                } else {
+                    // As before: a compare and a select (`VICTORY_INT_NATIVE=0`).
+                    let p = match name {
+                        "v_max_i32" => pred::SGT,
+                        "v_min_i32" => pred::SLT,
+                        "v_max_u32" => pred::IUGT,
+                        _ => pred::IULT,
+                    };
+                    let t = self.s.m.cmp(c, p, a, b);
+                    self.s.m.select(c, t, a, b)
+                }
             }
             "v_mul_hi_u32" | "v_mul_hi_i32" => {
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
@@ -11699,29 +12088,36 @@ impl<'a> Lower<'a> {
             | "v_med3_u32" => {
                 let (a, b, d) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
                 let signed = name.ends_with("i32");
-                let (lt, gt) = if signed {
-                    (pred::SLT, pred::SGT)
-                } else {
-                    (pred::IULT, pred::IUGT)
-                };
-                let pick = |l: &mut Self, p, x, y| {
-                    let t = l.s.m.cmp(c, p, x, y);
-                    l.s.m.select(c, t, x, y)
+                let (min_op, max_op) = if signed { (38, 37) } else { (40, 39) };
+                let native = int_native();
+                let pick = |l: &mut Self, op, x, y| {
+                    if !native {
+                        // As before: a compare and a select (`VICTORY_INT_NATIVE=0`).
+                        let p = match op {
+                            38 => pred::SLT,
+                            37 => pred::SGT,
+                            40 => pred::IULT,
+                            _ => pred::IUGT,
+                        };
+                        let t = l.s.m.cmp(c, p, x, y);
+                        return l.s.m.select(c, t, x, y);
+                    }
+                    l.s.op(c, "binary.i32", Attr::ReadNone, l.s.t.i32, op, &[x, y])
                 };
                 match &name[2..6] {
                     "min3" => {
-                        let t = pick(self, lt, a, b);
-                        pick(self, lt, t, d)
+                        let t = pick(self, min_op, a, b);
+                        pick(self, min_op, t, d)
                     }
                     "max3" => {
-                        let t = pick(self, gt, a, b);
-                        pick(self, gt, t, d)
+                        let t = pick(self, max_op, a, b);
+                        pick(self, max_op, t, d)
                     }
                     _ => {
-                        let lo = pick(self, lt, a, b);
-                        let hi = pick(self, gt, a, b);
-                        let t = pick(self, lt, hi, d);
-                        pick(self, gt, lo, t)
+                        let lo = pick(self, min_op, a, b);
+                        let hi = pick(self, max_op, a, b);
+                        let t = pick(self, min_op, hi, d);
+                        pick(self, max_op, lo, t)
                     }
                 }
             }
@@ -13343,16 +13739,22 @@ impl<'a> Lower<'a> {
         };
         // Byte and 16-bit accesses: bits, and whether a load sign-extends.
         let narrow = match name {
-            "buffer_load_ubyte" | "buffer_store_byte" => Some((8, false)),
+            "buffer_load_ubyte" | "buffer_store_byte" | "buffer_store_byte_d16_hi" => Some((8, false)),
             "buffer_load_sbyte" => Some((8, true)),
-            "buffer_load_ushort" | "buffer_store_short" => Some((16, false)),
+            "buffer_load_ushort" | "buffer_store_short" | "buffer_store_short_d16_hi" => Some((16, false)),
             "buffer_load_sshort" => Some((16, true)),
             _ => None,
         };
         // d16: two 16-bit channels per VGPR, low half first (buffer and
-        // tbuffer formats alike).
+        // tbuffer formats alike); a store's `_d16_hi` form takes the high
+        // 16-bit half. (From foxhound 481cb58, Tex, foxhound PR 279.)
+        let hi16 = store && (name.ends_with("_d16_hi") || name == "buffer_store_format_d16_hi_x");
         let d16 = name.contains("_format_d16_");
-        let plain = name.replace("_format_d16_", "_format_");
+        let plain = if hi16 {
+            name.replace("_format_d16_hi_", "_format_").replace("_d16_hi", "")
+        } else {
+            name.replace("_format_d16_", "_format_")
+        };
         let (typed, count) = match plain
             .strip_prefix("buffer_load_")
             .or(plain.strip_prefix("buffer_store_"))
@@ -13556,7 +13958,11 @@ impl<'a> Lower<'a> {
                 return Ok(());
             }
             let d = data.as_ref().ok_or("buffer store data")?;
-            let v = self.vgprs(inst, d, 1)?[0];
+            let mut v = self.vgprs(inst, d, 1)?[0];
+            if hi16 {
+                let k16 = self.s.m.i32(16);
+                v = self.s.m.bin(c, Bin::LShr, v, k16);
+            }
             let v = self.s.m.bin(c, Bin::And, v, ones);
             let all = self.s.m.i32(u32::MAX);
             let clear = self.s.m.bin(c, Bin::Shl, ones, shift);
@@ -13657,7 +14063,7 @@ impl<'a> Lower<'a> {
                 let mut wide = Vec::new();
                 for k in 0..count {
                     let mut x = vals[(k / 2) as usize];
-                    if k % 2 == 1 {
+                    if k % 2 == 1 || hi16 {
                         let k16 = self.s.m.i32(16);
                         x = self.s.m.bin(c, Bin::LShr, x, k16);
                     }
@@ -13683,6 +14089,39 @@ impl<'a> Lower<'a> {
                 }
                 vals = wide;
             }
+            // A typed store of one to three channels: the element is loaded, changed and
+            // stored, by an integer or a float handle as the view is, so the channels it does
+            // not write keep their bits ([`Lower::partial_typed_buffer_store`]); at an offset,
+            // refused as before. (From foxhound 481cb58, Tex, foxhound PR 279, after
+            // Marvisak/VIctory PR 3377.)
+            if typed && count < 4 {
+                if *offen || *offset != 0 || self.s.m.int_value(off) != Some(0) {
+                    return Err("a typed buffer store of some channels at an offset");
+                }
+                let h = self.handle(site, src, false, (10 | u, 0x409))?;
+                let element = index.unwrap_or(self.s.m.i32(0));
+                return self.partial_typed_buffer_store(site, src, u, h, element, &vals, count, guard);
+            }
+            // A full-width typed store whose offset comes from a scalar register or the
+            // descriptor's built base alone (`off`, with no vector or constant offset): that
+            // offset is left out of the element index, and another element is written where it
+            // is not 0. With `VICTORY_TYPED_STORE_BASE=1` the store is made only where it is 0
+            // at run time (dropped elsewhere); unset or 0: written as before. Off by default:
+            // which of the two is less wrong on screen is not measured. In the shader cache key.
+            // (From foxhound 465a1e9, readmet3xt-lab.)
+            let guard = if typed && count == 4 && !*offen && *offset == 0 && self.s.m.int_value(off) != Some(0) && {
+                static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                *ON.get_or_init(|| std::env::var_os("VICTORY_TYPED_STORE_BASE").is_some_and(|v| v == "1"))
+            } {
+                let zero = self.s.m.i32(0);
+                let at_start = self.s.m.cmp(c, pred::EQ, off, zero);
+                Some(match guard {
+                    Some(g) => self.s.m.bin(c, Bin::And, g, at_start),
+                    None => at_start,
+                })
+            } else {
+                guard
+            };
             let mut args = Vec::new();
             let (op, name) = if typed {
                 // shortcut: typed stores are taken to write all four channels
@@ -14303,6 +14742,30 @@ impl<'a> Lower<'a> {
     /// A back edge to header `to` (a back edge keeps its block, no
     /// critical-edge block): the count goes up; the result compares it with
     /// [`LOOP_LIMIT`] by `p` (below: go on; at or above: stop).
+    /// Loop headers' constant trip counts ([`Lower::trips`]): loops of one
+    /// back edge only. (From foxhound 6c51fa7, readmet3xt-lab.)
+    fn find_trips(&mut self, p: &Program) {
+        if self.counters.is_empty() {
+            return;
+        }
+        let defs = trips::defs(p);
+        let mut headers: Vec<usize> = self.counters.keys().copied().collect();
+        headers.sort_unstable();
+        for h in headers {
+            let (back, entries): (Vec<usize>, Vec<usize>) = p.blocks[h]
+                .preds
+                .iter()
+                .copied()
+                .filter(|&q| self.block[q].is_some())
+                .partition(|&q| self.rpo[h] <= self.rpo[q]);
+            if let [latch] = back[..]
+                && let Some(n) = trips::constant_trip(p, &defs, h, latch, &entries)
+            {
+                self.trips.insert(h, n);
+            }
+        }
+    }
+
     fn count_iteration(&mut self, to: usize, p: u8) -> V {
         let c = self.cur;
         let (phi, _) = self.counters[&to];
@@ -14321,10 +14784,17 @@ impl<'a> Lower<'a> {
         // 14-25 frames in, in a minimap or shadow mesh draw; with every
         // loop cut at 64 it ran 90 frames. Raise them again once shaders
         // stop reading data that is not there yet.)
+        // A loop whose count the program fixes cannot run away on missing
+        // data, so it runs that count (at most `trips::TRIP_CEILING`): a
+        // pixel program's loops of 256 and 512 samples were cut to 128. A
+        // limit the switch names still wins. (From foxhound 6c51fa7,
+        // readmet3xt-lab, with trips.rs from bigsplash 47a63ac7, SloppyBro,
+        // after VIctory-NVIDIA PR 3844, CowboyBingus; here without its switch.)
+        let own = self.trips.get(&to).copied().unwrap_or(0);
         let limit = match super::loop_limit() {
-            LOOP_LIMIT if self.s.pixel => 1 << 7,
-            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
-            LOOP_LIMIT => 1 << 12,
+            LOOP_LIMIT if self.s.pixel => own.max(1 << 7),
+            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => own.max(1 << 8),
+            LOOP_LIMIT => own.max(1 << 12),
             named => named,
         };
         let limit = self.s.m.i32(limit);

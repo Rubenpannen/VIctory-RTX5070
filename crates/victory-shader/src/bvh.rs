@@ -127,8 +127,28 @@ pub fn intersect(words: &[u32; 28], kind: u32, ray: &Ray, sort: bool) -> [u32; 4
         4 => boxes(&children(words), &boxes16(words), ray, sort),
         5 => boxes(&children(words), &boxes32(words), ray, sort),
         k @ 0..=3 => triangle(&triangle_vertices(words, k), ray).map(f32::to_bits),
-        _ => MISS.map(f32::to_bits),
+        _ => user_node(),
     }
+}
+
+/// What the instruction returns for an instance or a procedural node (kinds 6 and 7): all ones in
+/// the four dwords, as the hardware answers (AMD GPURT IntersectCommon.hlsl: "User defined node.
+/// HW returns -1"); a traversal tells such a node by that answer and handles it itself (an
+/// instance: the ray goes into the object's own structure). Only with the builder on
+/// (`VICTORY_BVH_BUILDER=1`); otherwise a triangle miss, as before. Part of the translation (the
+/// shader cache keys on the builder's switch). (From foxhound d9dc67e and 7f002ee,
+/// readmet3xt-lab, after bigsplash 424090e0, SloppyBro; here without `VICTORY_USER_NODE`.)
+pub fn user_node() -> [u32; 4] {
+    static ANSWER: std::sync::OnceLock<[u32; 4]> = std::sync::OnceLock::new();
+    *ANSWER.get_or_init(|| user_node_for(std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1")))
+}
+
+/// [`user_node`] with the builder on or off (`built`). Only with the builder on: without it the
+/// structures a walk reads are not built, and a node read from that memory answered as an
+/// instance would send the walk on through pointers read from it, perhaps without end; a miss
+/// ends the walk there.
+pub fn user_node_for(built: bool) -> [u32; 4] {
+    if built { [u32::MAX; 4] } else { MISS.map(f32::to_bits) }
 }
 
 /// A box node's four child pointers.
@@ -664,12 +684,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn instances_and_procedural_nodes_return_a_triangle_miss() {
+    fn instances_and_procedural_nodes_return_all_ones_with_the_builder() {
         let node = triangles(&TRIANGLE, 9);
         let ray = Ray::new([0.0; 3], [0.0, 0.0, 1.0], 100.0);
         for k in [6, 7] {
-            assert_eq!(intersect(&node, k, &ray, true), MISS.map(f32::to_bits));
+            assert_eq!(intersect(&node, k, &ray, true), user_node());
         }
+        // All ones with the builder on; a miss without it. (From foxhound 7f002ee.)
+        assert_eq!(user_node_for(true), [u32::MAX; 4]);
+        assert_eq!(user_node_for(false), MISS.map(f32::to_bits));
     }
 
     #[test]

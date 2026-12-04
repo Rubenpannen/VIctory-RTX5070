@@ -123,6 +123,19 @@ const KEYED: &[&str] = &[
     "VICTORY_WATER_TILE_APPEND",
     "VICTORY_WATER_LOCAL_PLAIN",
     "VICTORY_WATER_ALL_WRITE",
+    // (from foxhound 8713051: also in `host_settings`, as the host's vendor decides it unset)
+    "VICTORY_ATOMIC_SUB_LOOP",
+    // (section B's ports of foxhound and sixmoon, TRANSLATOR_VERSION 17: the exact wave-wide form
+    // before the idiom and the underwater loops (sixmoon 7688f3f), the typed store guard
+    // (foxhound 465a1e9), native integer operations (22c44cc), what an instance node answers
+    // with the builder on (d9dc67e), one fault note per wave (68cbc30), shared looks (ef6ec07))
+    "VICTORY_WATER_LOCAL",
+    "VICTORY_SUBMERGED_LOOPS",
+    "VICTORY_TYPED_STORE_BASE",
+    "VICTORY_INT_NATIVE",
+    "VICTORY_BVH_BUILDER",
+    "VICTORY_FAULT_NOTES_WAVE",
+    "VICTORY_MEMORY_NEAR",
 ];
 
 /// Since the start: entries of an earlier build of the translator met,

@@ -122,7 +122,38 @@ use crate::{ShaderError, io, ir, resource, structure};
 
 pub use bitcode::census;
 pub use sampler::StaticSampler;
-pub use lower::{host_settings, set_host_max_wave, set_thread_max_wave};
+pub use lower::{host_settings, set_host_max_wave, set_host_nvidia, set_thread_max_wave};
+
+/// Whether a host wave notes each page without a copy once (`VICTORY_FAULT_NOTES_WAVE`, on;
+/// `=0`: each lane its own; `Lower::memory_entry`). Part of the translation: the shader cache
+/// keys on it. (From foxhound 68cbc30, readmet3xt-lab, after bigsplash 9d1cf611, SloppyBro.)
+pub fn fault_notes_wave() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FAULT_NOTES_WAVE").is_none_or(|v| v != "0"))
+}
+
+/// Whether atomic subtractions are written as compare-exchange loops
+/// (`bitcode::Module::atomic_subtracts`, in `Shader::finish`, which every
+/// translation ends in): `atomicrmw sub`, and `atomicrmw add` of a value
+/// written as a negation (the console's `ds_sub_u32`, and `ds_add_u32` of a
+/// value the program negated). NVIDIA's compiler refuses the pipeline of a
+/// program with either on group-shared memory as out of memory
+/// (`E_OUTOFMEMORY`), and its dispatch is then left out for the rest of the run.
+///
+/// On an NVIDIA host ([`set_host_nvidia`]) unless `VICTORY_ATOMIC_SUB_LOOP=0`;
+/// on no other host unless `VICTORY_ATOMIC_SUB_LOOP=1`. Part of the
+/// translation: the shader cache keys on it ([`host_settings`]). (From foxhound
+/// 8713051, readmet3xt-lab, a port of VIctory-NVIDIA PR 1939, itself
+/// Marvisak/VIctory PR 3619 by notquiteog.)
+pub fn atomic_sub_loops() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| match std::env::var("VICTORY_ATOMIC_SUB_LOOP").as_deref() {
+        Ok("1") => Some(true),
+        Ok("0") => Some(false),
+        _ => None,
+    });
+    asked.unwrap_or_else(lower::host_is_nvidia)
+}
 pub use rect::rect_list_gs;
 pub use shader::{
     LAUNCH_SPACE, LOOP_CUT_CELLS, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_LOOP_CUTS, SLOT_MEMORY, SLOT_STRIDES,
@@ -216,6 +247,19 @@ pub fn group_sync() -> u8 {
 pub fn builder_fences() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_FENCES").is_none_or(|v| v != "0"))
+}
+
+/// Whether a load by address in a program that walks the title's structures
+/// takes the copy an earlier load of the same 64 KiB page found, without a
+/// look in the directory of its own (`lower.rs` `memory_near`;
+/// `VICTORY_MEMORY_NEAR=0`: every load looks). The same bytes are read
+/// either way: the switch is for measuring what the looks cost. Part of the
+/// translation: the shader cache keys on it. (From foxhound ef6ec07, wike1701, after
+/// bigsplash d8c302d1, itself VIctory-NVIDIA PR 328: 41-43 against 44-49 ms a frame with the
+/// builder on there.)
+pub fn memory_near() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MEMORY_NEAR").is_none_or(|v| v != "0"))
 }
 
 /// Whether the structure builder's accesses through its root views stay near
@@ -658,6 +702,149 @@ fn lds_bounds_exempt() -> bool {
 /// 20:23 (a trial switch, taken out again).
 const WIDE_HANGS: [&str; 2] = ["2561af9577c47289", "c06aa62112ffba4c"];
 
+/// Programs taken by halves of the console wave (`local waves`, the idiom or approximate) that
+/// have an exact form of the whole wave, which they try first ([`exact_elsewhere`]): every one
+/// of the 52 such programs of sixmoon's census of 2026-11-30 whose exact form translates,
+/// validates and makes a pipeline on a host of 32-lane waves (47 there; the four shadow PPPC
+/// and `CS_ProjDecalResolve_Scalarized` have none), less the two of [`WIDE_HANGS`], which lost
+/// the RTX 5070 in that form. A result for the whole console wave taken by halves is two
+/// half-wave results: tile and culling lists that drop entries, shadow masks and light
+/// clusters by halves. By container digest; the program names are sixmoon's. (From sixmoon
+/// 7688f3f, srmoon.)
+const EXACT_WIDE: &[[u8; 16]] = &[
+    // `DistantObjects:CS_HorizonVehicleLightCulling` (wave-wide branches)
+    [0x8d, 0x4b, 0xef, 0xcc, 0xef, 0x09, 0x89, 0xda, 0x2a, 0x93, 0x13, 0xb1, 0xd8, 0xf5, 0x6d, 0xe7],
+    // `DistantObjects:CS_HorizonVehicleLightOcclusionCulling` (wave-wide branches)
+    [0xb1, 0x54, 0x47, 0xe4, 0x59, 0xa9, 0x8d, 0x5c, 0xef, 0x0e, 0x93, 0x99, 0x4d, 0xfb, 0x84, 0x7d],
+    // `GpuParticleCollision:CS_CollisionDepthBased` (wave-wide branches)
+    [0x13, 0xe0, 0x05, 0xe9, 0x93, 0x9b, 0x88, 0x48, 0xe2, 0x7a, 0x25, 0x87, 0xe4, 0xdf, 0xf6, 0x7b],
+    // `GpuParticleCollision:CS_CollisionRaytraced` (wave-wide branches)
+    [0xd3, 0x2c, 0xbc, 0xbf, 0xff, 0x6a, 0x0c, 0x04, 0x80, 0xb5, 0x06, 0xd8, 0xf7, 0xd6, 0x58, 0xf9],
+    // `InstanceCulling:CS_Tree_BatchCull_ImposterOnly` (wave-wide branches)
+    [0x6a, 0xc0, 0x3a, 0x0d, 0xa9, 0xb6, 0x80, 0x0d, 0xac, 0x87, 0x42, 0x32, 0x9d, 0x4f, 0x84, 0x82],
+    // `InstanceCulling:CS_Prop_BatchCull` (wave-wide branches)
+    [0x9b, 0x0f, 0x76, 0x21, 0xf9, 0x8d, 0xab, 0x77, 0x11, 0xc0, 0x2e, 0xac, 0xd7, 0xbc, 0x2d, 0xe1],
+    // `InstanceCulling:CS_Prop_BatchCull_ValidateInstInv` (wave-wide branches)
+    [0x9e, 0xb8, 0x64, 0xcf, 0xb6, 0x37, 0x69, 0xf0, 0xd9, 0x5d, 0xab, 0x6e, 0x08, 0xca, 0x7f, 0x0a],
+    // `InstanceCulling:CS_Prop_BatchNoCull` (wave-wide branches)
+    [0x0d, 0xd5, 0x5b, 0x09, 0x66, 0x8a, 0xe3, 0x55, 0x44, 0x36, 0x1e, 0x93, 0x52, 0x8c, 0x9f, 0x7a],
+    // `InstanceCulling:CS_Prop_BatchCullReflect` (wave-wide branches)
+    [0x2a, 0xd2, 0xd0, 0x45, 0xbd, 0xd8, 0x32, 0x29, 0x19, 0x65, 0x9e, 0xdb, 0xf8, 0xa2, 0xf6, 0xf8],
+    // `InstanceCulling:CS_Prop_BatchCull_ValidateInst` (wave-wide branches)
+    [0x8c, 0x66, 0xa1, 0x67, 0xce, 0xe6, 0xfb, 0xca, 0xb0, 0xfb, 0x61, 0x30, 0x62, 0x21, 0x49, 0x82],
+    // `InstanceCulling:CS_Tree_BatchCull` (wave-wide branches)
+    [0xc0, 0xf4, 0xa2, 0x3c, 0xaa, 0xa3, 0xe2, 0x34, 0xdc, 0xac, 0x7c, 0x40, 0x4c, 0x57, 0x48, 0x57],
+    // `InstanceCulling:CS_Tree_BatchNoCull` (wave-wide branches)
+    [0x17, 0xb4, 0xcc, 0xe8, 0x08, 0x65, 0xb0, 0x43, 0xe9, 0x6b, 0xe7, 0xf5, 0x9e, 0x8a, 0x54, 0xf6],
+    // `InstanceCulling:CS_Tree_BatchCullReflect` (wave-wide branches)
+    [0x77, 0x1a, 0x56, 0x9d, 0xd5, 0x28, 0x1d, 0x34, 0x2a, 0x08, 0x2f, 0x0c, 0xe3, 0xd1, 0xee, 0x51],
+    // `InstanceCulling:CS_Tree_BatchCull_ValidateInst` (wave-wide branches)
+    [0xcc, 0x6a, 0x32, 0x5b, 0xc3, 0x17, 0xec, 0x87, 0x16, 0xde, 0xe7, 0x3f, 0x03, 0xd0, 0x2d, 0xf8],
+    // `InstanceCulling:CS_Tree_BatchCull_ValidateInstInv` (wave-wide branches)
+    [0xa2, 0xa8, 0x3b, 0x0c, 0x51, 0x01, 0xd1, 0xfe, 0x9e, 0xd2, 0x14, 0xd3, 0x3f, 0xb6, 0x76, 0xff],
+    // `shadowmask:CS_DilateDenoiseInfo` (without skips, scalars followed)
+    [0x08, 0xc5, 0x70, 0x25, 0x40, 0x1f, 0x97, 0xf0, 0xdc, 0x5b, 0x9b, 0xaf, 0x17, 0x41, 0xcd, 0x8f],
+    // `scattering_transmittance_system:CS_GatherDensityAreaForReadBack` (wave-wide branches)
+    [0x0f, 0xc5, 0xf6, 0xc6, 0x55, 0x90, 0x4e, 0x08, 0x63, 0x97, 0x5f, 0x9e, 0x38, 0x80, 0x90, 0xd7],
+    // `scattering_transmittance_system:CS_GatherDiffusion` (wave-wide branches)
+    [0x87, 0xf6, 0xd1, 0x6d, 0x1b, 0x30, 0xf8, 0x31, 0x9d, 0x5f, 0xa7, 0xcc, 0x13, 0x6b, 0x96, 0xfc],
+    // `shader_binning_utils:CS_GenerateShaderBinOffsets` (wave-wide branches)
+    [0x91, 0x9f, 0xa8, 0xda, 0x66, 0xa6, 0xee, 0xe0, 0x3b, 0xbc, 0xa0, 0x43, 0x85, 0xf0, 0xfc, 0x36],
+    // `shadowmask:CS_TraceShadowRays_ScreenSpaceOnlyFullRes` (wave-wide branches)
+    [0xf9, 0xe7, 0x28, 0x96, 0xd5, 0xec, 0x69, 0x97, 0x28, 0xde, 0xc2, 0x1d, 0x78, 0x23, 0x99, 0xd2],
+    // `shadowmask:CS_RTConstantCostShadowsTileClassificationNormalCones` (wave-wide branches)
+    [0x35, 0xc6, 0x25, 0x36, 0x6c, 0x37, 0x97, 0xca, 0xda, 0xf3, 0x8f, 0xcb, 0x34, 0xa6, 0x4f, 0x96],
+    // `scattering_transmittance_system:CS_Gather_Reference` (wave-wide branches)
+    [0xb4, 0x70, 0xf8, 0x49, 0x1c, 0xe7, 0x3d, 0xe2, 0x19, 0x3c, 0x05, 0xb5, 0x75, 0x02, 0x24, 0x58],
+    // `scattering_transmittance_system:CS_Gather` (wave-wide branches)
+    [0x69, 0x0d, 0xa8, 0x3a, 0x51, 0xef, 0x58, 0x67, 0x7c, 0x3a, 0xee, 0x10, 0x26, 0x0f, 0xcb, 0xcc],
+    // `shadowmask:CS_TraceShadowRays_Fullres` (wave-wide branches)
+    [0xff, 0x9a, 0xae, 0x55, 0xaa, 0x67, 0x30, 0x97, 0xeb, 0x8c, 0x23, 0xa0, 0xdc, 0x14, 0x5f, 0xe8],
+    // `shadowmask:CS_GenerateShadowMasks_Raytraced` (wave-wide branches)
+    [0x84, 0x6f, 0xb6, 0xfb, 0x5f, 0xa1, 0xe2, 0xc9, 0xd3, 0x09, 0x3c, 0x70, 0xd1, 0xb8, 0x7b, 0x38],
+    // `shadowmask:CS_GenerateShadowMasks_HairOnly` (wave-wide branches)
+    [0xee, 0x48, 0xbc, 0xb1, 0xaa, 0xc8, 0x5b, 0x7a, 0x51, 0xa6, 0x1c, 0x23, 0x7a, 0x4e, 0x10, 0x4b],
+    // `shadowmask:CS_GenerateShadowMasks` (wave-wide branches)
+    [0x72, 0x62, 0x0b, 0xc8, 0x1c, 0xad, 0xde, 0xb3, 0x8d, 0xf9, 0x31, 0x9c, 0xdd, 0xcb, 0xd2, 0x9d],
+    // `sr_tracing:CS_Tiling_Generate_Alpha` (wave-wide branches)
+    [0x0d, 0x98, 0x11, 0x41, 0x8e, 0xa6, 0x6c, 0x88, 0xaf, 0x87, 0x29, 0xd1, 0x04, 0x15, 0x04, 0xf8],
+    // `sr_tracing:CS_RayPrePass_Water` (without skips, scalars followed)
+    [0x73, 0x68, 0x2c, 0x7e, 0x5b, 0xb2, 0x57, 0x4b, 0x4e, 0xf8, 0xf1, 0xa0, 0x91, 0xcc, 0x47, 0x32],
+    // `sr_tracing:CS_RayPrePass_Alpha_SSR` (without skips, scalars followed)
+    [0x44, 0xd0, 0x76, 0x5d, 0xe2, 0x09, 0xd0, 0x76, 0x7f, 0xe4, 0x83, 0xb2, 0x94, 0x8b, 0xcd, 0xdd],
+    // `sr_tracing:CS_ResolveVolumetrics` (wave-wide branches)
+    [0x8b, 0xa8, 0x96, 0x9c, 0x97, 0x0f, 0x97, 0x88, 0xd5, 0x66, 0xbb, 0x03, 0x4f, 0x44, 0x19, 0x8f],
+    // `sr_tracing:CS_DeferredFallbacksAlpha_SkyProbe` (wave-wide branches)
+    [0x20, 0xcb, 0xd0, 0xdb, 0xb1, 0xfd, 0x85, 0xfa, 0xd8, 0xd8, 0x37, 0x2e, 0xdd, 0xe8, 0x2c, 0x03],
+    // `sr_denoising:CS_TemporalResolve2_Opaque_FrameStatistics` (wave-wide branches)
+    [0x2b, 0x53, 0xca, 0x68, 0x7f, 0xa9, 0xa5, 0xe8, 0x68, 0xfc, 0x60, 0x03, 0x62, 0x7b, 0xc6, 0x0e],
+    // `sr_denoising:CS_TemporalResolve1_Opaque_FrameStatistics` (wave-wide branches)
+    [0xdd, 0xbf, 0x5b, 0xcd, 0xd3, 0x27, 0x0c, 0x06, 0x03, 0x78, 0xec, 0xa4, 0x46, 0x4e, 0xe9, 0x20],
+    // `sr_denoising:CS_TemporalResolveOpaque_FrameStatistics` (wave-wide branches)
+    [0xcd, 0x20, 0x65, 0xfd, 0xd2, 0x92, 0x7b, 0x7a, 0x24, 0x73, 0xaa, 0x25, 0xd6, 0x88, 0xcf, 0x14],
+    // `sr_denoising:CS_TemporalResolveOpaque2` (wave-wide branches)
+    [0x87, 0x75, 0xa4, 0x1c, 0x70, 0xb5, 0x0c, 0x9d, 0xce, 0xd6, 0x70, 0x73, 0x59, 0x8f, 0xda, 0xa5],
+    // `tiled_lighting:CS_ClusterLightsWorldSpaceIntensityBased` (wave-wide branches)
+    [0xaa, 0xae, 0x52, 0x57, 0xe0, 0xf7, 0x84, 0xe5, 0x1f, 0x3f, 0xb8, 0xc7, 0x34, 0x39, 0xf1, 0x92],
+    // `tiled_lighting:CS_ClusterLightsWorldSpace` (wave-wide branches)
+    [0xdd, 0x60, 0x7f, 0x04, 0x36, 0xe0, 0xf3, 0x9e, 0x27, 0xc6, 0xad, 0xf6, 0xfe, 0x0c, 0xbf, 0x34],
+    // `vfx_proj_decal_trail:CS_SpawnLiquidTrail_RandomTriangle` (wave-wide branches)
+    [0x47, 0x87, 0xac, 0xa4, 0xbc, 0x3c, 0x4a, 0x6b, 0x68, 0x19, 0x0f, 0x58, 0x34, 0xdf, 0x12, 0x49],
+    // `vfx_proj_decal_trail:CS_SpawnLiquidTrail_SampleDecalRaycastPrePass` (without skips, scalars followed)
+    [0x2b, 0xc2, 0xd8, 0x5e, 0x0a, 0x0d, 0x16, 0x8f, 0x55, 0x21, 0xcc, 0x88, 0x11, 0x23, 0x89, 0xe7],
+    // `vfx_proj_decal_trail:CS_SpawnLiquidTrail_RandomTriangleSampleDecal` (wave-wide branches)
+    [0x7c, 0x35, 0x39, 0x71, 0x90, 0xcf, 0x39, 0x44, 0x01, 0x7a, 0x34, 0xf3, 0x34, 0x3f, 0x0e, 0xbc],
+    // `vfx_proj_decal_trail:CS_SpawnLiquidTrail_RandomTriangle_Nodes` (wave-wide branches)
+    [0xbe, 0x2e, 0xd5, 0x26, 0x7e, 0xa5, 0xaf, 0xa0, 0x3c, 0xf2, 0xa1, 0x34, 0xaa, 0x07, 0xe3, 0xc9],
+    // `vfx_proj_decal_trail:CS_SpawnLiquidTrail_RandomTriangleSampleDecal_Nodes` (wave-wide branches)
+    [0x9b, 0xe8, 0xc5, 0x31, 0xe7, 0x35, 0x18, 0xb1, 0xa0, 0xaa, 0x80, 0x72, 0xc9, 0xe5, 0x8e, 0xdd],
+    // `water_interaction_foam:CS_DisturbersContribution` (wave-wide branches)
+    [0x41, 0x79, 0x94, 0x3d, 0xe4, 0x44, 0xc2, 0xfd, 0x55, 0xcc, 0xce, 0xf9, 0xd0, 0xce, 0xb7, 0x5b],
+    // `vfx_proj_decal_vbuffer:CS_ProjDecalResolve_Vectorized` (wave-wide branches)
+    [0x40, 0xb3, 0x53, 0xb4, 0xa7, 0x49, 0x11, 0x95, 0x69, 0xf7, 0xad, 0x67, 0xd6, 0x7f, 0x29, 0x32],
+];
+
+/// Whether the program of `digest` tries its exact forms of the whole wave (the wave-wide
+/// branches, at group barriers) before it is taken by halves of the console wave as the
+/// allocation idiom (`local waves (idiom)`), which it takes only if no exact form translates
+/// ([`emit_once`]): [`EXACT_WIDE`], and three more whose idiom form was wrong on screen:
+/// `tiled_lighting:CS_MaterialTilesInitial` (each half of a tile listed it by its own pixels'
+/// materials; tiles came out of the lists and were never lit, black blocks that the water seen
+/// from below then spread), and the water reflections' tile lists and ray pre-pass
+/// (`sr_tracing:CS_Tiling_Generate_Water`, `CS_RayPrePass_Water_SSR`: the reflection of what
+/// is near, seen from under the water, came out in black blocks that grew). sixmoon's play of
+/// 2026-11-30, on 32-lane hosts. `VICTORY_WATER_LOCAL=1`: the idiom first, as before. In the
+/// shader cache key. (From sixmoon 7688f3f, srmoon, where these take no local form at all;
+/// here the local forms stay behind the exact ones, so a program whose exact form fails is
+/// taken as before.)
+fn exact_elsewhere(digest: &[u8; 16]) -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var_os("VICTORY_WATER_LOCAL").is_some_and(|v| v == "1")) {
+        return false;
+    }
+    EXACT_WIDE.contains(digest)
+        || matches!(
+            digest,
+            [0x60, 0x86, 0xe1, 0x06, 0x75, 0x97, 0xff, 0x98, 0x67, 0x89, 0xdc, 0xc0, 0xd2, 0xb7, 0x3a, 0x0c]
+                | [0x12, 0x26, 0xdd, 0x44, 0x5b, 0x5f, 0x52, 0xdd, 0xc2, 0xad, 0x87, 0x69, 0x27, 0x8c, 0x31, 0x84]
+                | [0x05, 0x88, 0xa5, 0x45, 0x32, 0x26, 0xb3, 0xbd, 0x8a, 0x99, 0xd2, 0x58, 0x65, 0x1f, 0xe7, 0x7f]
+        )
+}
+
+/// Whether the program of `digest` keeps its loops taken by the whole console wave, as the
+/// console does, and not by each host wave ([`loops_wave`]): the water's light under the
+/// surface (`water_shading:CS_TransmissionVolumetricsSubmerged`, wave-wide branches either
+/// way), whose tiles near the camera came out black and grew through its temporal pass
+/// (sixmoon's play of 2026-11-30). `VICTORY_SUBMERGED_LOOPS=1`: by host waves, as before. In
+/// the shader cache key. (From sixmoon 7688f3f, srmoon.)
+fn loops_whole(digest: &[u8; 16]) -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var_os("VICTORY_SUBMERGED_LOOPS").is_some_and(|v| v == "1")) {
+        return false;
+    }
+    digest == &[0xf1, 0xf1, 0x61, 0xe4, 0x7e, 0xef, 0xa3, 0x64, 0x69, 0x18, 0x39, 0xfd, 0x72, 0x06, 0xcc, 0xf6]
+}
+
 /// Whether the program being translated ([`with_program`]) is one of [`WIDE_HANGS`].
 fn wide_hangs() -> bool {
     PROGRAM.with_borrow(|p| WIDE_HANGS.iter().any(|h| p.starts_with(h)))
@@ -902,10 +1089,19 @@ fn emit_once(
             if !local_on || exact_only {
                 continue;
             }
+            // A program with an exact form of the whole wave tries that first: its local
+            // forms come after the wave-wide branches below, the idiom among them
+            // ([`exact_elsewhere`]).
+            let later = exact_elsewhere(&c.digest);
+            if exact && later {
+                continue;
+            }
             // (an approximate translation says so: [`HostShader::inexact`])
-            let approximate = |r: Result<(HostShader, Option<u32>), ShaderError>, form: &str| {
+            // (`is_idiom`: the form is the idiom, exact, also where [`exact_elsewhere`] takes it
+            // after the exact forms of the whole wave)
+            let approximate = |r: Result<(HostShader, Option<u32>), ShaderError>, form: &str, is_idiom: bool| {
                 r.map(|(mut shader, _)| {
-                    if !exact {
+                    if !is_idiom {
                         shader.inexact.push(format!(
                             "a console wave64 program run as two host waves that each give their own results \
                              (local waves, {form}): wave-wide counts, sums, minima, maxima and first lanes are \
@@ -916,21 +1112,24 @@ fn emit_once(
                 })
             };
             for (name, f) in &forms {
-                if let Some((p, st, io, res)) = f
-                    && idiom(p, st) == exact
-                {
+                if let Some((p, st, io, res)) = f {
+                    let is_idiom = idiom(p, st);
+                    if is_idiom != exact && !later {
+                        continue;
+                    }
                     let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
-                    report(&format!("local waves ({}), {name}", if exact { "idiom" } else { "APPROXIMATE" }), &local);
+                    report(&format!("local waves ({}), {name}", if is_idiom { "idiom" } else { "APPROXIMATE" }), &local);
                     if done(&local) {
-                        return approximate(local, name);
+                        return approximate(local, name, is_idiom);
                     }
                 }
             }
-            if idiom(p, st) == exact {
+            let is_idiom = idiom(p, st);
+            if is_idiom == exact || later {
                 let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
-                report(if exact { "local waves (idiom)" } else { "local waves (APPROXIMATE)" }, &local);
+                report(if is_idiom { "local waves (idiom)" } else { "local waves (APPROXIMATE)" }, &local);
                 if done(&local) {
-                    return approximate(local, "as the title has it");
+                    return approximate(local, "as the title has it", is_idiom);
                 }
             }
         }
@@ -1148,7 +1347,7 @@ fn emit_program(
     res: &resource::Resources,
 ) -> Result<(HostShader, Option<u32>), ShaderError> {
     let first = emit_program_plain(c, native, p, st, io, res);
-    if !loops_wave(native) || !st.host_wide.is_empty() {
+    if !loops_wave(native) || !st.host_wide.is_empty() || loops_whole(&c.digest) {
         return first;
     }
     let Some(wave) = first.as_ref().ok().and_then(|f| f.1) else {
