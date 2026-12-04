@@ -792,6 +792,7 @@ mod tests {
     #[test]
     #[ignore = "wants VICTORY_FETCH_CHECK=1 and a process of its own"]
     fn a_result_caught_in_between_is_put_right() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let Some(host) = host() else {
             return;
         };
@@ -844,6 +845,7 @@ mod tests {
     #[test]
     #[ignore = "wants VICTORY_UPCOPY_CHECK=1 and a process of its own"]
     fn the_check_finds_an_undeclared_write_undone() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let Some(host) = host() else {
             return;
         };
@@ -877,6 +879,7 @@ mod tests {
     #[test]
     #[ignore = "wants VICTORY_PICKED_WRITES=2 VICTORY_PICKED_MB=1 and a process of its own"]
     fn writes_through_picked_views_come_back() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let Some(host) = host() else {
             return;
         };
@@ -1199,6 +1202,7 @@ mod tests {
     #[test]
     #[ignore = "wants a process of its own"]
     fn copy_draw_copy_draw() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let Some(host) = host() else {
             return;
         };

@@ -179,6 +179,7 @@ mod tests {
 
     #[test]
     fn arguments_are_copied_out_of_title_memory() {
+        let _one = crate::watch::test_books::one_at_a_time();
         // A title reuses the memory its description lived in, while
         // ExecuteIndirect reads the layout long after creation.
         assert!(

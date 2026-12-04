@@ -2559,6 +2559,7 @@ mod title_memory_tests {
     /// physical pages where they lie, and by Windows where none does.
     #[test]
     fn all_there_asks_the_views_where_they_lie() {
+        let _one = crate::watch::test_books::one_at_a_time();
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
         const BLOCK: usize = 64 << 10;
         // SAFETY: a reservation of our own, its first two blocks committed.
@@ -2806,6 +2807,7 @@ mod allocation_costs {
     #[test]
     #[ignore = "a measurement, not a check"]
     fn look_costs() {
+        let _one = crate::watch::test_books::one_at_a_time();
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
         const BLOCK: usize = 64 << 10;
         for (name, blocks, there) in [("350 KB, all there", 6, 6), ("22 MB, all there", 350, 350), ("22 MB, 1 MB there", 350, 16)] {

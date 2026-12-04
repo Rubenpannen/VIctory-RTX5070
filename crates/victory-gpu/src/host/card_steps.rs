@@ -1787,6 +1787,7 @@ mod tests {
     #[test]
     #[ignore = "wants a process of its own"]
     fn a_copy_behind_a_flight_reads_what_the_flight_wrote() {
+        let _one = crate::watch::test_books::one_at_a_time();
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
         const LEN: usize = 4 << 20;
         // Without it (`TEST_UNWATCHED=1`) the title's bytes cannot be put in

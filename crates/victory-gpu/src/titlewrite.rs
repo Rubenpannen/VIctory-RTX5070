@@ -433,6 +433,7 @@ mod tests {
 
     #[test]
     fn copies_that_meet_are_left_to_the_runtime() {
+        let _one = crate::watch::test_books::one_at_a_time();
         const B: usize = crate::watch::PAGE;
         assert!(overlap(10 * B + 5, 10 * B + 900, 8), "in one block");
         assert!(!overlap(10 * B + 5, 12 * B, 8) && !overlap(10 * B, 9 * B, B));

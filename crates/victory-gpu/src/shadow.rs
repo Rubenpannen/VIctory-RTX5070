@@ -3129,6 +3129,7 @@ mod merge_tests {
     /// no more: not the 64 KiB per range it once was.
     #[test]
     fn a_piece_put_back_reads_only_its_stretch() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let old: Vec<u8> = (0..PIECE).map(|i| (i * 7 + i / 251) as u8).collect();
         // The title wrote 7 and 40,000 since the snapshot; the GPU wrote 5,
         // 9 and 40,000 (the GPU's byte wins where both wrote).
@@ -3190,6 +3191,7 @@ mod merge_tests {
     /// the runs to write (PalmVIDev e0b70476, upstream #2009).
     #[test]
     fn a_byte_both_changed_keeps_the_titles_and_only_gpu_bytes_are_written() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let old = vec![1u8, 2, 3, 4, 5, 6];
         let mut host = old.clone();
         host[1] = 20; // the GPU alone
@@ -3214,6 +3216,7 @@ mod merge_tests {
     /// changes a mapping; a page that stays away loses it, and nothing else.
     #[test]
     fn a_put_waits_for_a_change_of_mapping() {
+        let _one = crate::watch::test_books::one_at_a_time();
         use windows_sys::Win32::System::Memory::{
             MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualFree,
         };
@@ -3476,6 +3479,7 @@ mod piece_tests {
     /// cuts (at multiples of 64 KiB of title memory).
     #[test]
     fn pieces_cover_the_copy_as_the_compare_cuts_it() {
+        let _one = crate::watch::test_books::one_at_a_time();
         for start in [0usize, 1, 4096, PIECE - 1, PIECE, PIECE + 77, 5 * PIECE + 12345] {
             for len in [1usize, 100, PIECE - 1, PIECE, PIECE + 1, 3 * PIECE + 500] {
                 let count = pieces_of(start, 0, len).end;
@@ -3562,6 +3566,7 @@ mod landing_tests {
     /// wrote too is, and so is every page no landing was noted in.
     #[test]
     fn what_a_landing_wrote_is_not_sent_up_again() {
+        let _one = crate::watch::test_books::one_at_a_time();
         const PAGES: usize = 6;
         let room = vec![7u8; (PAGES + 1) * KERNEL_PAGE];
         let title = room.as_ptr() as usize;
@@ -3635,6 +3640,7 @@ mod by_address_card_tests {
     /// is alive, not on all that was ever placed. (From foxhound c96ee2c, Bushyon.)
     #[test]
     fn the_count_is_of_copies_alive() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let used = AtomicU64::new(0);
         let most = 100;
         assert_eq!(reserve_card(&used, 60, most, || Some(())), Some(()));
@@ -5699,6 +5705,7 @@ mod land_tests {
     /// behind the fetch, or have not gone up, left out.
     #[test]
     fn pieces_land_as_the_merge_one_by_one_lands_them() {
+        let _one = crate::watch::test_books::one_at_a_time();
         assert!(crate::safecopy::on());
         const LEN: usize = 3 * PIECE;
         let mut seed = 0x1234_5678_9abcu64;
@@ -6894,6 +6901,7 @@ mod write_combined_tests {
     /// after the region is let go (part of it or the whole allocation).
     #[test]
     fn write_combined_regions() {
+        let _one = crate::watch::test_books::one_at_a_time();
         // Addresses of their own: other tests share the registry.
         let base = 0x7f00_0000_0000usize;
         title_memory_write_combined(base, 0x100_0000);
