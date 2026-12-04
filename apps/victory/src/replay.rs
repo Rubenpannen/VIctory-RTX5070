@@ -88,7 +88,9 @@ pub(crate) struct Replay {
     /// Keep the card's clocks up meanwhile, as a run of the title does.
     #[arg(long)]
     awake: bool,
-    /// The system's breadcrumbs after every command (VICTORY_D3D12_DRED=light).
+    /// The system's breadcrumbs after every command and its page faults
+    /// (VICTORY_D3D12_DRED=light): if the card is lost, the list and command
+    /// it stopped at, and the resource of a command of the load.
     #[arg(long)]
     breadcrumbs: bool,
     /// Run only these lists, by their place in the frame (`3..7`, or `5`);

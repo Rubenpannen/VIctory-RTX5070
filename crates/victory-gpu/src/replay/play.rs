@@ -46,6 +46,13 @@ pub const COMPARE_BATCH: &str = "victory: card compare batch";
 /// An upload buffer contents come back through.
 const STAGING: u64 = 256 << 20;
 
+/// With `--breadcrumbs`: the most commands in a list of the load, and the
+/// bytes of its contents (at 512 bytes or more a copy, at most 16,384
+/// copies). The system's breadcrumbs keep a list's last 65,536 commands
+/// only, so a longer list's stopped command could not be named.
+const LIST_OPS: usize = 30_000;
+const BREADCRUMB_STAGING: u64 = 8 << 20;
+
 /// Where buffers the CPU saw lie in a replay.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Buffers {
@@ -469,6 +476,44 @@ pub fn listing(folder: &Path, lists: (u32, u32), line: &mut dyn FnMut(&str)) -> 
             ));
         }
     }
+    // The contents the load copies, in its order, with what they go into.
+    let index: HashMap<u32, &wire::Resource> = frame.resources.iter().map(|r| (r.id, r)).collect();
+    for (n, c) in frame.contents.iter().enumerate() {
+        let Some(r) = index.get(&c.res) else {
+            line(&format!("contents {n}: resource {} not in the capture", c.res));
+            continue;
+        };
+        let d = &r.desc;
+        line(&format!(
+            "contents {n}: resource {} from {} count {} {} bytes{}; dimension {} {}x{}x{} mips {} f{} samples {:?} layout {} flags {:#x} alignment {}; {:?}; start states {:?}{}",
+            c.res,
+            c.first,
+            c.count,
+            c.len,
+            if c.file == ZERO { " (zero)" } else { "" },
+            d.dimension,
+            d.width,
+            d.height,
+            d.depth,
+            d.mips,
+            d.format,
+            d.samples,
+            d.layout,
+            d.flags,
+            d.alignment,
+            r.place,
+            r.state,
+            if r.idle { "; idle" } else { "" }
+        ));
+        if let Place::Placed { heap, .. } = r.place
+            && let Some(h) = frame.heaps.iter().find(|h| h.id == heap)
+        {
+            line(&format!(
+                "  in heap {heap}: {} bytes, {:?}, flags {:#x}",
+                h.size, h.props, h.flags
+            ));
+        }
+    }
     let mut place = 0;
     for (i, s) in frame.submits.iter().enumerate() {
         for &l in s.lists.iter().filter(|&&l| l != MISSING) {
@@ -501,6 +546,11 @@ pub fn listing(folder: &Path, lists: (u32, u32), line: &mut dyn FnMut(&str)) -> 
 /// with what each is of.
 pub fn replay(folder: &Path, options: &Options) -> Result<Vec<(String, Report)>> {
     let mut player = Player::load(folder, options)?;
+    tracing::info!("recording the frame's lists again and running them");
+    replay_loaded(&mut player, options).map_err(|e| player.lost(e))
+}
+
+fn replay_loaded(player: &mut Player, options: &Options) -> Result<Vec<(String, Report)>> {
     let mut out = Vec::new();
     if options.compare && (options.edited() || options.shaders_b.is_some()) {
         // Turn by turn: what else the machine does falls on both.
@@ -598,6 +648,20 @@ pub struct Player {
     /// States as the last run left them (`diverge`).
     at: States,
     notes: Vec<String>,
+    /// `Options::breadcrumbs`: device-removed data is on, objects are named
+    /// and what the commands of our own lists are of is kept in `book`.
+    breadcrumbs: bool,
+    book: std::sync::Mutex<Book>,
+}
+
+/// With `--breadcrumbs`: what each command of the lists we sent is of, by the
+/// lists' names, for the report after the card is lost
+/// ([`gpu::removal_report`] names the command a list stopped at by its place).
+#[derive(Default)]
+struct Book {
+    /// Of the list being recorded.
+    now: Vec<String>,
+    lists: HashMap<String, Vec<String>>,
 }
 
 /// What a command of a list is timed as.
@@ -673,44 +737,253 @@ impl Player {
                 .map(|n| format!("recorder: {n}"))
                 .collect(),
             frame,
+            breadcrumbs: options.breadcrumbs,
+            book: std::sync::Mutex::default(),
         };
         player.check()?;
+        match player.load_steps(options, began) {
+            Ok(()) => Ok(player),
+            Err(e) => Err(player.lost(e)),
+        }
+    }
+
+    /// The steps of [`Player::load`] after the device: each is logged as it
+    /// starts and ends (with the card's memory then), and an error names
+    /// the step.
+    fn load_steps(&mut self, options: &Options, began: Instant) -> Result<()> {
         let mut steps: Vec<(&str, std::time::Duration)> = Vec::new();
-        let mut step = |what: &'static str, at: &mut Instant| {
-            steps.push((what, at.elapsed()));
-            *at = Instant::now();
+        let mut step = |player: &mut Player,
+                        what: &'static str,
+                        f: &mut dyn FnMut(&mut Player) -> Result<()>|
+         -> Result<()> {
+            tracing::info!("loading the capture: {what}");
+            let at = Instant::now();
+            f(player).with_context(|| format!("loading the capture: {what}"))?;
+            let took = at.elapsed();
+            tracing::info!(
+                "loading the capture: {what} done in {:.1} s{}",
+                took.as_secs_f64(),
+                player.memory_text()
+            );
+            steps.push((what, took));
+            Ok(())
         };
-        let mut at = Instant::now();
-        player.make_resources(options.buffers, &options.only_buffers)?;
-        step("resources", &mut at);
-        player.make_pipelines(options.shaders.as_deref())?;
-        step("pipelines", &mut at);
-        player.make_descriptors()?;
-        step("descriptors", &mut at);
-        player.load_contents()?;
-        step("contents", &mut at);
-        player.make_masters(options.buffers, options.restore)?;
-        step("copies to restore from", &mut at);
+        step(self, "resources", &mut |p| {
+            p.make_resources(options.buffers, &options.only_buffers)
+        })?;
+        step(self, "pipelines", &mut |p| {
+            p.make_pipelines(options.shaders.as_deref())
+        })?;
+        step(self, "descriptors", &mut |p| p.make_descriptors())?;
+        step(self, "contents", &mut |p| p.load_contents())?;
+        step(self, "copies to restore from", &mut |p| {
+            p.make_masters(options.buffers, options.restore)
+        })?;
         let steps: Vec<String> = steps
             .iter()
             .map(|(w, d)| format!("{w} {:.1} s", d.as_secs_f64()))
             .collect();
-        if let Some([budget, used, pc]) = player.memory() {
+        if let Some([budget, used, pc]) = self.memory() {
             let over = if used + 256 > budget {
                 ": over the budget, so the system moves memory to the PC's and the times are not the card's"
             } else {
                 ""
             };
-            player.notes.push(format!(
+            self.notes.push(format!(
                 "{used} MB of the card's memory used, budget {budget} MB; {pc} MB of the PC's{over}"
             ));
         }
-        player.notes.push(format!(
+        self.notes.push(format!(
             "loaded in {:.1} s: {}",
             began.elapsed().as_secs_f64(),
             steps.join(", ")
         ));
-        Ok(player)
+        tracing::info!("loading the capture: done");
+        Ok(())
+    }
+
+    /// The card's memory for a log line ("" where it cannot be had).
+    fn memory_text(&self) -> String {
+        self.memory().map_or_else(String::new, |[budget, used, pc]| {
+            let over = if used > budget { ", over the budget" } else { "" };
+            format!(
+                "; the card's memory: {used} MB used of a budget of {budget} MB{over}; {pc} MB of the PC's"
+            )
+        })
+    }
+
+    /// `e`, with what the system kept of the device if it was lost
+    /// ([`gpu::removal_report`]): the command a list of ours stopped at and
+    /// what it was of (with `--breadcrumbs`), the buffer a page fault lies
+    /// in, the debug layer's errors (with `--debug`), and the card's memory.
+    fn lost(&self, e: anyhow::Error) -> anyhow::Error {
+        let ops = |list: &str, at: usize| {
+            let book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+            // The debug layer adds " (debug layer indirect)" to the names.
+            let named = book.lists.get(list).or_else(|| {
+                book.lists
+                    .iter()
+                    .filter(|(name, _)| list.starts_with(&format!("{name} (")))
+                    .max_by_key(|(name, _)| name.len())
+                    .map(|(_, ops)| ops)
+            });
+            named.and_then(|ops| ops.get(at)).cloned()
+        };
+        let Some((mut text, fault)) = gpu::removal_report(&self.device, &ops) else {
+            return e;
+        };
+        if let Some(va) = fault {
+            let mut near: Vec<(u64, u32)> = self
+                .objects
+                .iter()
+                .filter(|(_, o)| o.va != 0 && o.va <= va)
+                .map(|(id, o)| (va - o.va, *id))
+                .collect();
+            near.sort_unstable();
+            if let Some(&(off, id)) = near.first() {
+                let o = &self.objects[&id];
+                let width = self.frame.resources[o.index].desc.width;
+                let inside = if off < width { "inside" } else { "past the end of" };
+                text.push_str(&format!(
+                    "; the address is {inside} buffer {id} ({width} bytes) at {off:#x}"
+                ));
+            }
+        }
+        if !self.breadcrumbs {
+            text.push_str(
+                "; run again with --breadcrumbs for the list and command the card stopped at",
+            );
+        }
+        if let Some(q) = &self.info {
+            for m in debug_messages(q) {
+                text.push_str("; ");
+                text.push_str(&m);
+            }
+        }
+        text.push_str(&self.memory_text());
+        tracing::error!("{text}");
+        e.context(text)
+    }
+
+    /// With `--breadcrumbs`: notes what the next command recorded into the
+    /// list being recorded is of (one note for each command, in order).
+    fn op(&self, what: impl FnOnce() -> String) {
+        if self.breadcrumbs {
+            let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+            book.now.push(what());
+        }
+    }
+
+    /// Keeps the notes of the list just recorded under its name, and says
+    /// the debug layer's errors so far with it.
+    fn recorded(&mut self, label: &str) {
+        self.keep_ops(label);
+        let messages = self.info.as_ref().map(debug_messages).unwrap_or_default();
+        for m in messages {
+            self.note(format!("{label}: {m}"));
+        }
+    }
+
+    /// Keeps the notes of the list just recorded under its name.
+    fn keep_ops(&self, label: &str) {
+        if self.breadcrumbs {
+            let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+            let ops = std::mem::take(&mut book.now);
+            book.lists.insert(label.to_owned(), ops);
+        }
+    }
+
+    /// Records a list of our own named `label` and sends it; `record` may
+    /// note what its commands are of ([`Player::op`]). The value to wait for.
+    fn send_named(
+        &mut self,
+        label: &str,
+        record: impl FnOnce(&Player, &ID3D12GraphicsCommandList),
+    ) -> Result<u64> {
+        // The worker is another part of the player than `record` uses.
+        let other = Worker::new(&self.device, &self.worker.queue)?;
+        let mut worker = std::mem::replace(&mut self.worker, other);
+        worker.label = label.to_owned();
+        let sent = worker.send(|l| record(self, l));
+        worker.label.clear();
+        self.worker = worker;
+        self.recorded(label);
+        sent.with_context(|| format!("sending \"{label}\""))
+    }
+
+    /// Sends barriers in lists of our own named `label` and waits for them,
+    /// `ids` the resource of each, and the aliasing barrier of all first if
+    /// `alias_first`. With `--breadcrumbs` a call of each barrier, so that
+    /// the command the card stopped at names its resource, in lists short
+    /// enough for the system's breadcrumbs, which keep a list's last 65,536
+    /// commands; else a call of each thousand, in one list.
+    fn send_barriers(
+        &mut self,
+        label: &str,
+        all: &[D3D12_RESOURCE_BARRIER],
+        ids: &[u32],
+        alias_first: bool,
+    ) -> Result<()> {
+        let (chunk, per_list) = if self.breadcrumbs {
+            (1, LIST_OPS)
+        } else {
+            (1000, usize::MAX)
+        };
+        let calls: Vec<(&[D3D12_RESOURCE_BARRIER], &[u32])> =
+            all.chunks(chunk).zip(ids.chunks(chunk)).collect();
+        let lists: Vec<&[(&[D3D12_RESOURCE_BARRIER], &[u32])]> = if calls.is_empty() {
+            vec![&calls[..]]
+        } else {
+            calls.chunks(per_list).collect()
+        };
+        tracing::info!("{label}: {} barriers in {} lists", all.len(), lists.len());
+        let count = lists.len();
+        for (n, calls) in lists.into_iter().enumerate() {
+            let name = if count > 1 {
+                format!("{label} {n} of {count}")
+            } else {
+                label.to_owned()
+            };
+            self.run_named(&name, |player, list| {
+                // SAFETY: an open list; live resources.
+                unsafe {
+                    if alias_first && n == 0 {
+                        player.op(|| "the aliasing barrier of all".into());
+                        list.ResourceBarrier(&[alias()]);
+                    }
+                    for (some, ids) in calls {
+                        player.op(|| match (ids.first(), ids.last()) {
+                            (Some(a), Some(b)) if a != b => {
+                                format!("{} barriers, resources {a}..{b}", ids.len())
+                            }
+                            (Some(a), _) => {
+                                let s = &some[0];
+                                let t = &s.Anonymous.Transition;
+                                format!(
+                                    "a barrier of resource {a}, subresource {:#x}: {:#x} to {:#x}",
+                                    t.Subresource, t.StateBefore.0, t.StateAfter.0
+                                )
+                            }
+                            _ => String::new(),
+                        });
+                        list.ResourceBarrier(some);
+                    }
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    /// [`Player::send_named`], then waits for it.
+    fn run_named(
+        &mut self,
+        label: &str,
+        record: impl FnOnce(&Player, &ID3D12GraphicsCommandList),
+    ) -> Result<()> {
+        let value = self.send_named(label, record)?;
+        self.worker
+            .wait(value)
+            .with_context(|| format!("running \"{label}\""))
     }
 
     fn note(&mut self, n: String) {
@@ -797,8 +1070,17 @@ impl Player {
                 _ => gpu::to_props(p),
             }
         };
-        // Flags a replay has no use for: sharing, display, not zeroed.
-        const DROP: i32 = 0x1 | 0x8 | 0x20 | 0x1000;
+        // Flags a replay has no use for: sharing, display, not zeroed; and
+        // made not resident (0x800): the runtime makes such memory resident
+        // itself after making it (`crate::host::not_resident`,
+        // VICTORY_WAIT_RESIDENT), and the replay never did, so the card's
+        // first touch of it, a copy of the contents as the load began, hung
+        // it (DXGI 0x887A0006 on every capture since, of any size).
+        const DROP: i32 = D3D12_HEAP_FLAG_SHARED.0
+            | D3D12_HEAP_FLAG_ALLOW_DISPLAY.0
+            | D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER.0
+            | D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT.0
+            | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED.0;
         let used_by_buffers_only: HashSet<u32> = {
             let mut textures = HashSet::new();
             for r in &self.frame.resources {
@@ -908,6 +1190,14 @@ impl Player {
                     } else {
                         0
                     };
+                    // The name a page fault's allocations are reported by.
+                    if self.breadcrumbs {
+                        let name = format!("resource {} {}", r.id, r.name);
+                        // SAFETY: a live resource.
+                        let _ = unsafe {
+                            res.SetName(&windows::core::HSTRING::from(name.trim_end()))
+                        };
+                    }
                     self.objects.insert(
                         r.id,
                         Object {
@@ -932,6 +1222,33 @@ impl Player {
         if failed > 0 {
             self.note(format!("{failed} resources could not be made again"));
         }
+        // Where the buffers went, by how the CPU saw them in the run (MB):
+        // what the replay puts in the PC's memory is not in the card's budget.
+        let mut placed: BTreeMap<String, u64> = BTreeMap::new();
+        for r in &self.frame.resources {
+            if r.desc.dimension == D3D12_RESOURCE_DIMENSION_BUFFER.0
+                && self.objects.contains_key(&r.id)
+            {
+                let kind = match &r.place {
+                    Place::Committed { props, .. } => format!("{:?}", gpu::seen(props)),
+                    Place::Placed { .. } => "placed".into(),
+                    Place::BackBuffer {} => "back buffer".into(),
+                };
+                *placed.entry(kind).or_default() += r.desc.width;
+            }
+        }
+        let heaps: u64 = self.frame.heaps.iter().map(|h| h.size).sum();
+        tracing::info!(
+            "made {} resources of {} ({failed} not) and {} heaps of {} MB; buffers (MB) by how the run's CPU saw them: {:?}",
+            self.objects.len(),
+            self.frame.resources.len(),
+            self._heaps.len(),
+            heaps >> 20,
+            placed
+                .iter()
+                .map(|(k, v)| (k.as_str(), v >> 20))
+                .collect::<Vec<_>>()
+        );
         if buffers != Buffers::AsRecorded {
             self.notes.push(format!(
                 "--buffers is of, by how the CPU saw them (buffers, bytes): {moves:?}"
@@ -1420,9 +1737,12 @@ impl Player {
     }
 
     /// Reads parts of files into upload memory and has `copy` record what
-    /// is done with each.
+    /// is done with each (and note it, [`Player::op`]). Its lists are named
+    /// `what` and their number; each is logged, and with `--breadcrumbs`
+    /// waited for before the next, so that a loss names the one it was in.
     fn upload<T: Sync>(
         &mut self,
+        what: &str,
         parts: &[(T, u64, u64)],
         file: &File,
         mut copy: impl FnMut(&Player, &ID3D12GraphicsCommandList, &[(&T, u64, u64)], &ID3D12Resource),
@@ -1430,9 +1750,14 @@ impl Player {
         // Batches of parts with their place in the buffer.
         let mut batches: Vec<Vec<(usize, u64)>> = vec![Vec::new()];
         let (mut at, mut most) = (0u64, 0u64);
+        let staging = if self.breadcrumbs {
+            BREADCRUMB_STAGING
+        } else {
+            STAGING
+        };
         for (i, (_, len, _)) in parts.iter().enumerate() {
             at = at.next_multiple_of(512);
-            if at + len > STAGING && at > 0 {
+            if at + len > staging && at > 0 {
                 batches.push(Vec::new());
                 at = 0;
             }
@@ -1445,19 +1770,40 @@ impl Player {
         if parts.is_empty() {
             return Ok(());
         }
+        let total: u64 = parts.iter().map(|p| p.1).sum();
+        tracing::info!(
+            "{what}: {} parts, {} MB, in {} lists; staging buffers of {} MB",
+            parts.len(),
+            total >> 20,
+            batches.len(),
+            most >> 20
+        );
         let mut stagings: Vec<(ID3D12Resource, usize, u64)> = Vec::new();
-        for _ in 0..batches.len().min(2) {
+        for k in 0..batches.len().min(2) {
             let (b, data) = gpu::buffer(
                 &self.device,
                 D3D12_HEAP_TYPE_UPLOAD,
                 most,
                 D3D12_RESOURCE_FLAG_NONE,
-            )?;
+            )
+            .with_context(|| format!("{what}: a staging buffer of {} MB", most >> 20))?;
+            if self.breadcrumbs {
+                // SAFETY: a live resource.
+                let _ = unsafe {
+                    b.SetName(&windows::core::HSTRING::from(format!("replay staging {k}")))
+                };
+            }
             stagings.push((b, data as usize, 0));
         }
+        let count = batches.len();
         for (n, batch) in batches.iter().enumerate() {
             let k = n % stagings.len();
-            self.worker.wait(stagings[k].2)?;
+            // The list that used this staging buffer last. (A loss shows at
+            // the first wait after it: one sent after that one may be it.)
+            let last = n.saturating_sub(stagings.len());
+            self.worker
+                .wait(stagings[k].2)
+                .with_context(|| format!("{what}: waiting for list {last} of {count}"))?;
             let map = stagings[k].1;
             let next = AtomicUsize::new(0);
             let failed: std::sync::Mutex<Option<std::io::Error>> = std::sync::Mutex::default();
@@ -1493,14 +1839,31 @@ impl Player {
                 .map(|&(i, at)| (&parts[i].0, parts[i].1, at))
                 .collect();
             let buffer = stagings[k].0.clone();
-            // The worker is another part of the player than `copy` uses.
-            let other = Worker::new(&self.device, &self.worker.queue)?;
-            let mut worker = std::mem::replace(&mut self.worker, other);
-            let sent = worker.send(|l| copy(self, l, &list, &buffer));
-            self.worker = worker;
-            stagings[k].2 = sent?;
+            let label = format!("{what} {n} of {count}");
+            let bytes: u64 = list.iter().map(|p| p.1).sum();
+            let line = format!(
+                "{label}: {} parts, {} MB, the largest {} MB",
+                list.len(),
+                bytes >> 20,
+                list.iter().map(|p| p.1).max().unwrap_or(0) >> 20
+            );
+            // (With breadcrumbs the lists are many and small.)
+            if self.breadcrumbs {
+                tracing::debug!("{line}");
+            } else {
+                tracing::info!("{line}");
+            }
+            let sent = self.send_named(&label, |player, l| copy(player, l, &list, &buffer))?;
+            if self.breadcrumbs {
+                self.worker
+                    .wait(sent)
+                    .with_context(|| format!("running \"{label}\""))?;
+            }
+            stagings[k].2 = sent;
         }
-        self.worker.idle()?;
+        self.worker
+            .idle()
+            .with_context(|| format!("{what}: waiting for the last lists"))?;
         Ok(())
     }
 
@@ -1508,19 +1871,21 @@ impl Player {
         // Idle aliases first: a change of their state may write memory the
         // one in use holds.
         let known: HashSet<u32> = self.frame.contents.iter().map(|c| c.res).collect();
-        let mut early = Vec::new();
-        let mut into = Vec::new();
+        // The barriers, and the resource of each.
+        let (mut early, mut early_ids) = (Vec::new(), Vec::new());
+        let (mut into, mut into_ids) = (Vec::new(), Vec::new());
         for r in &self.frame.resources {
             let (Some(o), Some(state)) = (self.objects.get(&r.id), self.start.get(&r.id)) else {
                 continue;
             };
             let loaded = !r.idle && known.contains(&r.id);
-            gpu::moves(
-                &o.res,
-                &[COMMON],
-                if loaded { &[COPY_DEST] } else { state },
-                if loaded { &mut into } else { &mut early },
-            );
+            let (out, ids) = if loaded {
+                (&mut into, &mut into_ids)
+            } else {
+                (&mut early, &mut early_ids)
+            };
+            gpu::moves(&o.res, &[COMMON], if loaded { &[COPY_DEST] } else { state }, out);
+            ids.resize(out.len(), r.id);
         }
         let textures: Vec<(Content, u64, u64)> = self
             .frame
@@ -1530,20 +1895,15 @@ impl Player {
             .map(|c| (c.clone(), c.len, c.file))
             .collect();
         let missing = self.frame.contents.len() - textures.len();
-        self.worker.run(|list| {
-            // SAFETY: an open list; live resources.
-            unsafe {
-                for all in early.chunks(1000) {
-                    list.ResourceBarrier(all);
-                }
-                list.ResourceBarrier(&[alias()]);
-                for all in into.chunks(1000) {
-                    list.ResourceBarrier(all);
-                }
-            }
-        })?;
+        tracing::info!(
+            "barriers from the common state: {} to the frame's start states (idle aliases and resources without contents), {} to be copied to",
+            early.len(),
+            into.len()
+        );
+        self.send_barriers("load: barriers to the start states", &early, &early_ids, false)?;
+        self.send_barriers("load: barriers to be copied to", &into, &into_ids, true)?;
         let file = File::open(self.folder.join("contents.bin"))?;
-        self.upload(&textures, &file, |player, list, parts, staging| {
+        self.upload("load: contents", &textures, &file, |player, list, parts, staging| {
             for (c, len, at) in parts {
                 let Some(o) = player.objects.get(&c.res) else {
                     continue;
@@ -1552,18 +1912,43 @@ impl Player {
                 // SAFETY: an open list; live resources.
                 unsafe {
                     if r.desc.dimension == D3D12_RESOURCE_DIMENSION_BUFFER.0 {
+                        player.op(|| {
+                            format!(
+                                "contents of buffer {} ({} bytes): {len} bytes from {}",
+                                c.res, r.desc.width, c.first
+                            )
+                        });
                         list.CopyBufferRegion(&o.res, c.first, staging, *at, *len);
                         continue;
                     }
-                    let (all, _) = gpu::footprints(
+                    let (all, need) = gpu::footprints(
                         &player.device,
                         &gpu::to_desc(&r.desc),
                         c.first as u32,
                         c.count,
                     );
+                    if need > *len {
+                        // The copies would read past the part, into the
+                        // next or past the staging buffer.
+                        tracing::warn!(
+                            "texture {}: subresources {}+{} need {need} bytes, the capture has {len}: left out",
+                            c.res,
+                            c.first,
+                            c.count
+                        );
+                        continue;
+                    }
                     for (i, mut f) in all.into_iter().enumerate() {
                         f.Offset += at;
-                        let to = gpu::sub_location(&o.res, c.first as u32 + i as u32);
+                        let sub = c.first as u32 + i as u32;
+                        player.op(|| {
+                            let d = &r.desc;
+                            format!(
+                                "contents of texture {} subresource {sub} ({}x{}x{} mips {} f{} flags {:#x})",
+                                c.res, d.width, d.height, d.depth, d.mips, d.format, d.flags
+                            )
+                        });
+                        let to = gpu::sub_location(&o.res, sub);
                         list.CopyTextureRegion(
                             &to,
                             0,
@@ -1577,21 +1962,17 @@ impl Player {
             }
         })?;
         // To the states of the frame's start.
-        let mut back = Vec::new();
+        let (mut back, mut back_ids) = (Vec::new(), Vec::new());
         for r in &self.frame.resources {
             let (Some(o), Some(state)) = (self.objects.get(&r.id), self.start.get(&r.id)) else {
                 continue;
             };
             if !r.idle && known.contains(&r.id) {
                 gpu::moves(&o.res, &[COPY_DEST], state, &mut back);
+                back_ids.resize(back.len(), r.id);
             }
         }
-        self.worker.run(|list| {
-            for all in back.chunks(1000) {
-                // SAFETY: an open list; live resources.
-                unsafe { list.ResourceBarrier(all) };
-            }
-        })?;
+        self.send_barriers("load: barriers back to the start states", &back, &back_ids, false)?;
         if missing > 0 {
             self.note(format!(
                 "contents of {missing} parts of resources that could not be made are left out"
@@ -1638,9 +2019,16 @@ impl Player {
             .into_iter()
             .map(|d| (d.clone(), d.len, d.file))
             .collect();
-        self.upload(&first, &file, |player, list, parts, staging| {
+        self.upload("load: CPU changes at the start", &first, &file, |player, list, parts, staging| {
             for (d, len, at) in parts {
                 if let Some(o) = player.objects.get(&d.res) {
+                    player.op(|| {
+                        let width = player.frame.resources[o.index].desc.width;
+                        format!(
+                            "CPU changes of buffer {} ({width} bytes): {len} bytes at {}",
+                            d.res, d.at
+                        )
+                    });
                     // SAFETY: an open list; live buffers.
                     unsafe { list.CopyBufferRegion(&o.res, d.at, staging, *at, *len) };
                 }
@@ -1658,15 +2046,30 @@ impl Player {
             }
         }
         if total > 0 {
+            tracing::info!(
+                "a buffer of {} MB in the card's memory for the CPU's later changes{}",
+                total >> 20,
+                self.memory_text()
+            );
             let (buffer, _) = gpu::buffer(
                 &self.device,
                 D3D12_HEAP_TYPE_DEFAULT,
                 total,
                 D3D12_RESOURCE_FLAG_NONE,
-            )?;
+            )
+            .with_context(|| {
+                format!("a buffer of {} MB for the CPU's later changes", total >> 20)
+            })?;
+            if self.breadcrumbs {
+                // SAFETY: a live resource.
+                let _ = unsafe {
+                    buffer.SetName(&windows::core::HSTRING::from("replay later CPU changes"))
+                };
+            }
             self.deltas = Some(buffer.clone());
-            self.upload(&later, &file, |_, list, parts, staging| {
-                for ((to, _), len, at) in parts {
+            self.upload("load: later CPU changes", &later, &file, |player, list, parts, staging| {
+                for ((to, d), len, at) in parts {
+                    player.op(|| format!("CPU changes of buffer {} for later, {len} bytes", d.res));
                     // SAFETY: an open list; live buffers.
                     unsafe { list.CopyBufferRegion(&buffer, *to, staging, *at, *len) };
                 }
@@ -1907,6 +2310,11 @@ impl Player {
             };
             match (result, made) {
                 (Ok(()), Some(m)) => {
+                    if self.breadcrumbs {
+                        let name = format!("copy of resource {id} to restore from");
+                        // SAFETY: a live resource.
+                        let _ = unsafe { m.SetName(&windows::core::HSTRING::from(name)) };
+                    }
                     total += size;
                     in_pc += if pc { size } else { 0 };
                     self.masters.push((id, m));
@@ -1924,12 +2332,14 @@ impl Player {
         );
         // Filled now: the resources are as at the frame's start. Masters
         // stay in the copy-source state (buffers decay).
-        let (masters, objects, start) = (&self.masters, &self.objects, &self.start);
-        for some in masters.chunks(256) {
+        let masters = std::mem::take(&mut self.masters);
+        let count = masters.len().div_ceil(256);
+        let mut result = Ok(());
+        for (n, some) in masters.chunks(256).enumerate() {
             let (mut before, mut after) = (Vec::new(), Vec::new());
             for (id, m) in some {
-                let Some(state) = start.get(id) else { continue };
-                let o = &objects[id];
+                let Some(state) = self.start.get(id) else { continue };
+                let o = &self.objects[id];
                 let to: Vec<u32> = state
                     .iter()
                     .map(|&s| if s & COPY_SOURCE != 0 { s } else { COPY_SOURCE })
@@ -1939,18 +2349,33 @@ impl Player {
                 before.push(gpu::transition(m, ALL, COMMON, COPY_DEST));
                 after.push(gpu::transition(m, ALL, COPY_DEST, COPY_SOURCE));
             }
-            self.worker.run(|list| {
+            let label = format!("load: copies to restore from {n} of {count}");
+            // (`barriers` makes a call of each thousand.)
+            let calls = |all: &[D3D12_RESOURCE_BARRIER]| all.len().div_ceil(1000);
+            let sent = self.run_named(&label, |player, list| {
                 // SAFETY: an open list; live resources of one size.
                 unsafe {
+                    for _ in 0..calls(&before) {
+                        player.op(|| "barriers to copy from".into());
+                    }
                     barriers(list, &before);
                     for (id, m) in some {
-                        list.CopyResource(m, &objects[id].res);
+                        player.op(|| format!("a copy of resource {id} to restore it from"));
+                        list.CopyResource(m, &player.objects[id].res);
+                    }
+                    for _ in 0..calls(&after) {
+                        player.op(|| "barriers back".into());
                     }
                     barriers(list, &after);
                 }
-            })?;
+            });
+            if sent.is_err() {
+                result = sent;
+                break;
+            }
         }
-        Ok(())
+        self.masters = masters;
+        result
     }
 
     /// The card's memory budget and use, and the use of the PC's memory, in
@@ -2361,11 +2786,19 @@ impl Player {
         )?;
         let mut next = 0u32;
         let mut steps = Vec::new();
+        // Names the breadcrumbs give the lists by.
+        let name = |list: &ID3D12GraphicsCommandList, label: &str| {
+            // SAFETY: a live list.
+            let _ = unsafe { list.SetName(&windows::core::HSTRING::from(label)) };
+        };
+        let mut place = 0;
         for (i, lists) in submits.iter().enumerate() {
             let parts = self.delta_parts.get(i).filter(|p| !p.is_empty());
             let delta = match (parts, &self.deltas) {
                 (Some(parts), Some(from)) => {
                     let open = self.open(&heap, &mut next)?;
+                    let label = format!("frame: the CPU's changes before submission {i}");
+                    name(&open.1, &label);
                     // SAFETY: an open list; live buffers.
                     unsafe {
                         let mut seen = HashSet::new();
@@ -2379,12 +2812,18 @@ impl Player {
                                 merges.push((d.res, d.at, *at, d.len));
                                 continue;
                             }
+                            self.op(|| {
+                                format!("CPU changes of buffer {}: {} bytes at {}", d.res, d.len, d.at)
+                            });
                             open.1.CopyBufferRegion(&ob.res, d.at, from, *at, d.len);
                             if seen.insert(d.res) {
                                 // Back to the common state by itself, for
                                 // lists in the same submission.
                                 after.push(gpu::transition(&ob.res, ALL, COPY_DEST, COMMON));
                             }
+                        }
+                        for _ in 0..after.len().div_ceil(1000) {
+                            self.op(|| "barriers of the changed buffers to the common state".into());
                         }
                         barriers(&open.1, &after);
                         if !merges.is_empty() {
@@ -2393,6 +2832,7 @@ impl Player {
                             self.wait_for_all(&open.1);
                         }
                     }
+                    self.keep_ops(&label);
                     Some(self.close(open, &heap, &mut next, Vec::new())?)
                 }
                 _ => None,
@@ -2400,6 +2840,8 @@ impl Player {
             let mut built = Vec::new();
             for cmds in lists {
                 let open = self.open(&heap, &mut next)?;
+                name(&open.1, &format!("frame: list {place} (submission {i})"));
+                place += 1;
                 let stamps = self.translate(
                     &open.1,
                     cmds,

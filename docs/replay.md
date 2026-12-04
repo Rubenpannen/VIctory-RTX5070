@@ -75,8 +75,21 @@ with the presented one.
 | `--no-restore` | leaves what a loop changed, and makes no copies to restore from (of a capture that does not fit in the card's memory with them) |
 | `--pace <ms>` | a wait after each submission sent: the card stands idle between them, as in a game that prepares the next one |
 | `--awake` | keeps the card's clocks up, as a run does |
-| `--breadcrumbs` | the system's breadcrumbs (`VICTORY_D3D12_DRED=light`) |
-| `--debug-layer` | D3D12's debug layer; its errors in the report |
+| `--breadcrumbs` | the system's breadcrumbs and page faults (`VICTORY_D3D12_DRED=light`): where the card stopped when it is lost (below); the load's lists get smaller and are waited for one by one |
+| `--debug-layer` | D3D12's debug layer; its errors in the report, and those of each list of the load in the log as it is sent |
+
+Loading logs each step as it starts and ends (resources, pipelines,
+descriptors, contents, copies to restore from) with the card's memory then,
+and each list of the contents. When the card is lost (DXGI 0x887A0006, "device
+hung"), the error names the step and the list it was found at, and says what
+the system kept: whether a page fault was recorded and in which allocation and
+buffer, the debug layer's errors, and the card's memory. With `--breadcrumbs`
+it also names the list that stopped midway and its command: the resource and
+subresource of a barrier or copy of the load (resources are named `resource
+<id>` for the page fault's allocations), or the copy of the CPU's changes
+before a submission; the frame's lists are named `frame: list <n>`. Every
+loss resets the card, so start with `--loops 1 --no-restore --until 0:0
+--breadcrumbs --debug-layer` to see whether the load is where it goes.
 
 Use the median of several loops; the first is slower. An experiment that
 leaves out waits or work can draw another picture and, with wild data, lose
@@ -151,6 +164,9 @@ The `--diverge` family runs the recorded copies without the merge.
   the replay (64 MB for two million views).
 - Upload heaps become custom write-combined ones in the replay, as the card
   writes what the CPU wrote.
+- Heaps and resources are made resident in the replay, also those the runtime
+  made not resident to make resident itself (`VICTORY_WAIT_RESIDENT`): copied
+  as they were, they hung the card at the load's first copy.
 - What the CPU changes in memory both see is taken before each submission, by
   pages of 4 KiB, of what that submission reads of it (all of a buffer that a
   descriptor names). Pages the card wrote there are part of it: they count as

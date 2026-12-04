@@ -17,6 +17,9 @@ pub(super) struct Worker {
     value: u64,
     /// Allocator, list, and the fence value its last run ends with.
     lists: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, u64)>,
+    /// The name the next lists sent get (empty: none), which the system's
+    /// breadcrumbs name them by after the card is lost.
+    pub(super) label: String,
 }
 
 // SAFETY: D3D12 objects are free-threaded; a worker is used by one thread
@@ -43,6 +46,7 @@ impl Worker {
                 event: CreateEventW(None, false, false, None)?,
                 value: 0,
                 lists: Vec::new(),
+                label: String::new(),
             })
         }
     }
@@ -74,6 +78,9 @@ impl Worker {
             list.Reset(&*allocator, None)?;
             record(list);
             list.Close()?;
+            if !self.label.is_empty() {
+                let _ = list.SetName(&windows::core::HSTRING::from(self.label.as_str()));
+            }
             self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
             self.value += 1;
             *last = self.value;
@@ -106,6 +113,155 @@ impl Worker {
         let value = self.send(record)?;
         self.wait(value)
     }
+}
+
+/// What the system kept of a lost device: why it went, the page fault it
+/// recorded with the allocations the address lies in (by the names objects
+/// were given), and each list that had not finished, by name, with the
+/// command it stopped at; and the faulting address. `None` while the device
+/// lives. `ops` says what a command of a list is of, by the list's name and
+/// the command's place in it. Page faults and breadcrumbs are only kept with
+/// device-removed data turned on before the device was made
+/// (`victory replay --breadcrumbs`). The runtime's own report is
+/// `crate::host`'s "device-removed data"; this one reads the plain outputs,
+/// as that one does (the extended ones came back empty on this host).
+pub(super) fn removal_report(
+    device: &ID3D12Device,
+    ops: &dyn Fn(&str, usize) -> Option<String>,
+) -> Option<(String, Option<u64>)> {
+    // SAFETY: a plain query.
+    let reason = unsafe { device.GetDeviceRemovedReason() }.err()?;
+    let mut text = format!("the card was lost ({reason})");
+    let Ok(dred) = device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
+        text.push_str("; no device-removed data on this system");
+        return Some((text, None));
+    };
+    let mut fault = None;
+    // SAFETY: the outputs are the runtime's, valid while the device lives;
+    // nodes are walked as linked, histories have their counts.
+    unsafe {
+        match dred.GetPageFaultAllocationOutput1() {
+            Ok(f) if f.PageFaultVA != 0 => {
+                fault = Some(f.PageFaultVA);
+                text.push_str(&format!("; page fault at {:#x}", f.PageFaultVA));
+                for (what, head) in [
+                    ("in", f.pHeadExistingAllocationNode),
+                    ("in freed", f.pHeadRecentFreedAllocationNode),
+                ] {
+                    let mut names = Vec::new();
+                    let mut node = head;
+                    while let Some(n) = node.as_ref()
+                        && names.len() < 8
+                    {
+                        let name = if n.ObjectNameW.is_null() {
+                            "unnamed".to_owned()
+                        } else {
+                            n.ObjectNameW.to_string().unwrap_or_default()
+                        };
+                        names.push(format!("{name} (type {})", n.AllocationType.0));
+                        node = n.pNext;
+                    }
+                    if !names.is_empty() {
+                        text.push_str(&format!("; {what} {names:?}"));
+                    }
+                }
+            }
+            Ok(_) => text.push_str(
+                "; no page fault recorded (a hang the driver reset, or a fault of another kind)",
+            ),
+            Err(e) => text.push_str(&format!(
+                "; no page-fault data ({e}): run with --breadcrumbs for it"
+            )),
+        }
+        let crumbs = match dred.GetAutoBreadcrumbsOutput() {
+            Ok(c) => c,
+            Err(e) => {
+                text.push_str(&format!(
+                    "; no breadcrumbs ({e}): run with --breadcrumbs for them"
+                ));
+                return Some((text, fault));
+            }
+        };
+        let (mut finished, mut last_finished) = (0, Vec::new());
+        let mut stopped = Vec::new();
+        let mut node = crumbs.pHeadAutoBreadcrumbNode;
+        while let Some(p) = node.as_ref() {
+            node = p.pNext;
+            let name = if !p.pCommandListDebugNameW.is_null() {
+                p.pCommandListDebugNameW.to_string().unwrap_or_default()
+            } else if !p.pCommandListDebugNameA.is_null() {
+                std::ffi::CStr::from_ptr(p.pCommandListDebugNameA.cast())
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                "unnamed".to_owned()
+            };
+            let done = p.pLastBreadcrumbValue.as_ref().copied().unwrap_or(0);
+            let count = p.BreadcrumbCount;
+            if done >= count || p.pCommandHistory.is_null() {
+                finished += 1;
+                last_finished.push(name);
+                if last_finished.len() > 3 {
+                    last_finished.remove(0);
+                }
+                continue;
+            }
+            let history = std::slice::from_raw_parts(p.pCommandHistory, count as usize);
+            let at = done as usize;
+            let mut line = format!(
+                "list \"{name}\": {done} of {count} commands done; stopped at command {at} ({})",
+                op_name(history[at])
+            );
+            if let Some(what) = ops(&name, at) {
+                line.push_str(&format!(": {what}"));
+            }
+            // The ones just before, which may still have been running.
+            for i in at.saturating_sub(2)..at {
+                if let Some(what) = ops(&name, i) {
+                    line.push_str(&format!("; before it, command {i} ({}): {what}", op_name(history[i])));
+                }
+            }
+            stopped.push(line);
+        }
+        text.push_str(&format!(
+            "; breadcrumbs: {finished} lists finished (the last {last_finished:?})"
+        ));
+        if stopped.is_empty() {
+            text.push_str(", none stopped midway");
+        }
+        for line in stopped {
+            text.push_str("; ");
+            text.push_str(&line);
+        }
+    }
+    Some((text, fault))
+}
+
+/// A breadcrumb's command, by the name of its call.
+fn op_name(op: D3D12_AUTO_BREADCRUMB_OP) -> String {
+    let name = match op {
+        D3D12_AUTO_BREADCRUMB_OP_SETMARKER => "SetMarker",
+        D3D12_AUTO_BREADCRUMB_OP_BEGINEVENT => "BeginEvent",
+        D3D12_AUTO_BREADCRUMB_OP_ENDEVENT => "EndEvent",
+        D3D12_AUTO_BREADCRUMB_OP_DRAWINSTANCED => "DrawInstanced",
+        D3D12_AUTO_BREADCRUMB_OP_DRAWINDEXEDINSTANCED => "DrawIndexedInstanced",
+        D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT => "ExecuteIndirect",
+        D3D12_AUTO_BREADCRUMB_OP_DISPATCH => "Dispatch",
+        D3D12_AUTO_BREADCRUMB_OP_COPYBUFFERREGION => "CopyBufferRegion",
+        D3D12_AUTO_BREADCRUMB_OP_COPYTEXTUREREGION => "CopyTextureRegion",
+        D3D12_AUTO_BREADCRUMB_OP_COPYRESOURCE => "CopyResource",
+        D3D12_AUTO_BREADCRUMB_OP_RESOLVESUBRESOURCE => "ResolveSubresource",
+        D3D12_AUTO_BREADCRUMB_OP_CLEARRENDERTARGETVIEW => "ClearRenderTargetView",
+        D3D12_AUTO_BREADCRUMB_OP_CLEARUNORDEREDACCESSVIEW => "ClearUnorderedAccessView",
+        D3D12_AUTO_BREADCRUMB_OP_CLEARDEPTHSTENCILVIEW => "ClearDepthStencilView",
+        D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER => "ResourceBarrier",
+        D3D12_AUTO_BREADCRUMB_OP_RESOLVEQUERYDATA => "ResolveQueryData",
+        D3D12_AUTO_BREADCRUMB_OP_WRITEBUFFERIMMEDIATE => "WriteBufferImmediate",
+        D3D12_AUTO_BREADCRUMB_OP_DISPATCHMESH => "DispatchMesh",
+        D3D12_AUTO_BREADCRUMB_OP_BARRIER => "Barrier",
+        _ => return format!("op {}", op.0),
+    };
+    name.to_owned()
 }
 
 pub(super) fn buffer_desc(size: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_DESC {
