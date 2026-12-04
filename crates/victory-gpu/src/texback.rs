@@ -354,8 +354,26 @@ fn write(landing: &Landing) {
         let from = footprint.Offset as usize;
         let linear = &landing.data[from..from + pitch * rows as usize * f.Depth as usize];
         if let Err(e) = landing.layout.tile(&mut tiled, mip, slice, linear, pitch, pitch * rows as usize) {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled"));
+            // Counted, not said once: a texture that never lands is one the
+            // title's CPU keeps reading stale, after every list that writes
+            // it. (From foxhound c040802, readmet3xt-lab, after VIctory-xmem
+            // 9f573f8e, lobomfz.)
+            static UNTILED: AtomicU64 = AtomicU64::new(0);
+            let failed = UNTILED.fetch_add(1, Ordering::Relaxed) + 1;
+            if failed.is_power_of_two() {
+                let d = &landing.layout.desc;
+                tracing::warn!(
+                    ?e,
+                    failed,
+                    mip,
+                    slice,
+                    swizzle = d.swizzle.0,
+                    width = d.width,
+                    height = d.height,
+                    element_bytes = d.element_bytes,
+                    "a texture copied back could not be tiled; title memory keeps what it had"
+                );
+            }
             return;
         }
     }

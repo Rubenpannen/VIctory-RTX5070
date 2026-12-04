@@ -775,6 +775,114 @@ const RECHECK_FRAMES: [u64; 5] = [4, 12, 40, 120, 400];
 /// writes would open a guard.
 const SLOT_GUARD_FROM: u8 = 1;
 
+/// The look count of a slot a look found changed with nothing told of it
+/// ([`painted_every`]): looked at again every so many frames for good, not
+/// by [`RECHECK_FRAMES`]. (From sixmoon 19051eb and 50a6f3e, srmoon.)
+const PAINTED: u8 = u8::MAX;
+
+/// How many frames apart a texture picked by index is looked at, once its
+/// lively looks are over (`recheck_lively`), after a look found it changed
+/// with nothing to tell of it (`VICTORY_PAINTED_EVERY=<frames>`, at most
+/// 120; 4 when unset; `0`: as before, by [`RECHECK_FRAMES`] from the start,
+/// and no more after the last).
+///
+/// Such a texture is one the title paints through another view of its
+/// pages: its looks spaced out again after each change found, and after
+/// the last found it as it was it was not looked at again until its slot
+/// was written. A door's keypad (a small texture the title paints as keys
+/// are pressed) kept the digits of its first seconds, the ones typed later
+/// never shown. A look reads 48 KiB at most. (From sixmoon 50a6f3e,
+/// srmoon, where it is on since 4 December 2026.)
+fn painted_every() -> u64 {
+    static EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| {
+        std::env::var("VICTORY_PAINTED_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(4).min(120)
+    })
+}
+
+/// The look count of a small texture whose pages the title also shows at
+/// other addresses, looked at again every [`WATCH_EVERY`] frames for good
+/// once [`RECHECK_FRAMES`] are done ([`watched_for_good`]).
+const WATCHED: u8 = u8::MAX - 1;
+
+/// Frames between the looks at a [`WATCHED`] texture: a key typed on a
+/// keypad shows within half a second at 30 frames a second.
+const WATCH_EVERY: u64 = 15;
+
+/// The largest texture [`watched_for_good`] keeps looking at (the look
+/// reads all of it): the painted ones of a keypad were 512 and 768 bytes.
+const WATCH_MOST_BYTES: u64 = 64 << 10;
+
+/// Whether a texture whose looks of [`RECHECK_FRAMES`] all found it as it
+/// was is still looked at, every [`WATCH_EVERY`] frames: a small one whose
+/// pages the title also shows at other addresses, the way it paints a
+/// texture with nothing to tell of it. One painted only after the
+/// schedule's last look (in sixmoon's run, 576 frames, about 20 seconds,
+/// after its upload) was shown as it was for good: the digits typed on a
+/// door's keypad after that long never appeared.
+/// `VICTORY_WATCH_PAINTABLE=0`: no more looks after the last, as before.
+/// (From sixmoon 50a6f3e, srmoon.)
+fn watched_for_good(at: u64, len: u64) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WATCH_PAINTABLE").is_none_or(|v| v != "0"))
+        && len <= WATCH_MOST_BYTES
+        && !crate::inplace::shown_elsewhere(at as usize & !0xffff, (at + len) as usize).is_empty()
+}
+
+/// The wait and look count of the next look at a texture a look found as it
+/// was, with `looks` the count that look had: `None` for no more looks.
+/// `every`: [`painted_every`].
+fn next_look(looks: u8, every: u64, watched: impl FnOnce() -> bool) -> Option<(u64, u8)> {
+    if looks == PAINTED && every > 0 {
+        Some((every, PAINTED))
+    } else if looks == WATCHED {
+        Some((WATCH_EVERY, WATCHED))
+    } else {
+        RECHECK_FRAMES
+            .get(usize::from(looks) + 1)
+            .map(|&wait| (wait, looks + 1))
+            .or_else(|| watched().then_some((WATCH_EVERY, WATCHED)))
+    }
+}
+
+/// The memory (start addresses) of textures a look found painted, with
+/// [`painted_every`]: one uploaded there again starts at that pace, under
+/// whatever slot, and not by [`RECHECK_FRAMES`]. The mark is a slot's, and a
+/// slot written again lost it. At most [`PAINTED_AT_MOST`] addresses (then
+/// the set starts anew); memory used again for another texture costs that
+/// one a look every few frames. (From sixmoon 19051eb, srmoon.)
+static PAINTED_AT: std::sync::Mutex<Option<std::collections::HashSet<u64>>> = std::sync::Mutex::new(None);
+
+const PAINTED_AT_MOST: usize = 4096;
+
+/// `at` holds a texture a look found painted ([`PAINTED_AT`]).
+fn painted_at(at: u64) {
+    let mut set = PAINTED_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let set = set.get_or_insert_with(Default::default);
+    if set.len() >= PAINTED_AT_MOST {
+        set.clear();
+    }
+    set.insert(at);
+    PAINTED_ANY.store(true, Ordering::Relaxed);
+}
+
+/// Whether [`PAINTED_AT`] was ever given an address: until then an upload
+/// does not take its lock.
+static PAINTED_ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The look count of an upload's first look: [`PAINTED`] for memory found
+/// painted before ([`PAINTED_AT`]), else `looks`.
+fn first_look(at: u64, looks: u8) -> u8 {
+    if painted_every() > 0
+        && PAINTED_ANY.load(Ordering::Relaxed)
+        && PAINTED_AT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|set| set.contains(&at))
+    {
+        PAINTED
+    } else {
+        looks
+    }
+}
+
 /// Looks at uploaded textures picked by index that found the memory as it
 /// was, and that found it changed (uploaded again), since the start.
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -2882,6 +2990,8 @@ impl State {
             // while (`recheck_lively`).
             let mut again_in = RECHECK_FRAMES[0];
             let mut lively = 0;
+            // The look count the upload's looks start from ([`PAINTED`]).
+            let mut looks_next = 0;
             // What the queue knew of it when the slots due were taken, while
             // its marks say it holds the write handed out still; else (or with
             // `VICTORY_QUEUE_BATCH=0`) asked now. (From VIctory-NVIDIA
@@ -2905,7 +3015,9 @@ impl State {
                     // looks go on as before. (What was written between the
                     // look above and the guard is found by one more look, in
                     // the next frame.)
-                    if looks >= SLOT_GUARD_FROM
+                    // (Not one the title paints or may paint through other
+                    // addresses of its pages: a guard here sees none of that.)
+                    if (SLOT_GUARD_FROM..WATCHED).contains(&looks)
                         && crate::watch::slot_guards()
                         && timed(0, || crate::watch::slot_guard(at as usize, len as usize))
                     {
@@ -2918,8 +3030,11 @@ impl State {
                         tells.tell(index, write, told);
                         continue;
                     }
-                    tells.tell(index, write, match RECHECK_FRAMES.get(usize::from(looks) + 1) {
-                        Some(wait) => Told::Recheck(frame + wait, (at, len), print, looks + 1, uploaded, 0),
+                    // After the schedule's last look: no more, but for a texture
+                    // found painted or one the title may paint (`painted_every`,
+                    // `watched_for_good`).
+                    tells.tell(index, write, match next_look(looks, painted_every(), || watched_for_good(at, len)) {
+                        Some((wait, looks)) => Told::Recheck(frame + wait, (at, len), print, looks, uploaded, 0),
                         None => Told::Done(None),
                     });
                     continue;
@@ -2928,6 +3043,10 @@ impl State {
                     again_in = 1;
                 }
                 lively = recheck_lively();
+                if painted_every() > 0 {
+                    looks_next = PAINTED;
+                    painted_at(at);
+                }
                 let n = HEAP_TEXTURES_RECHECKED[1].fetch_add(1, Ordering::Relaxed);
                 if n < 200 || n.is_multiple_of(1000) {
                     // Whether its pages are the title's at other addresses
@@ -3181,7 +3300,9 @@ impl State {
                     memory.map(|(at, len)| (at, len, crate::texture::fingerprint(at, len)))
                 });
                 tells.tell(index, write, match memory {
-                    Some((at, len, print)) => Told::Recheck(frame + again_in, (at, len), print, 0, frame, lively),
+                    Some((at, len, print)) => {
+                        Told::Recheck(frame + again_in, (at, len), print, first_look(at, looks_next), frame, lively)
+                    }
                     None => Told::Done(again),
                 });
                 continue;
@@ -3315,7 +3436,9 @@ impl State {
             HEAP_TEXTURES.fetch_add(1, Ordering::Relaxed);
             tells.tell(index, write, match memory {
                 // Whole and uploaded: looked at again (see above).
-                Some((at, len, print)) => Told::Recheck(frame + again_in, (at, len), print, 0, frame, lively),
+                Some((at, len, print)) => {
+                    Told::Recheck(frame + again_in, (at, len), print, first_look(at, looks_next), frame, lively)
+                }
                 None => Told::Done(again),
             });
         }
@@ -5631,6 +5754,22 @@ fn depth_like(d: &D3D12_RESOURCE_DESC) -> bool {
 #[cfg(test)]
 mod tests {
     use super::staging_budget_per_frame;
+    use super::{PAINTED, RECHECK_FRAMES, WATCH_EVERY, WATCHED, next_look};
+
+    /// Through the schedule whatever the texture's pages; after its last
+    /// look, on for good where the title may paint it; one found painted
+    /// at its own pace. (Sixmoon's test of 50a6f3e.)
+    #[test]
+    fn a_texture_the_title_may_paint_is_looked_at_after_the_schedule_ends() {
+        assert_eq!(next_look(0, 4, || unreachable!()), Some((RECHECK_FRAMES[1], 1)));
+        let last = (RECHECK_FRAMES.len() - 1) as u8;
+        assert_eq!(next_look(last, 4, || true), Some((WATCH_EVERY, WATCHED)));
+        assert_eq!(next_look(last, 4, || false), None);
+        assert_eq!(next_look(WATCHED, 4, || unreachable!()), Some((WATCH_EVERY, WATCHED)));
+        assert_eq!(next_look(PAINTED, 4, || unreachable!()), Some((4, PAINTED)));
+        // `VICTORY_PAINTED_EVERY=0`: no pace of its own, and past the schedule.
+        assert_eq!(next_look(PAINTED, 0, || false), None);
+    }
 
     #[test]
     fn a_frames_pass_runs_share_the_texspk_cap() {
