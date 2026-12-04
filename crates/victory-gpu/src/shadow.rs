@@ -1592,18 +1592,75 @@ fn snapshots_kept() -> usize {
     *MOST.get_or_init(|| std::env::var("VICTORY_SNAPSHOT_POOL").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1024))
 }
 
+/// The bytes the snapshot pool keeps: 512 MiB, 128 MiB on a PC of 32 GiB or
+/// less (`residency::limited_host_ram`, only with `VICTORY_RESIDENCY=1`), 16
+/// MiB when commit is close to running out (`residency::commit_close`; not
+/// merely under "host memory pressure", which a 32 GB PC is in for all of
+/// play, while without the pool fresh buffers cost 11 % of the submitting
+/// thread) and none when it is critically short; `VICTORY_SNAPSHOT_POOL_MB`
+/// sets the first two. Without `VICTORY_RESIDENCY=1` and the size unset,
+/// 512 MiB as before.
+/// (From foxhound 1f04254, readmet3xt-lab, after MiniVI 7c3b0ea63, Androtim.)
+fn snapshot_pool_bytes(limited_ram: bool, pressured: bool, critical: bool, asked_mb: Option<u64>) -> usize {
+    if critical {
+        return 0;
+    }
+    let usual = match asked_mb {
+        Some(mb) => usize::try_from(mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX),
+        None if limited_ram => 128 << 20,
+        None => 512 << 20,
+    };
+    if pressured { usual.min(16 << 20) } else { usual }
+}
+
+/// [`snapshot_pool_bytes`] now.
+fn snapshot_pool_cap() -> usize {
+    static ASKED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let asked =
+        *ASKED.get_or_init(|| std::env::var("VICTORY_SNAPSHOT_POOL_MB").ok().and_then(|v| v.trim().parse().ok()));
+    snapshot_pool_bytes(
+        crate::residency::limited_host_ram(),
+        crate::residency::commit_close(),
+        crate::residency::critical_commit(),
+        asked,
+    )
+}
+
+/// The snapshot pool down to [`snapshot_pool_cap`], with the host sweep
+/// under memory pressure: the largest kept, as [`give_back`] keeps them.
+/// (From foxhound 1f04254, readmet3xt-lab.)
+pub(crate) fn trim_snapshot_pool() {
+    let cap = snapshot_pool_cap();
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut kept, mut total) = (0, 0usize);
+    for v in pool.iter() {
+        total = total.saturating_add(v.capacity());
+        if total > cap {
+            break;
+        }
+        kept += 1;
+    }
+    // (Given back to the kernel without the lock.)
+    let gone = pool.split_off(kept);
+    drop(pool);
+    drop(gone);
+}
+
 /// Returns a snapshot buffer to the pool: at most [`snapshots_kept`] kept,
-/// the largest, and of those the largest one and the next ones up to `KEPT`
-/// bytes in all.
+/// the largest, and of those the largest one and the next ones up to
+/// [`snapshot_pool_cap`] bytes in all (none when that is 0).
 fn give_back(v: Vec<u8>) {
-    const KEPT: usize = 512 << 20;
+    let cap = snapshot_pool_cap();
+    if cap == 0 {
+        return;
+    }
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     pool.push(v);
     pool.sort_by_key(|v| std::cmp::Reverse(v.capacity()));
     let (mut kept, mut total) = (0, 0usize);
     for v in pool.iter().take(snapshots_kept()) {
         total = total.saturating_add(v.capacity());
-        if kept > 0 && total > KEPT {
+        if kept > 0 && total > cap {
             break;
         }
         kept += 1;
@@ -3708,6 +3765,24 @@ fn window_victims(entries: &[(u64, u64, usize)], keep: u64) -> Vec<usize> {
     out
 }
 
+/// How long a window nothing asked for is kept at most, in milliseconds
+/// (`VICTORY_CARD_WINDOW_IDLE_MS`, at least 2,000; unset: as the PC's free
+/// memory says, up to minutes). Each byte of one in the card's memory is video
+/// memory and as much of the PC's commit: another port of this layer held
+/// about 1 GB of windows not asked for in a minute, and let them go after 30
+/// s with the frame rate the same. After VIctory-Belobug-AMD 2dc89daf
+/// (eikkapine). Not measured on this fork.
+/// (From foxhound 6462865, readmet3xt-lab.)
+fn card_window_idle_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("VICTORY_CARD_WINDOW_IDLE_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|ms| ms.max(2_000))
+    })
+}
+
 /// Kept between sweeps so one sample near a watermark does not toggle the
 /// policy on the next submission.
 static WINDOW_BAND: std::sync::Mutex<crate::host::RamBand> =
@@ -3731,6 +3806,9 @@ pub(crate) fn let_go_idle() {
     const IDLE_FRAMES: u64 = 4;
     let budget = window_budget();
     let mut idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+    if let Some(most) = card_window_idle_ms() {
+        idle_ms = idle_ms.min(most);
+    }
     let mut keep = u64::MAX;
     if let Some(bytes) = budget
         && let Some((working, private, free, commit, total, limit)) = crate::host::ram_sample()
@@ -7156,5 +7234,23 @@ mod wide_chunk_tests {
             });
             assert!(worked.iter().all(|w| w.load(Ordering::Relaxed) == 1), "n {n}, single {single}, chunk {chunk}");
         }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_pool_tests {
+    use super::snapshot_pool_bytes;
+
+    /// 512 MiB, 128 on a smaller PC, 16 with commit close to running out, none
+    /// at critical commit; the switch sets the usual size. (From foxhound
+    /// 1f04254, readmet3xt-lab.)
+    #[test]
+    fn the_snapshot_pool_shrinks_with_the_pc_and_its_pressure() {
+        assert_eq!(snapshot_pool_bytes(false, false, false, None), 512 << 20);
+        assert_eq!(snapshot_pool_bytes(true, false, false, None), 128 << 20);
+        assert_eq!(snapshot_pool_bytes(true, true, false, None), 16 << 20);
+        assert_eq!(snapshot_pool_bytes(false, true, true, None), 0);
+        assert_eq!(snapshot_pool_bytes(true, false, false, Some(64)), 64 << 20);
+        assert_eq!(snapshot_pool_bytes(false, true, false, Some(8)), 8 << 20);
     }
 }

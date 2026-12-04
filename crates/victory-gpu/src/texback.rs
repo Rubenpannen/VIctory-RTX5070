@@ -431,6 +431,9 @@ fn write(landing: &Landing) {
     if !crate::host::read_into(at as *const u8, &mut tiled) {
         return;
     }
+    // (`VICTORY_TEXBACK_SAME=1`: what title memory holds now, to put only
+    // what differs from it.)
+    let title = same().then(|| tiled.clone());
     for (i, (footprint, &rows)) in landing.footprints.iter().zip(&landing.rows).enumerate() {
         let (mip, slice) = (i as u32 % landing.mips, i as u32 / landing.mips);
         let f = footprint.Footprint;
@@ -461,12 +464,57 @@ fn write(landing: &Landing) {
             return;
         }
     }
-    crate::host::copy_mapped(at as *mut u8, tiled.as_ptr(), size, true);
+    let (from, to) = title.as_deref().map_or((0, size), |title| changed_span(&tiled, title));
+    if to > from {
+        crate::host::copy_mapped((at + from) as *mut u8, tiled[from..].as_ptr(), to - from, true);
+    }
+    PUT.fetch_add((to - from) as u64, Ordering::Relaxed);
+    if to == from {
+        SAME.fetch_add(1, Ordering::Relaxed);
+    }
     spent(stat::TB_WORK, working);
     count(stat::TB_WRITTEN, 1);
     let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
     if copied == 1 || copied.is_multiple_of(128) {
-        tracing::info!(copied, bytes = size, "texture readback landed");
+        if same() {
+            let (put, unchanged) = (PUT.load(Ordering::Relaxed), SAME.load(Ordering::Relaxed));
+            tracing::info!(
+                copied,
+                bytes = size,
+                unchanged,
+                put_mb = put as f64 / 1e6,
+                "texture readback landed (VICTORY_TEXBACK_SAME=1)"
+            );
+        } else {
+            tracing::info!(copied, bytes = size, "texture readback landed");
+        }
+    }
+}
+
+/// Bytes put into title memory, and landings that put none
+/// (`VICTORY_TEXBACK_SAME=1`).
+static PUT: AtomicU64 = AtomicU64::new(0);
+static SAME: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a landing puts only the bytes from the first to the last that
+/// differs from title memory, and nothing when none does
+/// (`VICTORY_TEXBACK_SAME=1`; off by default: all of it, as before). A
+/// landing writes title memory, which the write watch then finds written,
+/// and every host copy over it is brought up to date again. Not measured on
+/// this fork apart from the rest of sixmoon's memory set (there: 37 to 29.7
+/// GB committed, 20.3 to 15.7 GB on the card, RTX 5090).
+/// (From sixmoon 8e9de74 / 7688f3f, srmoon, a VIctory-NVIDIA fork.)
+fn same() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_TEXBACK_SAME"))
+}
+
+/// From the first to past the last byte where `tiled` differs from `title`
+/// (of the same length); `(0, 0)` where none does.
+fn changed_span(tiled: &[u8], title: &[u8]) -> (usize, usize) {
+    match tiled.iter().zip(title).position(|(a, b)| a != b) {
+        Some(first) => (first, tiled.len() - tiled.iter().zip(title).rev().position(|(a, b)| a != b).unwrap_or(0)),
+        None => (0, 0),
     }
 }
 
@@ -520,6 +568,16 @@ fn writer() -> Option<&'static Writer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `VICTORY_TEXBACK_SAME=1` puts from the first to the last byte that
+    /// differs, nothing where none does.
+    #[test]
+    fn a_landing_puts_only_what_differs() {
+        assert_eq!(changed_span(&[1, 2, 3, 4], &[1, 2, 3, 4]), (0, 0));
+        assert_eq!(changed_span(&[1, 9, 3, 9], &[1, 2, 3, 4]), (1, 4));
+        assert_eq!(changed_span(&[9, 2, 3, 4], &[1, 2, 3, 4]), (0, 1));
+        assert_eq!(changed_span(&[], &[]), (0, 0));
+    }
 
     #[test]
     fn the_phone_photo_target_is_copied_back() {

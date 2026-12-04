@@ -131,6 +131,32 @@ pub(crate) fn card() -> Option<ID3D12Resource> {
     Some(made.0)
 }
 
+/// Buffers the CPU maps kept in store with commit close to running out.
+const SHARED_PRESSURE_FLOOR: usize = 64;
+
+/// Whether the store of buffers the CPU maps is cut and not filled again with
+/// commit close to running out (`VICTORY_AHEAD_PRESSURE=0`: not). That is only
+/// ever said with `VICTORY_RESIDENCY=1` (`crate::residency::commit_close`).
+/// (From foxhound 1f04254, readmet3xt-lab, after MiniVI 4c9282361, Androtim.)
+fn ahead_pressure() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_AHEAD_PRESSURE").is_none_or(|v| v != "0"))
+}
+
+fn should_refill_shared(shared: usize, want: usize, pressured: bool, critical: bool) -> bool {
+    !pressured && !critical && shared < want
+}
+
+fn shared_trim_len(len: usize, pressured: bool, critical: bool) -> usize {
+    if critical {
+        0
+    } else if pressured {
+        len.min(SHARED_PRESSURE_FLOOR)
+    } else {
+        len
+    }
+}
+
 fn fill() {
     {
         use windows_sys::Win32::System::Threading::{
@@ -155,7 +181,35 @@ fn fill() {
     let mut want = first();
     let mut said = false;
     loop {
-        let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner()).len();
+        // With commit close to running out the store of buffers the CPU maps
+        // is not filled again and is cut to [`SHARED_PRESSURE_FLOOR`], with
+        // commit critically short to none ([`ahead_pressure`]).
+        let (pressured, critical) = if ahead_pressure() {
+            (crate::residency::commit_close(), crate::residency::critical_commit())
+        } else {
+            (false, false)
+        };
+        let (shared, dropped) = {
+            let mut pool = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+            let target = shared_trim_len(pool.len(), pressured, critical);
+            let dropped: Vec<_> = if target < pool.len() { pool.drain(target..).collect() } else { Vec::new() };
+            (pool.len(), dropped)
+        };
+        if !dropped.is_empty() {
+            // (Said at the first and at powers of two; from foxhound c06ef76.)
+            static LET_GO: AtomicUsize = AtomicUsize::new(0);
+            let n = LET_GO.fetch_add(dropped.len(), Ordering::Relaxed) + dropped.len();
+            if (n - dropped.len()).checked_ilog2() != n.checked_ilog2() {
+                tracing::info!(
+                    now = dropped.len(),
+                    so_far = n,
+                    kept = shared,
+                    critical,
+                    "buffers made ahead let go: commit is close to running out (VICTORY_AHEAD_PRESSURE=0: not)"
+                );
+            }
+            drop(dropped);
+        }
         let card = CARD.lock().unwrap_or_else(|e| e.into_inner()).len();
         let card_wanted = CARD_WANTED.load(Ordering::Relaxed);
         // On the card only while it has room to spare: a store there must not take what
@@ -164,7 +218,8 @@ fn fill() {
             && host
                 .video_memory()
                 .is_none_or(|[budget, used, ..]| used + SIZE <= budget / 100 * 70);
-        let (more_shared, more_card) = (shared < want, card < want && card_room);
+        let (more_shared, more_card) =
+            (should_refill_shared(shared, want, pressured, critical), card < want && card_room);
         if !more_shared && !more_card {
             if !said && shared >= want && (card >= want || !card_room) && card_wanted {
                 said = true;
@@ -218,5 +273,20 @@ mod tests {
         assert_eq!(asked(Some("0")), 0);
         assert_eq!(asked(Some(" 512 ")), 512);
         assert_eq!(asked(Some("99999")), 16384);
+    }
+
+    /// The store of buffers the CPU maps is not filled with commit close to
+    /// running out, and cut to its floor (none when commit is critical).
+    /// (From foxhound 1f04254, readmet3xt-lab: MiniVI 4c9282361's test.)
+    #[test]
+    fn shared_refill_pauses_and_trims_under_host_pressure() {
+        assert!(should_refill_shared(10, 64, false, false));
+        assert!(!should_refill_shared(64, 64, false, false));
+        assert!(!should_refill_shared(10, 64, true, false));
+        assert!(!should_refill_shared(10, 64, false, true));
+        assert_eq!(shared_trim_len(1024, false, false), 1024);
+        assert_eq!(shared_trim_len(1024, true, false), SHARED_PRESSURE_FLOOR);
+        assert_eq!(shared_trim_len(32, true, false), 32);
+        assert_eq!(shared_trim_len(1024, false, true), 0);
     }
 }

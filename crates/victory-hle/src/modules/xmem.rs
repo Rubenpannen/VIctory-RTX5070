@@ -332,7 +332,42 @@ pub extern "system" fn XMemVirtualAlloc(
         victory_gpu::title_memory_write_combined(at as usize, size);
     }
     note_protection(asked, kind, flags, at as usize, size);
+    if !at.is_null() && kind & MEM_COMMIT != 0 {
+        TITLE_COMMITTED.fetch_add(size, Ordering::Relaxed);
+    }
     at
+}
+
+/// The title's own memory, for [`XMemGetWorkingSetStatistics`] with
+/// `VICTORY_XMEM_USED=title`: the physical pages it holds now (a count),
+/// and the bytes it committed through [`XMemVirtualAlloc`] since the start
+/// (frees not taken off: an upper bound; the title asks at its start only).
+/// (From foxhound 6d2937b, readmet3xt-lab.)
+static TITLE_PAGES: AtomicUsize = AtomicUsize::new(0);
+static TITLE_COMMITTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether [`XMemGetWorkingSetStatistics`] tells the title its own use
+/// (`VICTORY_XMEM_USED=title`; unset or anything else: all our process has
+/// committed, as before).
+///
+/// In foxhound's starts the title asked some sixteen times within its first
+/// frames and never again, and was told 8.5 to 8.7 GB used of a limit of
+/// 13.8 GB: the layer's own memory and the card's heaps (charged to commit
+/// whole) included. A title that sizes what it streams by that answer begins
+/// with little room. Told its own pages and commit instead (at most the
+/// process's), it is told what a console would. After victory-tapin 5244fd49
+/// and 3dba942c, whose figure on an 8 GB card was over budget for 155 of 272
+/// s before, 0 of 292 s after. Not measured on this fork.
+/// (From foxhound 6d2937b, readmet3xt-lab.)
+fn used_is_title() -> bool {
+    static ON: LazyLock<bool> =
+        LazyLock::new(|| std::env::var("VICTORY_XMEM_USED").is_ok_and(|v| v.trim() == "title"));
+    *ON
+}
+
+/// The title's own use as [`used_is_title`] counts it, at most `process`.
+fn title_own_use(pages: usize, committed: usize, process: usize) -> usize {
+    pages.saturating_mul(PAGE).saturating_add(committed).min(process)
 }
 
 /// What the title asks its memory to be (the console's protection, with the
@@ -680,6 +715,13 @@ impl Physical {
 struct Pages {
     next_page: usize,
     pages: HashMap<usize, Slice>,
+    /// Once numbers are given again ([`Pages::take`]): the free runs of
+    /// numbers below [`PAGE_LIMIT`], by their first, with their length in
+    /// numbers (a multiple of [`FRAMES`]). Made from `pages` once, then kept
+    /// by `take` and [`Pages::give_back`], where every page number of the
+    /// title's was sorted under the table's write lock at each allocation.
+    /// (From foxhound c06ef76, readmet3xt-lab.)
+    free: Option<BTreeMap<usize, usize>>,
 }
 
 /// The first page number given out; 0 stays unused.
@@ -695,7 +737,10 @@ impl Pages {
     fn take(&mut self, n: usize) -> Option<usize> {
         let len = n.checked_mul(FRAMES)?;
         let end = self.next_page.checked_add(len);
-        if let Some(end) = end.filter(|&end| end <= PAGE_LIMIT) {
+        // Once the free runs are kept, the numbers from `next_page` on are
+        // in them: given from there only, or a smaller ask could take them
+        // twice.
+        if let Some(end) = end.filter(|&end| end <= PAGE_LIMIT && self.free.is_none()) {
             let first = self.next_page;
             self.next_page = end;
             return Some(first);
@@ -704,24 +749,68 @@ impl Pages {
         REUSING.call_once(|| {
             tracing::info!("page numbers reach the title's 21 bits: freed ones given again");
         });
-        let mut used: Vec<usize> = self.pages.keys().copied().collect();
-        used.sort_unstable();
-        free_run(used, len)
+        let pages = &self.pages;
+        let free = self.free.get_or_insert_with(|| {
+            let mut used: Vec<usize> = pages.keys().copied().collect();
+            used.sort_unstable();
+            free_runs(used)
+        });
+        take_run(free, len)
+    }
+
+    /// Number `number` was freed: once numbers are given again, its run is
+    /// free ([`Pages::free`]), joined with the free runs beside it.
+    /// (From foxhound c06ef76, readmet3xt-lab.)
+    fn give_back(&mut self, number: usize) {
+        if let Some(free) = &mut self.free
+            && number < PAGE_LIMIT
+        {
+            give_run(free, number, FRAMES);
+        }
     }
 }
 
-/// The lowest `start` from [`FIRST_PAGE`] where `len` (a multiple of
-/// [`FRAMES`]) numbers up to [`PAGE_LIMIT`] are all outside `used`
-/// (sorted).
-fn free_run(used: impl IntoIterator<Item = usize>, len: usize) -> Option<usize> {
+/// The free runs (first, numbers) from [`FIRST_PAGE`] to [`PAGE_LIMIT`]
+/// between the numbers of `used` (sorted).
+/// (From foxhound c06ef76, readmet3xt-lab.)
+fn free_runs(used: impl IntoIterator<Item = usize>) -> BTreeMap<usize, usize> {
+    let mut runs = std::collections::BTreeMap::new();
     let mut start = FIRST_PAGE;
     for at in used.into_iter().chain([PAGE_LIMIT]) {
-        if at.checked_sub(start).is_some_and(|gap| gap >= len) {
-            return Some(start);
+        if at > start {
+            runs.insert(start, at - start);
         }
-        start = start.max(at.checked_add(FRAMES)?);
+        let Some(next) = at.checked_add(FRAMES) else { break };
+        start = start.max(next);
     }
-    None
+    runs
+}
+
+/// The lowest run of `free` that holds `len` numbers is cut from its start,
+/// which is returned; `None` if no run does.
+fn take_run(free: &mut BTreeMap<usize, usize>, len: usize) -> Option<usize> {
+    let (&start, &have) = free.iter().find(|&(_, &have)| have >= len)?;
+    free.remove(&start);
+    if have > len {
+        free.insert(start + len, have - len);
+    }
+    Some(start)
+}
+
+/// `len` numbers from `start` are free again: joined with the runs that end
+/// where it starts and start where it ends.
+fn give_run(free: &mut BTreeMap<usize, usize>, mut start: usize, mut len: usize) {
+    if let Some((&before, &n)) = free.range(..start).next_back()
+        && before + n == start
+    {
+        free.remove(&before);
+        start = before;
+        len += n;
+    }
+    if let Some(n) = free.remove(&(start + len)) {
+        len += n;
+    }
+    free.insert(start, len);
 }
 
 /// Where the title sees its pages: [`Physical::views`] the other way.
@@ -887,6 +976,7 @@ static PAGES: LazyLock<RwLock<Pages>> = LazyLock::new(|| {
         // Page numbers are opaque to titles.
         next_page: FIRST_PAGE,
         pages: HashMap::new(),
+        free: None,
     })
 });
 
@@ -967,6 +1057,7 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         };
         table.pages.insert(first + index * FRAMES, slice);
     }
+    TITLE_PAGES.fetch_add(n, Ordering::Relaxed);
     // Title memory is touched without our locks: a fault there may wait for
     // a mapping call, which takes them.
     drop(table);
@@ -991,8 +1082,16 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
     let numbers = unsafe { std::slice::from_raw_parts(pages, n) }.to_vec();
     let mut table = page_table_mut();
     // Dropped without the lock: the last page of a section unmaps its window.
-    let gone: Vec<Slice> = numbers.iter().filter_map(|number| table.pages.remove(number)).collect();
+    let gone: Vec<Slice> = numbers
+        .iter()
+        .filter_map(|&number| {
+            let slice = table.pages.remove(&number)?;
+            table.give_back(number);
+            Some(slice)
+        })
+        .collect();
     drop(table);
+    let _ = TITLE_PAGES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(gone.len())));
     drop(gone);
     1
 }
@@ -1730,9 +1829,15 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
     let (gpu_optimal, standard) = victory_gpu::console::current().title_memory();
+    let own = title_own_use(
+        TITLE_PAGES.load(Ordering::Relaxed),
+        TITLE_COMMITTED.load(Ordering::Relaxed),
+        counters.PagefileUsage,
+    );
     let stats = WorkingSet {
         title_limit: gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed),
-        title_used: counters.PagefileUsage,
+        // `VICTORY_XMEM_USED=title`: its own pages and commit ([`used_is_title`]).
+        title_used: if used_is_title() { own } else { counters.PagefileUsage },
         gpu_optimal_limit: gpu_optimal,
         ..Default::default()
     };
@@ -1742,8 +1847,8 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     // limit of 13.5 GB). A title that budgets its streaming from these two
     // figures believes it is far over its limit.
     // shortcut: the figure is not yet the title's own memory alone (its
-    // heaps and the pages it mapped); count those if this line shows the
-    // title asking.
+    // heaps and the pages it mapped) unless `VICTORY_XMEM_USED=title`, whose
+    // count of its commit does not take frees off.
     static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let asked = ASKED.fetch_add(1, Ordering::Relaxed);
     if asked.is_multiple_of(1024) {
@@ -1752,6 +1857,9 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
             which = _which,
             limit_mb = stats.title_limit >> 20,
             used_mb = stats.title_used >> 20,
+            process_mb = counters.PagefileUsage >> 20,
+            title_own_mb = own >> 20,
+            title = used_is_title(),
             "the title asks how much memory it uses"
         );
     }
@@ -1786,11 +1894,22 @@ pub extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
 extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u32) -> BOOL {
     const MEM_COALESCE_PLACEHOLDERS: u32 = 1;
     // Splitting and joining placeholders changes nothing they show.
-    if kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
+    let changes = kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0;
+    if changes {
         victory_gpu::title_memory_freed(address as usize, size);
     }
+    // What it takes away reads as zeros from now on, with no write-watch bit
+    // set: found before the call, told after it succeeded
+    // (`VICTORY_DECOMMIT_NOTED`). (From foxhound 2f43c76, readmet3xt-lab.)
+    let span = changes.then(|| victory_gpu::title_memory_freeing_span(address as usize, size)).flatten();
     // SAFETY: the title's own arguments.
-    unsafe { VirtualFree(address, size, kind) }
+    let freed = unsafe { VirtualFree(address, size, kind) };
+    if freed != 0
+        && let Some((start, end)) = span
+    {
+        victory_gpu::title_memory_decommitted(start, end);
+    }
+    freed
 }
 
 /// The title's own `VirtualProtect`: the write watch is told first
@@ -1957,6 +2076,7 @@ mod tests {
         let mut table = Pages {
             next_page: PAGE_LIMIT - 2 * FRAMES,
             pages: HashMap::new(),
+            free: None,
         };
         // The last numbers that fit, as before.
         assert_eq!(table.take(2), Some(PAGE_LIMIT - 2 * FRAMES));
@@ -1965,13 +2085,52 @@ mod tests {
         assert_eq!(table.take(3), Some(FIRST_PAGE));
         assert_eq!(table.take(usize::MAX), None);
         let f = |k: usize| FIRST_PAGE + k * FRAMES;
-        assert_eq!(free_run([f(0), f(1), f(3)], FRAMES), Some(f(2)));
-        assert_eq!(free_run([f(0), f(1), f(3)], 2 * FRAMES), Some(f(4)));
-        assert_eq!(free_run([], PAGE_LIMIT - FIRST_PAGE), Some(FIRST_PAGE));
-        assert_eq!(free_run([f(0)], PAGE_LIMIT - FIRST_PAGE), None);
-        assert_eq!(free_run([], PAGE_LIMIT - FIRST_PAGE + FRAMES), None);
-        let p = free_run([PAGE_LIMIT - FRAMES], FRAMES).unwrap();
+        // (No page of the table was there: what was given is free in its runs.)
+        assert_eq!(table.take(1), Some(f(3)));
+        let free_run = |used: &[usize], len: usize| take_run(&mut free_runs(used.iter().copied()), len);
+        assert_eq!(free_run(&[f(0), f(1), f(3)], FRAMES), Some(f(2)));
+        assert_eq!(free_run(&[f(0), f(1), f(3)], 2 * FRAMES), Some(f(4)));
+        assert_eq!(free_run(&[], PAGE_LIMIT - FIRST_PAGE), Some(FIRST_PAGE));
+        assert_eq!(free_run(&[f(0)], PAGE_LIMIT - FIRST_PAGE), None);
+        assert_eq!(free_run(&[], PAGE_LIMIT - FIRST_PAGE + FRAMES), None);
+        let p = free_run(&[PAGE_LIMIT - FRAMES], FRAMES).unwrap();
         assert_eq!((p >> 4 & 0x1f_ffff) << 4, p);
+
+        // Once the runs are kept, the numbers left after `next_page` are in
+        // them and are not given from there a second time.
+        let mut table = Pages {
+            next_page: PAGE_LIMIT - 4 * FRAMES,
+            pages: HashMap::new(),
+            free: None,
+        };
+        assert_eq!(table.take(8), Some(FIRST_PAGE));
+        assert_eq!(table.take(1), Some(f(8)));
+    }
+
+    /// The title's own use: its pages and commit, never more than the
+    /// process's. (From foxhound 6d2937b, readmet3xt-lab.)
+    #[test]
+    fn the_title_s_own_use_is_its_pages_and_commit_at_most_the_process_s() {
+        assert_eq!(title_own_use(16, 1 << 20, 1 << 30), 16 * PAGE + (1 << 20));
+        assert_eq!(title_own_use(1 << 20, 1 << 30, 1 << 30), 1 << 30);
+        assert_eq!(title_own_use(0, 0, 5), 0);
+    }
+
+    /// Freed numbers join the runs beside them, and the lowest run that
+    /// holds an ask is cut from its start. (From foxhound c06ef76,
+    /// readmet3xt-lab.)
+    #[test]
+    fn freed_page_numbers_join_their_neighbours() {
+        let f = |k: usize| FIRST_PAGE + k * FRAMES;
+        let mut free = free_runs([f(0), f(1), f(2), f(3), f(4)]);
+        assert_eq!(free.first_key_value(), Some((&f(5), &(PAGE_LIMIT - f(5)))));
+        give_run(&mut free, f(1), FRAMES);
+        give_run(&mut free, f(3), FRAMES);
+        assert_eq!(take_run(&mut free, 2 * FRAMES), Some(f(5)), "no two free side by side below");
+        give_run(&mut free, f(2), FRAMES);
+        assert_eq!(free.get(&f(1)), Some(&(3 * FRAMES)), "joined with both neighbours");
+        assert_eq!(take_run(&mut free, 3 * FRAMES), Some(f(1)));
+        assert_eq!(take_run(&mut free, FRAMES), Some(f(7)));
     }
 
     #[test]

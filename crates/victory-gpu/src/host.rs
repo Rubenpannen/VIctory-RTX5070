@@ -634,6 +634,9 @@ fn sweep() {
     if crate::residency::pressured() {
         trim_spare_chunks();
         crate::texback::trim_pool();
+        // (To 16 MiB of snapshot buffers with commit close to running out,
+        // none when it is critical; from foxhound 1f04254, readmet3xt-lab.)
+        crate::shadow::trim_snapshot_pool();
     }
     crate::pool::room(host().and_then(|h| h.video_memory()));
     crate::pipeline::trim_library();
@@ -13907,6 +13910,11 @@ impl Host {
     pub(crate) fn shared_buffer_now(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
+        // Placed in a pooled heap (`VICTORY_BUFFER_POOL=1`; from foxhound
+        // f8503e8, readmet3xt-lab).
+        if let Some(made) = crate::pooled::alloc_pooled_shared(self, size) {
+            return Some(made);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_CUSTOM,
             CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
@@ -14065,6 +14073,11 @@ impl Host {
     pub(crate) fn uav_buffer_now(&self, size: u64) -> Option<ID3D12Resource> {
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
+        // Placed in a pooled heap (`VICTORY_BUFFER_POOL=1`; from foxhound
+        // f8503e8, readmet3xt-lab).
+        if let Some(made) = crate::pooled::alloc_pooled_card(self, size) {
+            return Some(made);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_DEFAULT,
             ..Default::default()
@@ -14106,6 +14119,13 @@ impl Host {
                     .map_or(Ok(()), |b| buffer_resident(&self.device, b))
             })
             .and_then(|()| buffer_mapped(&self.device));
+        // Read and written every frame (`VICTORY_RESIDENCY_PRIORITY=1`; from
+        // foxhound e428af8, readmet3xt-lab).
+        if made.is_ok()
+            && let Some(b) = &buffer
+        {
+            crate::residency::keep_high(&self.device, b);
+        }
         match made {
             Ok(()) => buffer,
             Err(e) => {

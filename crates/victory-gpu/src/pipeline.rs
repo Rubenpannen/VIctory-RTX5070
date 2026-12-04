@@ -81,7 +81,8 @@ impl std::fmt::Debug for Shader {
 static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
 
 /// For the memory lines: containers kept and their bytes, translations
-/// kept and the bytes of their host code. None of them is ever let go.
+/// kept and the bytes of their host code. None of them is ever let go, but
+/// the host code with `VICTORY_DROP_DXIL=1` ([`Shader::let_dxil_go`]).
 static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// What the shader table and the pipeline library keep in memory:
@@ -144,7 +145,31 @@ pub(crate) struct Translated {
     /// Whether it stores through a view it picks from the heap by an index,
     /// once asked (`crate::picked`).
     pub(crate) picks: std::sync::atomic::AtomicU8,
+    /// Its host code, taken out of `host` (whose `dxil` is left empty; read
+    /// it through [`Shader::dxil`]): let go once a pipeline of it is made,
+    /// with `VICTORY_DROP_DXIL=1`, and read again from the shader cache when
+    /// one is made next ([`Shader::let_dxil_go`]).
+    /// (From foxhound 4403a75, readmet3xt-lab.)
+    dxil: Mutex<Option<Arc<Vec<u8>>>>,
 }
+
+/// Whether a translated shader's host code is let go once a pipeline of it
+/// is made and read again from the shader cache when needed
+/// (`VICTORY_DROP_DXIL=1`; off by default). Upstream measured some 585 MB
+/// of host code kept for shaders whose pipelines were made long before. Not
+/// measured on this fork. (From foxhound 4403a75, readmet3xt-lab, after El1xr
+/// f7ec2efbf, Kyle Pelham, `VICTORY_DROP_DXIL_AHEAD`; its periodic sweep and
+/// translate-ahead hook are not taken.)
+#[cfg(windows)]
+fn drop_dxil() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DROP_DXIL").is_some_and(|v| v == "1"))
+}
+
+/// Since the start: host code let go ([`Shader::let_dxil_go`]) and read
+/// again ([`Shader::dxil`]), bytes each.
+#[cfg(windows)]
+static DXIL_DROPPED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 #[cfg(windows)]
 impl Shader {
@@ -164,13 +189,16 @@ impl Shader {
                     let _ = std::fs::create_dir_all(&dir);
                     let stem = format!("{}.{}", self.hash, self.stage);
                     let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
-                    if let Ok(t) = &done {
-                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
+                    if let Ok(t) = &done
+                        && let Some(code) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                    {
+                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), code.as_slice());
                     }
                 }
                 if let Ok(t) = &done {
+                    let len = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |c| c.len());
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    KEPT[3].fetch_add(len as u64, std::sync::atomic::Ordering::Relaxed);
                 }
                 match &done {
                     Ok(t) => {
@@ -206,6 +234,50 @@ impl Shader {
 
 #[cfg(windows)]
 impl Shader {
+    /// Its translation's host code: kept, or read again from the shader
+    /// cache (translated again if the cache has lost it) when it was let
+    /// go ([`Shader::let_dxil_go`]). `None` if it does not translate.
+    /// (From foxhound 4403a75, readmet3xt-lab.)
+    pub(crate) fn dxil(&self) -> Option<Arc<Vec<u8>>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let t = self.translated()?;
+        let mut held = t.dxil.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(code) = held.as_ref() {
+            return Some(code.clone());
+        }
+        let code = Arc::new(crate::shader_cache::host_shader(&self.container).ok()?.dxil);
+        DXIL_DROPPED[1].fetch_add(code.len() as u64, Relaxed);
+        KEPT[3].fetch_add(code.len() as u64, Relaxed);
+        *held = Some(code.clone());
+        Some(code)
+    }
+
+    /// With `VICTORY_DROP_DXIL=1` and the shader cache open: lets the host
+    /// code go once a pipeline of it is made (a pipeline being made holds
+    /// its own reference to it). Said at the first and at powers of two.
+    /// (From foxhound 4403a75, readmet3xt-lab.)
+    pub(crate) fn let_dxil_go(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !drop_dxil() || self.container.is_empty() || !crate::shader_cache::open() {
+            return;
+        }
+        let Some(t) = self.translated.get().and_then(Option::as_ref) else { return };
+        let Some(code) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let len = code.len() as u64;
+        let dropped = DXIL_DROPPED[0].fetch_add(len, Relaxed) + len;
+        let _ = KEPT[3].fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(len)));
+        static TIMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = TIMES.fetch_add(1, Relaxed) + 1;
+        if n.is_power_of_two() {
+            tracing::info!(
+                times = n,
+                dropped_mb = dropped >> 20,
+                read_again_mb = DXIL_DROPPED[1].load(Relaxed) >> 20,
+                "host code of shaders let go once their pipelines were made (VICTORY_DROP_DXIL=1)"
+            );
+        }
+    }
+
     /// The console programs of the container; `None` if they are not known.
     pub(crate) fn programs(&self) -> Option<Vec<victory_shader::NativeProgram>> {
         use victory_shader::{Container, FourCC};
@@ -243,6 +315,8 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         .map(|p| p.used)
         .unwrap_or_default();
     let tables = crate::draw::TablePlan::new(&used, &host.root_indexed_views);
+    let mut host = host;
+    let dxil = Mutex::new(Some(Arc::new(std::mem::take(&mut host.dxil))));
     Ok(Translated {
         host,
         threads,
@@ -251,6 +325,7 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         stores,
         stores_by_address,
         picks: Default::default(),
+        dxil,
     })
 }
 

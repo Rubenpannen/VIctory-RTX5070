@@ -543,12 +543,16 @@ impl HostPipeline {
             .plain
             .get_or_init(|| {
                 let host = host()?;
+                // (Each stage's host code, held while the pipeline is made: it
+                // may have been let go of, `Shader::let_dxil_go`.)
+                let codes: Vec<Option<Arc<Vec<u8>>>> =
+                    self.stages.iter().map(|s| s.shader.dxil()).collect();
                 let code = |i: usize| {
-                    self.stages.get(i).and_then(|s| s.shader.translated()).map_or(
+                    codes.get(i).and_then(Option::as_ref).map_or(
                         D3D12_SHADER_BYTECODE::default(),
-                        |t| D3D12_SHADER_BYTECODE {
-                            pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                            BytecodeLength: t.host.dxil.len(),
+                        |c| D3D12_SHADER_BYTECODE {
+                            pShaderBytecode: c.as_ptr().cast(),
+                            BytecodeLength: c.len(),
                         },
                     )
                 };
@@ -612,6 +616,17 @@ impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader.
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<HostPipeline> {
+        let made = Self::make(shaders, g);
+        // Made: with `VICTORY_DROP_DXIL=1` its shaders' host code goes until
+        // a pipeline of them is made again (read back from the shader cache).
+        // (From foxhound 4403a75, readmet3xt-lab.)
+        if made.is_some() {
+            shaders.iter().for_each(|s| s.let_dxil_go());
+        }
+        made
+    }
+
+    fn make(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<HostPipeline> {
         // For the report when the host device is removed: what this thread
         // has in the library from here on.
         super::library::label(format!("{shaders:?}"));
@@ -850,14 +865,15 @@ impl HostPipeline {
         // Not from the library if it has static samplers (their places in the
         // driver's table differ between runs: `library::with_static_samplers`).
         let _samplers = super::library::with_static_samplers(!samplers.is_empty());
+        // (Each stage's host code, held while the pipeline is made: it may be
+        // let go of after, `Shader::let_dxil_go`.)
+        let codes: Vec<Option<Arc<Vec<u8>>>> = stages.iter().map(|(s, _)| s.dxil()).collect();
+        let dxil = |i: usize| codes.get(i).and_then(Option::as_ref).map(|c| c.as_slice());
         let code = |i: usize| {
-            stages.get(i).and_then(|(s, _)| s.translated()).map_or(
-                D3D12_SHADER_BYTECODE::default(),
-                |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
-                },
-            )
+            dxil(i).map_or(D3D12_SHADER_BYTECODE::default(), |bytes| D3D12_SHADER_BYTECODE {
+                pShaderBytecode: bytes.as_ptr().cast(),
+                BytecodeLength: bytes.len(),
+            })
         };
         if compute.is_some() {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -1030,9 +1046,8 @@ impl HostPipeline {
         // fall back on what `draw` does for rectangles.
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES {
-            let ps = stages.get(1).and_then(|(s, _)| s.translated());
-            let vs = &stages[0].0.translated()?.host.dxil;
-            match victory_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
+            let vs = dxil(0)?;
+            match victory_shader::emit::rect_list_gs(vs, dxil(1)) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "no rectangle geometry stage"),
             }

@@ -1966,6 +1966,13 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         if host.filled {
             KINDS[0].fetch_add(1, Relaxed);
             KINDS[1].fetch_add(host.bytes, Relaxed);
+        } else if crate::residency::priority_high()
+            && let Some(h) = crate::host::host()
+        {
+            // A target, depth or unordered access texture: read and written
+            // every frame (`VICTORY_RESIDENCY_PRIORITY=1`; from foxhound
+            // e428af8, readmet3xt-lab).
+            crate::residency::keep_high(&h.device, &host.texture);
         }
         if r.host.gone.load(Relaxed) {
             KINDS[4].fetch_add(1, Relaxed);
@@ -2095,6 +2102,13 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
 /// for targets against a line of 9,527 MB). The reserve comes back when
 /// the targets grow by 64 MiB again (a new scene's), for as long again.
 /// (From VIctory-NVIDIA 21b040d, readmet3xt-lab.)
+///
+/// "Made" is from `VICTORY_CARD_ROOM_FOR_TARGETS_MADE_MB` (1,024) on, where
+/// that is less than half of the reserve; once settled, the reserve comes
+/// back only when the targets grow `VICTORY_CARD_ROOM_FOR_TARGETS_AFTER_MB`
+/// (512) past where they settled, and the settled record is let go when the
+/// targets fall under the made level (a menu or a load).
+/// (From foxhound 9053666, 8c18ecd and 7fd7ea5, readmet3xt-lab.)
 #[cfg(windows)]
 pub(crate) fn targets_room_kept() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -2131,7 +2145,61 @@ pub(crate) fn targets_room_kept() -> u64 {
         let peak = PEAK.fetch_max(targets, Relaxed).max(targets);
         return targets_kept_from_peak(most, targets, peak);
     }
-    targets_kept(most, targets, now.saturating_sub(since), settle)
+    // The targets count as made from this many bytes on, or from half of the
+    // reserve if that is less (`VICTORY_CARD_ROOM_FOR_TARGETS_MADE_MB`, 1,024;
+    // 3,072 or more: half of the reserve, as before). Series X with DLSS
+    // balanced and frame generation (foxhound's runs of 2026-12-01, a 12 GB RTX
+    // card, two starts of 95 s standing still): 259 to 291 MB of targets
+    // before the world, 1,428 to 1,544 MB in it, at or under half of 3,072, so
+    // 1,528 to 1,644 MB stayed kept for targets that never came and the queue
+    // said "no room" in 7 of 25 and 11 of 20 looks, with 8.3 to 9.2 GB in use
+    // of a budget of 10.1 GB.
+    // (From foxhound 9053666, readmet3xt-lab.)
+    static MADE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let made = *MADE.get_or_init(|| {
+        std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_MADE_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(1024 << 20, |mb| mb.min(8192) << 20)
+    });
+    // Once the targets have settled, a later growth brings back only room for
+    // a new scene's worth (`VICTORY_CARD_ROOM_FOR_TARGETS_AFTER_MB`, 512 MiB
+    // past what they settled at; 0: the whole reserve at a growth of 64 MiB,
+    // as before): in foxhound's run of 2026-12-02 (Series X with DLSS) the
+    // targets crept from 1.3 to 1.7 GB, and a growth of 64 MiB brought 1.3 GB
+    // of the reserve back, the queue saying "no room" in 15 of 20 looks.
+    // (From foxhound 8c18ecd, readmet3xt-lab.)
+    static SETTLED_AT: AtomicU64 = AtomicU64::new(0);
+    static AFTER: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let after = *AFTER.get_or_init(|| {
+        std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_AFTER_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(512 << 20, |mb| mb.min(8192) << 20)
+    });
+    let kept = targets_kept(most, made, targets, now.saturating_sub(since), settle);
+    // A menu or a load lets the world's targets go (2.9 GB to 0.3 GB): below
+    // the made level the settled record goes too, so the next world's targets
+    // get the whole reserve again. (From foxhound 7fd7ea5, readmet3xt-lab.)
+    let settled_at = if targets < made.min(most / 2) {
+        SETTLED_AT.store(0, Relaxed);
+        0
+    } else {
+        SETTLED_AT.load(Relaxed)
+    };
+    if kept == 0 && targets >= made.min(most / 2) {
+        SETTLED_AT.fetch_max(targets, Relaxed);
+    }
+    targets_kept_after(kept, settled_at, targets, after)
+}
+
+/// What [`targets_room_kept`] keeps once the targets have settled at
+/// `settled_at` bytes (0: not yet): nothing while they stay within `after`
+/// of it, else `kept`. `after` 0: `kept`, as before.
+/// (From foxhound 8c18ecd, readmet3xt-lab.)
+#[cfg(any(windows, test))]
+fn targets_kept_after(kept: u64, settled_at: u64, targets: u64, after: u64) -> u64 {
+    if after > 0 && settled_at > 0 && targets < settled_at + after { 0 } else { kept }
 }
 
 /// [`targets_room_kept`]'s record of the targets' bytes (`last`) and of
@@ -2151,11 +2219,12 @@ fn targets_seen(last: u64, since: u64, targets: u64, now: u64) -> (u64, u64) {
 }
 
 /// What [`targets_room_kept`] keeps of `most`: what the targets do not
-/// hold yet, or nothing once they hold half of it or more and have not
-/// grown for `settle` ms (`still_ms`; `settle` 0: always kept).
+/// hold yet, or nothing once they hold `made` bytes or half of `most` (the
+/// less of the two) and have not grown for `settle` ms (`still_ms`; `settle`
+/// 0: always kept).
 #[cfg(any(windows, test))]
-fn targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
-    if settle > 0 && targets >= most / 2 && still_ms >= settle {
+fn targets_kept(most: u64, made: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
+    if settle > 0 && targets >= made.min(most / 2) && still_ms >= settle {
         0
     } else {
         most.saturating_sub(targets)
@@ -2496,6 +2565,45 @@ pub(crate) fn card_accounting(room: bool, due: [u64; 5], never: Vec<(u64, u64)>,
     }
 }
 
+/// `VICTORY_TEXTURE_SOFT_MB` (unset or 0: none, as before): past this many
+/// bytes of host copies of textures the title fills, the sweep lets go of
+/// those idle [`SOFT_IDLE_MS`] and more down to it ([`soft_keep`]). Unlike
+/// `VICTORY_TEXTURE_BUDGET_MB` it never refuses a new copy: at 5,000 that
+/// limit turned a scene black in sixmoon's run f-l12 (4,731 passes made none
+/// for lack of room) while copies idle for seconds stayed. Sixmoon's memory
+/// set has it at 5120; not measured on this fork.
+/// (From sixmoon 8e9de74 / 7688f3f, srmoon, a VIctory-NVIDIA fork.)
+#[cfg(windows)]
+fn soft_budget() -> Option<u64> {
+    static SOFT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *SOFT.get_or_init(|| {
+        let mb = std::env::var("VICTORY_TEXTURE_SOFT_MB").ok()?.trim().parse::<u64>().ok()?;
+        (mb > 0).then_some(mb.saturating_mul(1 << 20))
+    })
+}
+
+/// Idle time of a copy that may go past the soft budget.
+#[cfg(any(windows, test))]
+const SOFT_IDLE_MS: u64 = 5_000;
+
+/// Sweeps that went past the soft budget ([`soft_budget`]), since the start.
+#[cfg(windows)]
+static SOFT_SWEEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The sweep's idle time and bytes at most (`kept`) with `filled` bytes of
+/// copies against a soft budget of `soft`: under it as they are; over it,
+/// the copies idle [`SOFT_IDLE_MS`] go down to it at least, and what the
+/// card's own rule lets go as well.
+#[cfg(any(windows, test))]
+fn soft_keep(filled: u64, soft: u64, kept: (u64, u64)) -> (u64, u64) {
+    let (idle_ms, most) = kept;
+    if filled <= soft {
+        return kept;
+    }
+    let over = filled - soft;
+    if idle_ms > SOFT_IDLE_MS { (SOFT_IDLE_MS, over) } else { (idle_ms, most.max(over)) }
+}
+
 /// Lets go of the host copies of textures the title fills that nothing
 /// names any more: placed textures were never released (one host texture
 /// per address and description ever viewed: 18,639 of them, 2.5 GB, after
@@ -2559,6 +2667,27 @@ pub(crate) fn let_go_idle() {
             crate::host::vram_keep_below(budget, used, room_line(budget))
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
+    };
+    // Past the soft budget the copies idle for a while go down to it, as on
+    // a full card; nothing is refused for it ([`room`] stands).
+    let (idle_ms, most) = match soft_budget() {
+        Some(soft) => {
+            let kept = soft_keep(KINDS[1].load(Relaxed), soft, (idle_ms, most));
+            if kept != (idle_ms, most) {
+                SOFT_SWEEPS.fetch_add(1, Relaxed);
+                let n = SOFT_SWEEPS.load(Relaxed);
+                if n.is_power_of_two() {
+                    tracing::info!(
+                        sweeps = n,
+                        filled_mb = KINDS[1].load(Relaxed) >> 20,
+                        soft_mb = soft >> 20,
+                        "texture sweep past the soft budget (VICTORY_TEXTURE_SOFT_MB)"
+                    );
+                }
+            }
+            kept
+        }
+        None => (idle_ms, most),
     };
     // For the trail (`crate::host::trail`): how many went, their bytes,
     // and the first one.
@@ -6328,14 +6457,15 @@ float4 lit() : SV_Target { return 1.0; }
     fn room_for_targets_is_given_up_once_they_settle() {
         const MIB: u64 = 1 << 20;
         let most = 3072 * MIB;
+        let made = 1024 * MIB;
         // Before the world: kept, however long.
-        assert_eq!(targets_kept(most, 652 * MIB, 60_000, 20_000), 2420 * MIB);
+        assert_eq!(targets_kept(most, made, 652 * MIB, 60_000, 20_000), 2420 * MIB);
         // The world's first frames: still growing.
-        assert_eq!(targets_kept(most, 2083 * MIB, 5_000, 20_000), 989 * MIB);
+        assert_eq!(targets_kept(most, made, 2083 * MIB, 5_000, 20_000), 989 * MIB);
         // Settled: nothing kept.
-        assert_eq!(targets_kept(most, 2432 * MIB, 20_000, 20_000), 0);
+        assert_eq!(targets_kept(most, made, 2432 * MIB, 20_000, 20_000), 0);
         // `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS=0`: kept as before.
-        assert_eq!(targets_kept(most, 2432 * MIB, 600_000, 0), 640 * MIB);
+        assert_eq!(targets_kept(most, made, 2432 * MIB, 600_000, 0), 640 * MIB);
 
         // Growth of 64 MiB restarts the clock; less does not.
         assert_eq!(targets_seen(2000 * MIB, 1_000, 2050 * MIB, 9_000), (2000 * MIB, 1_000));
@@ -6345,6 +6475,34 @@ float4 lit() : SV_Target { return 1.0; }
         let (last, since) = targets_seen(2400 * MIB, 1_000, 1000 * MIB, 9_000);
         assert_eq!((last, since), (1000 * MIB, 1_000));
         assert_eq!(targets_seen(last, since, 2400 * MIB, 30_000), (2400 * MIB, 30_000));
+
+        // (From foxhound 9053666 and 8c18ecd, readmet3xt-lab.) Series S
+        // (1,536 MB): its targets settle at 1,325 MB and the room is given up;
+        // with 3,072 and "made" at half of it, it was kept for good.
+        assert_eq!(targets_kept(1536 * MIB, made, 1325 * MIB, 20_000, 20_000), 0);
+        assert_eq!(targets_kept(most, most, 1325 * MIB, 600_000, 20_000), 1747 * MIB);
+        // Series X with DLSS: targets settle at 1,428 to 1,544 MB, at or under
+        // half of 3,072: given up from 1,024 MB on, kept before the world.
+        assert_eq!(targets_kept(most, made, 1428 * MIB, 20_000, 20_000), 0);
+        assert_eq!(targets_kept(most, made, 291 * MIB, 600_000, 20_000), 2781 * MIB);
+        // Settled at 1,600 MB: a growth of 64 MiB keeps nothing back; a new
+        // scene's 512 MiB more does; 0 turns this off.
+        assert_eq!(targets_kept_after(1366 * MIB, 1600 * MIB, 1706 * MIB, 512 * MIB), 0);
+        assert_eq!(targets_kept_after(900 * MIB, 1600 * MIB, 2172 * MIB, 512 * MIB), 900 * MIB);
+        assert_eq!(targets_kept_after(1366 * MIB, 0, 1706 * MIB, 512 * MIB), 1366 * MIB);
+        assert_eq!(targets_kept_after(1366 * MIB, 1600 * MIB, 1706 * MIB, 0), 1366 * MIB);
+    }
+
+    /// Under the soft budget the sweep is the card's; over it, copies idle
+    /// five seconds go down to it, and never fewer than the card's rule lets
+    /// go. (From sixmoon, srmoon.)
+    #[test]
+    fn past_the_soft_budget_idle_copies_go_down_to_it() {
+        let gb = 1u64 << 30;
+        assert_eq!(soft_keep(6 * gb, 7 * gb, (600_000, u64::MAX)), (600_000, u64::MAX));
+        assert_eq!(soft_keep(9 * gb, 7 * gb, (600_000, u64::MAX)), (SOFT_IDLE_MS, 2 * gb));
+        assert_eq!(soft_keep(9 * gb, 7 * gb, (1_500, 3 * gb)), (1_500, 3 * gb));
+        assert_eq!(soft_keep(9 * gb, 7 * gb, (5_000, gb)), (5_000, 2 * gb));
     }
 
     /// `VICTORY_CARD_ROOM_FOR_TARGETS_BY_PEAK=1`: the room kept for render

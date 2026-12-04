@@ -198,7 +198,9 @@ fn turn_frames(shift: u8) -> u64 {
 /// Whether frame `frame` is the turn of the texture at `start` with turns
 /// every `turn_frames(shift)`: by the address, so that textures take turns.
 fn turn_due(frame: u64, start: usize, shift: u8) -> bool {
-    frame.wrapping_add((start >> 16) as u64).is_multiple_of(turn_frames(shift))
+    // (Its phase by its 64 KiB block, or spread by its pages with
+    // `VICTORY_TEXTURE_TURN_SPREAD=1`: [`turn_phase`].)
+    frame.wrapping_add(turn_phase(start)).is_multiple_of(turn_frames(shift))
 }
 
 /// The shift after a turn that found nothing (its texture's interval
@@ -2215,6 +2217,22 @@ fn all_there(at: *const u8, len: usize) -> bool {
 fn by_views() -> bool {
     static BY_VIEWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *BY_VIEWS.get_or_init(|| std::env::var_os("VICTORY_MAPPED_BY_VIEWS").is_none_or(|v| v != "0"))
+}
+
+/// Where in the eight frames of the hash's turns a texture's turn falls. By
+/// its 64 KiB block alone, big textures at aligned addresses share one turn,
+/// so most of the bytes are hashed on one frame and little on the others.
+/// `VICTORY_TEXTURE_TURN_SPREAD=1` (off by default) mixes the 4 KiB page
+/// number instead, so the same bytes spread over all the frames. Not
+/// measured on this fork apart from the rest of sixmoon's memory set.
+/// (From sixmoon 8e9de74 / 7688f3f, srmoon, a VIctory-NVIDIA fork.)
+fn turn_phase(start: usize) -> u64 {
+    static SPREAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *SPREAD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_TURN_SPREAD").is_some_and(|v| v == "1")) {
+        (start as u64 >> 12).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40
+    } else {
+        (start >> 16) as u64
+    }
 }
 
 /// Whether `[at, at + len)` is committed memory (streamed textures may be
