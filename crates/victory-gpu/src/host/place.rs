@@ -50,11 +50,13 @@ const MOST: usize = 8 << 20;
 
 /// Since the last frame-rate line: copies at their place, their bytes, those
 /// out of a host copy, and texture copies out of one.
-pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// Since the last frame-rate line: constant buffers filled on the card at
 /// their place behind a copy at its place ([`HostList::placed_constants`]).
-pub(super) static STATS_CONSTANTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(super) static STATS_CONSTANTS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Whether the card buffers of copies at their place
 /// ([`HostList::between`]) are used again by later lists (on by default;
@@ -83,13 +85,19 @@ static BETWEEN_POOL: Mutex<(u64, std::collections::VecDeque<(ID3D12Resource, u64
     Mutex::new((0, std::collections::VecDeque::new()));
 
 /// Since the start: buffers taken from [`BETWEEN_POOL`], and made for it.
-static BETWEEN_POOL_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static BETWEEN_POOL_STATS: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// A buffer of `size` bytes that no list and no slot holds any more.
 fn between_take(size: u64) -> Option<ID3D12Resource> {
     let mut pool = BETWEEN_POOL.lock().unwrap_or_else(|e| e.into_inner());
     let looked = pool.1.len().min(BETWEEN_POOL_LOOKS);
-    let Some(at) = pool.1.iter().take(looked).position(|(b, s)| *s == size && references(b) == 1) else {
+    let Some(at) = pool
+        .1
+        .iter()
+        .take(looked)
+        .position(|(b, s)| *s == size && references(b) == 1)
+    else {
         // Those looked at go behind the others: left in front, buffers of
         // another size or that a slot still shows kept every later taking
         // from the free ones behind them.
@@ -225,14 +233,24 @@ pub(super) enum Waits {
 /// before.)
 pub(super) fn read_by(runs: &[&HostList], written: &[(usize, usize)]) -> bool {
     static ALL: OnceLock<bool> = OnceLock::new();
-    let all = *ALL.get_or_init(|| std::env::var_os("VICTORY_PLACED_READERS").is_some_and(|v| v == "0"));
+    let all =
+        *ALL.get_or_init(|| std::env::var_os("VICTORY_PLACED_READERS").is_some_and(|v| v == "0"));
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let waits = |p: &Placed| matches!(p.waits(written), Waits::ForReaders);
     if all {
         for list in runs {
             let steps = &list.deferred().copies;
-            let placed = steps.iter().filter_map(|s| if let Step::Placed(p) = s { Some(p) } else { None });
-            let placed: Vec<_> = placed.filter(|p| waits(p)).map(|p| (p.dst, p.dst + p.len)).collect();
+            let placed = steps.iter().filter_map(|s| {
+                if let Step::Placed(p) = s {
+                    Some(p)
+                } else {
+                    None
+                }
+            });
+            let placed: Vec<_> = placed
+                .filter(|p| waits(p))
+                .map(|p| (p.dst, p.dst + p.len))
+                .collect();
             join_ranges(&mut ranges, placed);
         }
     }
@@ -271,7 +289,8 @@ pub(super) fn read_by(runs: &[&HostList], written: &[(usize, usize)]) -> bool {
 /// ([`read_by`]) since the last frame line: another such copy, a buffer copy,
 /// a fill, a texture, a step of ours.
 #[cfg(feature = "diagnostics")]
-pub(super) static READERS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+pub(super) static READERS: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 
 /// Everything recorded so far is done, and seen, before what follows.
 ///
@@ -337,7 +356,11 @@ unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList) {
 fn shaders_own(src: usize, len: usize) -> Option<std::sync::Arc<Shadow>> {
     crate::shadow::peek(src as u64, len as u64)
         .filter(|s| s.written() && !s.in_place())
-        .or_else(|| placed_exact().then(|| crate::shadow::peek_exact(src as u64, len as u64)).flatten())
+        .or_else(|| {
+            placed_exact()
+                .then(|| crate::shadow::peek_exact(src as u64, len as u64))
+                .flatten()
+        })
 }
 
 /// Whether a copy's source that shaders write through a copy of a single
@@ -383,8 +406,11 @@ impl HostList {
         let at = to.offset(dst as u64);
         // What the title's CPU wrote around and under it so far goes first.
         to.refresh(self, dst as u64, len as u64);
-        let (common, source, dest) =
-            (D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        let (common, source, dest) = (
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+        );
         // SAFETY (all): an open list; live buffers (the list holds the
         // copies and its scratch memory), ranges inside them.
         // Host copies are in the common state here and promoted by the
@@ -404,30 +430,41 @@ impl HostList {
                         return false;
                     };
                     unsafe {
-                        self.list.CopyBufferRegion(&between, 0, &from.buffer, offset, len as u64);
+                        self.list
+                            .CopyBufferRegion(&between, 0, &from.buffer, offset, len as u64);
                         self.list.ResourceBarrier(&[
                             transition(&between, dest, source),
                             // (A promoted read state is not promoted to a write.)
                             transition(&from.buffer, source, dest),
                         ]);
                         wait_for_all(host, &self.list);
-                        self.list.CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
+                        self.list
+                            .CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
                     }
                 } else {
                     unsafe {
-                        self.list.CopyBufferRegion(&to.buffer, at, &from.buffer, offset, len as u64);
-                        self.list.ResourceBarrier(&[transition(&from.buffer, source, common)]);
+                        self.list.CopyBufferRegion(
+                            &to.buffer,
+                            at,
+                            &from.buffer,
+                            offset,
+                            len as u64,
+                        );
+                        self.list
+                            .ResourceBarrier(&[transition(&from.buffer, source, common)]);
                     }
                 }
                 STATS[2].fetch_add(1, Ordering::Relaxed);
             }
             (None, Some((from, offset, _))) => unsafe {
-                self.list.CopyBufferRegion(&to.buffer, at, from, *offset, len as u64);
+                self.list
+                    .CopyBufferRegion(&to.buffer, at, from, *offset, len as u64);
             },
             (None, None) => return false,
         }
         unsafe {
-            self.list.ResourceBarrier(&[transition(&to.buffer, dest, common)]);
+            self.list
+                .ResourceBarrier(&[transition(&to.buffer, dest, common)]);
             wait_for_all(host, &self.list);
         }
         STATS[0].fetch_add(1, Ordering::Relaxed);
@@ -461,10 +498,24 @@ impl HostList {
         // SAFETY: an open list; live buffers, ranges inside them.
         unsafe {
             wait_for_all(host, &self.list);
-            self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
+            self.list.CopyBufferRegion(
+                &between,
+                0,
+                &from.buffer,
+                from.offset(src as u64),
+                len as u64,
+            );
             self.list.ResourceBarrier(&[
-                transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                transition(&from.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON),
+                transition(
+                    &between,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                ),
+                transition(
+                    &from.buffer,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COMMON,
+                ),
             ]);
             wait_for_all(host, &self.list);
         }
@@ -487,18 +538,32 @@ impl HostList {
     ///
     /// shortcut: kept per list for the copy that wrote it; a shader that
     /// writes the constants between two draws that read them is not seen.
-    pub(crate) fn placed_constants(&self, address: u64, size: u32) -> Option<(ID3D12Resource, u64)> {
+    pub(crate) fn placed_constants(
+        &self,
+        address: u64,
+        size: u32,
+    ) -> Option<(ID3D12Resource, u64)> {
         static ON: OnceLock<bool> = OnceLock::new();
-        if !on() || !*ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_CONSTANTS").is_none_or(|v| v != "0")) {
+        if !on()
+            || !*ON.get_or_init(|| {
+                std::env::var_os("VICTORY_PLACED_CONSTANTS").is_none_or(|v| v != "0")
+            })
+        {
             return None;
         }
         let (at, n) = (address as usize, size as usize);
         let (step, shadow) = {
             let deferred = self.deferred();
-            let (step, p) = deferred.copies.iter().enumerate().rev().find_map(|(i, s)| match s {
-                Step::Placed(p) if p.dst < at + n && at < p.dst + p.len => Some((i, p)),
-                _ => None,
-            })?;
+            let (step, p) =
+                deferred
+                    .copies
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(i, s)| match s {
+                        Step::Placed(p) if p.dst < at + n && at < p.dst + p.len => Some((i, p)),
+                        _ => None,
+                    })?;
             // Partly: as before.
             if at < p.dst || at + n > p.dst + p.len {
                 return None;
@@ -515,14 +580,30 @@ impl HostList {
         // inside them.
         unsafe {
             wait_for_all(host, &self.list);
-            self.list.CopyBufferRegion(&between, 0, &shadow.buffer, shadow.offset(address), u64::from(size));
+            self.list.CopyBufferRegion(
+                &between,
+                0,
+                &shadow.buffer,
+                shadow.offset(address),
+                u64::from(size),
+            );
             self.list.ResourceBarrier(&[
-                transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER),
-                transition(&shadow.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON),
+                transition(
+                    &between,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+                ),
+                transition(
+                    &shadow.buffer,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COMMON,
+                ),
             ]);
         }
         STATS_CONSTANTS.fetch_add(1, Ordering::Relaxed);
-        self.deferred().placed_constants.insert((at, size, step), between.clone());
+        self.deferred()
+            .placed_constants
+            .insert((at, size, step), between.clone());
         // SAFETY: a live buffer.
         let gpu = unsafe { between.GetGPUVirtualAddress() };
         Some((between, gpu))

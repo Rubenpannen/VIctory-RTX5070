@@ -23,7 +23,13 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 /// Query types of D3D12: occlusion, binary occlusion, timestamp, pipeline
 /// statistics, and all others together.
 pub(crate) const KINDS: usize = 5;
-const KIND_NAMES: [&str; KINDS] = ["occlusion", "binary occlusion", "timestamp", "pipeline statistics", "other"];
+const KIND_NAMES: [&str; KINDS] = [
+    "occlusion",
+    "binary occlusion",
+    "timestamp",
+    "pipeline statistics",
+    "other",
+];
 
 /// Where a resolve writes, by the destination buffer's heap: one the
 /// processor reads (read-back, or custom with write-back pages), one only
@@ -32,7 +38,14 @@ const KIND_NAMES: [&str; KINDS] = ["occlusion", "binary occlusion", "timestamp",
 /// pages (the processor maps it, slow to read: told apart so that it does
 /// not pass for card-only).
 pub(crate) const PLACES: usize = 6;
-const PLACE_NAMES: [&str; PLACES] = ["CPU-read", "card-only", "upload", "title memory", "unknown", "CPU-mapped write-combined"];
+const PLACE_NAMES: [&str; PLACES] = [
+    "CPU-read",
+    "card-only",
+    "upload",
+    "title memory",
+    "unknown",
+    "CPU-mapped write-combined",
+];
 
 /// Whether queries are counted (`VICTORY_QUERY_COUNT=1`; off by default).
 pub(crate) fn on() -> bool {
@@ -77,7 +90,8 @@ static ENDED: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
 static RESOLVES: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
 static RESOLVED: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
 /// Resolves by query type and place.
-static PLACED: [[AtomicU64; PLACES]; KINDS] = [const { [const { AtomicU64::new(0) }; PLACES] }; KINDS];
+static PLACED: [[AtomicU64; PLACES]; KINDS] =
+    [const { [const { AtomicU64::new(0) }; PLACES] }; KINDS];
 /// Indirect executions, and those whose arguments or count lie in memory a
 /// resolve wrote.
 static INDIRECT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -103,7 +117,11 @@ pub(crate) fn resolve(kind: u32, count: u32, heap: Option<(u32, u32)>, at: u64, 
     RESOLVED[k].fetch_add(u64::from(count), Relaxed);
     PLACED[k][place_index(heap)].fetch_add(1, Relaxed);
     if bytes > 0 {
-        note_written(&mut WRITTEN.lock().unwrap_or_else(|e| e.into_inner()), at, bytes);
+        note_written(
+            &mut WRITTEN.lock().unwrap_or_else(|e| e.into_inner()),
+            at,
+            bytes,
+        );
     }
     line();
 }
@@ -133,7 +151,9 @@ pub(crate) fn indirect(arguments: Option<u64>, counter: Option<u64>) {
     if written.is_empty() {
         return;
     }
-    if arguments.is_some_and(|a| in_written(&written, a)) || counter.is_some_and(|c| in_written(&written, c)) {
+    if arguments.is_some_and(|a| in_written(&written, a))
+        || counter.is_some_and(|c| in_written(&written, c))
+    {
         INDIRECT[1].fetch_add(1, Relaxed);
     }
 }
@@ -142,14 +162,22 @@ pub(crate) fn indirect(arguments: Option<u64>, counter: Option<u64>) {
 fn line() {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     static LAST: AtomicU64 = AtomicU64::new(0);
-    let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
+    let now = START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64;
     let last = LAST.load(Relaxed);
-    if now.saturating_sub(last) < 5000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+    if now.saturating_sub(last) < 5000
+        || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err()
+    {
         return;
     }
-    let take = |a: &[AtomicU64; KINDS]| -> [u64; KINDS] { std::array::from_fn(|i| a[i].swap(0, Relaxed)) };
-    let (begun, ended, resolves, resolved) = (take(&BEGUN), take(&ENDED), take(&RESOLVES), take(&RESOLVED));
-    let placed: [[u64; PLACES]; KINDS] = std::array::from_fn(|k| std::array::from_fn(|p| PLACED[k][p].swap(0, Relaxed)));
+    let take =
+        |a: &[AtomicU64; KINDS]| -> [u64; KINDS] { std::array::from_fn(|i| a[i].swap(0, Relaxed)) };
+    let (begun, ended, resolves, resolved) =
+        (take(&BEGUN), take(&ENDED), take(&RESOLVES), take(&RESOLVED));
+    let placed: [[u64; PLACES]; KINDS] =
+        std::array::from_fn(|k| std::array::from_fn(|p| PLACED[k][p].swap(0, Relaxed)));
     let indirect = [INDIRECT[0].swap(0, Relaxed), INDIRECT[1].swap(0, Relaxed)];
     let secs = (now - last).max(1) as f64 / 1000.0;
     let mut parts = Vec::new();
@@ -157,8 +185,10 @@ fn line() {
         if begun[k] + ended[k] + resolves[k] == 0 {
             continue;
         }
-        let places: Vec<String> =
-            (0..PLACES).filter(|&p| placed[k][p] > 0).map(|p| format!("{} {}", placed[k][p], PLACE_NAMES[p])).collect();
+        let places: Vec<String> = (0..PLACES)
+            .filter(|&p| placed[k][p] > 0)
+            .map(|p| format!("{} {}", placed[k][p], PLACE_NAMES[p]))
+            .collect();
         parts.push(format!(
             "{}: {} begun, {} ended, {} resolves of {} queries (into {})",
             KIND_NAMES[k],
@@ -166,7 +196,11 @@ fn line() {
             ended[k],
             resolves[k],
             resolved[k],
-            if places.is_empty() { "-".to_owned() } else { places.join(", ") }
+            if places.is_empty() {
+                "-".to_owned()
+            } else {
+                places.join(", ")
+            }
         ));
     }
     if parts.is_empty() {

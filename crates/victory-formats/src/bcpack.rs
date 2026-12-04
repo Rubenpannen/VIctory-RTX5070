@@ -2367,7 +2367,11 @@ mod tests {
         assert_eq!(ix0.ix[1], [0; 16]);
         for (k, (_, ix)) in t.bc7.iter().enumerate().skip(1) {
             let widths = i16::from(ix.bits[0]) | i16::from(ix.bits[1]) << 8;
-            assert!(ix.bits[1] == 0 && ix.ix[0][0] == widths, "entry {k}: {:?}", ix.ix);
+            assert!(
+                ix.bits[1] == 0 && ix.ix[0][0] == widths,
+                "entry {k}: {:?}",
+                ix.ix
+            );
         }
     }
 

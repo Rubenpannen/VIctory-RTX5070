@@ -65,7 +65,13 @@ pub struct Instruction {
 impl Instruction {
     /// An instruction of these words, its name resolved.
     pub fn new(offset: usize, encoding: Encoding, opcode: u16, words: Vec<u32>) -> Self {
-        Self { offset, encoding, opcode, words, name: name(encoding, opcode) }
+        Self {
+            offset,
+            encoding,
+            opcode,
+            words,
+            name: name(encoding, opcode),
+        }
     }
 
     /// AMD's name for the opcode, if it is in our table.
@@ -147,7 +153,10 @@ fn decode_aligned(code: &[u8]) -> Option<Result<Vec<Instruction>, ShaderError>> 
         .windows(2)
         .find(|w| w[0].offset + 4 * w[0].words.len() > w[1].offset)
     {
-        return Some(Err(isa(w[1].offset, "a branch lands inside an instruction")));
+        return Some(Err(isa(
+            w[1].offset,
+            "a branch lands inside an instruction",
+        )));
     }
     Some(Ok(found))
 }
@@ -300,7 +309,11 @@ fn instruction(code: &[u8], offset: usize) -> Result<Instruction, ShaderError> {
                 // 0xFF/0xF9/0xFA/0xE9/0xEA the next instruction was taken for its
                 // literal or extension word and lost.
                 let no_source = matches!(opcode, 0x000 | 0x01B | 0x041);
-                (Encoding::Vop1, opcode, if no_source { 1 } else { 1 + extra })
+                (
+                    Encoding::Vop1,
+                    opcode,
+                    if no_source { 1 } else { 1 + extra },
+                )
             }
             0x3E => (Encoding::Vopc, (w >> 17) & 0xFF, 1 + extra),
             op => {

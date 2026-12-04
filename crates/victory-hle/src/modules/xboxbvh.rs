@@ -106,7 +106,10 @@ fn stub_for(name: &str) -> Option<usize> {
         Stub::Nothing => stub_nothing as *const () as usize,
         Stub::Valid => stub_valid as *const () as usize,
     };
-    tracing::info!(name, "acceleration-structure builder: skipped (VICTORY_BVH_STUB=1; its structures are not used)");
+    tracing::info!(
+        name,
+        "acceleration-structure builder: skipped (VICTORY_BVH_STUB=1; its structures are not used)"
+    );
     Some(ours)
 }
 
@@ -123,12 +126,22 @@ fn words(at: *const c_void, n: usize) -> String {
     }
     (0..n)
         // SAFETY: the title passed `at` as a description of at least `n` words.
-        .map(|i| format!("{:#x}", unsafe { (at as *const u32).add(i).read_unaligned() }))
+        .map(|i| {
+            format!("{:#x}", unsafe {
+                (at as *const u32).add(i).read_unaligned()
+            })
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-extern "system" fn stub_build(_this: *mut c_void, _list: *mut c_void, desc: *const c_void, posts: u32, post: *const c_void) {
+extern "system" fn stub_build(
+    _this: *mut c_void,
+    _list: *mut c_void,
+    desc: *const c_void,
+    posts: u32,
+    post: *const c_void,
+) {
     static ASKED: std::sync::Once = std::sync::Once::new();
     if posts > 0 {
         // `D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC`: where, and which.
@@ -145,17 +158,34 @@ extern "system" fn stub_build(_this: *mut c_void, _list: *mut c_void, desc: *con
         });
     }
     if let Some(n) = skip(0) {
-        tracing::info!(n, "acceleration-structure builder: builds skipped (VICTORY_BVH_STUB)");
+        tracing::info!(
+            n,
+            "acceleration-structure builder: builds skipped (VICTORY_BVH_STUB)"
+        );
     }
 }
 
-extern "system" fn stub_batched(_this: *mut c_void, _list: *mut c_void, _count: u32, _descs: *const c_void) {
+extern "system" fn stub_batched(
+    _this: *mut c_void,
+    _list: *mut c_void,
+    _count: u32,
+    _descs: *const c_void,
+) {
     if let Some(n) = skip(0) {
-        tracing::info!(n, "acceleration-structure builder: builds skipped (VICTORY_BVH_STUB)");
+        tracing::info!(
+            n,
+            "acceleration-structure builder: builds skipped (VICTORY_BVH_STUB)"
+        );
     }
 }
 
-extern "system" fn stub_copy(_this: *mut c_void, _list: *mut c_void, dest: u64, source: u64, mode: u32) {
+extern "system" fn stub_copy(
+    _this: *mut c_void,
+    _list: *mut c_void,
+    dest: u64,
+    source: u64,
+    mode: u32,
+) {
     static ASKED: std::sync::Once = std::sync::Once::new();
     ASKED.call_once(|| {
         tracing::warn!(
@@ -166,26 +196,44 @@ extern "system" fn stub_copy(_this: *mut c_void, _list: *mut c_void, dest: u64, 
         );
     });
     if let Some(n) = skip(1) {
-        tracing::info!(n, "acceleration-structure builder: copies skipped (VICTORY_BVH_STUB)");
+        tracing::info!(
+            n,
+            "acceleration-structure builder: copies skipped (VICTORY_BVH_STUB)"
+        );
     }
 }
 
-extern "system" fn stub_rehydrate(_this: *mut c_void, _a: *mut c_void, _b: u64, _c: *const c_void, _d: *const c_void) -> i32 {
+extern "system" fn stub_rehydrate(
+    _this: *mut c_void,
+    _a: *mut c_void,
+    _b: u64,
+    _c: *const c_void,
+    _d: *const c_void,
+) -> i32 {
     if let Some(n) = skip(2) {
-        tracing::info!(n, "acceleration-structure builder: rehydrations skipped (VICTORY_BVH_STUB)");
+        tracing::info!(
+            n,
+            "acceleration-structure builder: rehydrations skipped (VICTORY_BVH_STUB)"
+        );
     }
     0
 }
 
 extern "system" fn stub_nothing(_this: *mut c_void, _list: *mut c_void, _desc: *const c_void) {
     if let Some(n) = skip(3) {
-        tracing::info!(n, "acceleration-structure builder: validations skipped (VICTORY_BVH_STUB)");
+        tracing::info!(
+            n,
+            "acceleration-structure builder: validations skipped (VICTORY_BVH_STUB)"
+        );
     }
 }
 
 extern "system" fn stub_valid(_this: *mut c_void, _desc: *const c_void) -> i32 {
     if let Some(n) = skip(3) {
-        tracing::info!(n, "acceleration-structure builder: validations skipped (VICTORY_BVH_STUB)");
+        tracing::info!(
+            n,
+            "acceleration-structure builder: validations skipped (VICTORY_BVH_STUB)"
+        );
     }
     0
 }
@@ -227,9 +275,22 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), names.len());
-        assert!(!names.contains(&NAMES[3]), "the prebuild information stays the library's");
-        assert_eq!(STUBBED.iter().filter(|(_, k)| *k == Stub::Rehydrate).count(), 3);
-        assert!(STUBBED.iter().any(|(n, k)| *n == NAMES[2] && *k == Stub::Copy));
+        assert!(
+            !names.contains(&NAMES[3]),
+            "the prebuild information stays the library's"
+        );
+        assert_eq!(
+            STUBBED
+                .iter()
+                .filter(|(_, k)| *k == Stub::Rehydrate)
+                .count(),
+            3
+        );
+        assert!(
+            STUBBED
+                .iter()
+                .any(|(n, k)| *n == NAMES[2] && *k == Stub::Copy)
+        );
         assert!(STUBBED.iter().all(|(n, _)| n.contains("@XboxBvhBuilder@@")));
     }
 }

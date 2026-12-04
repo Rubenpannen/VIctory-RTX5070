@@ -44,17 +44,16 @@ pub(crate) fn sources(data: &[u8]) -> Vec<Source<'_>> {
     if sgd5::is_sgd5(data) {
         out.extend(sgd5::records(data).map(Source::Packed));
     }
-    let raw = memchr::memmem::find_iter(data, b"DXBC")
-        .filter_map(|offset| {
-            let tail = &data[offset..];
-            // DXBC total size, validated below. Hash the container, not the
-            // rest of its carrier, so offline warming uses the runtime key.
-            // (From VIctory-NVIDIA b1369af, Yusuf Al-Khawaldeh.)
-            let size = u32::from_le_bytes(tail.get(0x18..0x1c)?.try_into().ok()?) as usize;
-            let data = tail.get(..size)?;
-            Container::parse(data).ok()?;
-            Some(Source::Raw { offset, data })
-        });
+    let raw = memchr::memmem::find_iter(data, b"DXBC").filter_map(|offset| {
+        let tail = &data[offset..];
+        // DXBC total size, validated below. Hash the container, not the
+        // rest of its carrier, so offline warming uses the runtime key.
+        // (From VIctory-NVIDIA b1369af, Yusuf Al-Khawaldeh.)
+        let size = u32::from_le_bytes(tail.get(0x18..0x1c)?.try_into().ok()?) as usize;
+        let data = tail.get(..size)?;
+        Container::parse(data).ok()?;
+        Some(Source::Raw { offset, data })
+    });
     out.extend(raw);
     out
 }
@@ -115,7 +114,9 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
                 };
                 found_here += 1;
                 t.containers += 1;
-                let dxil = container.part(FourCC::DXIL).or(container.part(FourCC::ACCC));
+                let dxil = container
+                    .part(FourCC::DXIL)
+                    .or(container.part(FourCC::ACCC));
                 t.with_dxil_part += usize::from(dxil.is_some());
                 let program = dxil.and_then(|p| DxilProgram::parse(p.data).ok());
                 let mut listing = Vec::new();
@@ -187,7 +188,12 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
                 if verbose {
                     // As a run's log and a replay name it (`hash=`).
                     let hash = blake3::hash(&bytes).to_hex();
-                    println!("{}{} #{}: {line}", path.display(), source.label(), &hash[..16]);
+                    println!(
+                        "{}{} #{}: {line}",
+                        path.display(),
+                        source.label(),
+                        &hash[..16]
+                    );
                     for l in &listing {
                         println!("{l}");
                     }

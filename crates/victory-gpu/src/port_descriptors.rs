@@ -46,7 +46,10 @@
 //! until the fallback looks at its page; nothing reads such a slot as a
 //! descriptor (the title wrote no descriptor there).
 
-use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering::{AcqRel, Acquire, Relaxed, Release}};
+use std::sync::atomic::{
+    AtomicPtr, AtomicU8, AtomicU64, AtomicUsize,
+    Ordering::{AcqRel, Acquire, Relaxed, Release},
+};
 
 /// Whether renderer port #2 is on.
 pub fn on() -> bool {
@@ -121,22 +124,37 @@ pub(crate) fn adopt(start: u64, count: u32) -> bool {
 fn adopt_now(start: u64, count: u32) -> bool {
     let mut adopted = ADOPTED.write().unwrap_or_else(|e| e.into_inner());
     if adopted.is_some() {
-        tracing::info!(start = format_args!("{start:#x}"), count, "renderer port 2: another placed view heap, looked at by its pages as before");
+        tracing::info!(
+            start = format_args!("{start:#x}"),
+            count,
+            "renderer port 2: another placed view heap, looked at by its pages as before"
+        );
         return false;
     }
     let count = count as usize;
-    let leak = |n: usize| -> &'static [AtomicU8] { Box::leak((0..n).map(|_| AtomicU8::new(0)).collect()) };
+    let leak =
+        |n: usize| -> &'static [AtomicU8] { Box::leak((0..n).map(|_| AtomicU8::new(0)).collect()) };
     // (Never freed: a store of the title's may be marking while the heap
     // goes; a few MB at most.)
     let slots = leak(count);
     let chunks = leak(count.div_ceil(CHUNK));
-    let writers: &'static [AtomicUsize] = Box::leak((0..(count * 32).div_ceil(1 << 16)).map(|_| AtomicUsize::new(0)).collect());
+    let writers: &'static [AtomicUsize] = Box::leak(
+        (0..(count * 32).div_ceil(1 << 16))
+            .map(|_| AtomicUsize::new(0))
+            .collect(),
+    );
     MARKS.slots.store(slots.as_ptr().cast_mut(), Release);
     MARKS.chunks.store(chunks.as_ptr().cast_mut(), Release);
     MARKS.start.store(start, Release);
     // Last: a store that sees a length sees the rest.
     MARKS.len.store(count as u64 * 32, Release);
-    *adopted = Some(Adopted { start, count, slots, chunks, writers });
+    *adopted = Some(Adopted {
+        start,
+        count,
+        slots,
+        chunks,
+        writers,
+    });
     tracing::info!(
         start = format_args!("{start:#x}"),
         count,
@@ -152,13 +170,20 @@ pub(crate) fn let_go(start: u64) {
     if adopted.as_ref().is_some_and(|a| a.start == start) {
         MARKS.len.store(0, Release);
         *adopted = None;
-        tracing::info!(start = format_args!("{start:#x}"), "renderer port 2: the marked view heap went");
+        tracing::info!(
+            start = format_args!("{start:#x}"),
+            "renderer port 2: the marked view heap went"
+        );
     }
 }
 
 /// Whether the heap at `start` is the one whose slots are marked.
 pub(crate) fn adopted(start: u64) -> bool {
-    ADOPTED.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|a| a.start == start)
+    ADOPTED
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|a| a.start == start)
 }
 
 /// Marks the slot at `handle` (a record our own calls wrote), if it is in the
@@ -184,7 +209,9 @@ pub(crate) fn mark(handle: u64) {
 
 /// Whether slot `index`'s mark is set (told, not yet taken).
 fn marked(a: &Adopted, index: u32) -> bool {
-    a.slots.get(index as usize).is_some_and(|s| s.load(Acquire) != 0)
+    a.slots
+        .get(index as usize)
+        .is_some_and(|s| s.load(Acquire) != 0)
 }
 
 /// The marked slots of the heap at `start`, each mark cleared, as runs of
@@ -202,7 +229,10 @@ pub(crate) fn take(start: u64) -> Option<Vec<(u32, u32)>> {
         // Cleared before its slots are read: a mark set meanwhile sets it again.
         chunk.swap(0, AcqRel);
         let first = c * CHUNK;
-        for (i, slot) in a.slots[first..(first + CHUNK).min(a.count)].iter().enumerate() {
+        for (i, slot) in a.slots[first..(first + CHUNK).min(a.count)]
+            .iter()
+            .enumerate()
+        {
             if slot.load(Relaxed) == 0 || slot.swap(0, AcqRel) == 0 {
                 continue;
             }
@@ -226,7 +256,9 @@ pub(crate) fn faulted(at: usize, rip: usize) {
     if MARKS.len.load(Relaxed) == 0 {
         return;
     }
-    let Ok(adopted) = ADOPTED.try_read() else { return };
+    let Ok(adopted) = ADOPTED.try_read() else {
+        return;
+    };
     if let Some(a) = adopted.as_ref() {
         let off = (at as u64).wrapping_sub(a.start);
         if let Some(w) = a.writers.get((off >> 16) as usize) {
@@ -239,14 +271,25 @@ pub(crate) fn faulted(at: usize, rip: usize) {
 /// (`VICTORY_PORT_DESCRIPTORS_EVERY=<frames>`, 8 if not given).
 fn check_every() -> u64 {
     static N: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *N.get_or_init(|| std::env::var("VICTORY_PORT_DESCRIPTORS_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8u64).max(1))
+    *N.get_or_init(|| {
+        std::env::var("VICTORY_PORT_DESCRIPTORS_EVERY")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(8u64)
+            .max(1)
+    })
 }
 
 /// Pages the fallback looks at a frame (`VICTORY_PORT_DESCRIPTORS_CHECK=<pages>`,
 /// 16 if not given; 0: none).
 fn check_budget() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| std::env::var("VICTORY_PORT_DESCRIPTORS_CHECK").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(16usize))
+    *N.get_or_init(|| {
+        std::env::var("VICTORY_PORT_DESCRIPTORS_CHECK")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(16usize)
+    })
 }
 
 /// The fallback's pages: those the watch said were written, not looked at yet;
@@ -259,7 +302,12 @@ struct Fallback {
     next: usize,
 }
 
-static FALLBACK: std::sync::Mutex<Fallback> = std::sync::Mutex::new(Fallback { pages: std::collections::BTreeSet::new(), asked: 0, looked: 0, next: 0 });
+static FALLBACK: std::sync::Mutex<Fallback> = std::sync::Mutex::new(Fallback {
+    pages: std::collections::BTreeSet::new(),
+    asked: 0,
+    looked: 0,
+    next: 0,
+});
 
 /// Whether to ask the write watch of the marked heap this frame.
 pub(crate) fn ask_due(frame: u64) -> bool {
@@ -293,7 +341,12 @@ pub(crate) fn to_check(frame: u64) -> Vec<usize> {
     let mut out = Vec::new();
     while out.len() < check_budget() {
         let from = f.next;
-        let Some(&page) = f.pages.range(from..).next().or_else(|| f.pages.iter().next()) else {
+        let Some(&page) = f
+            .pages
+            .range(from..)
+            .next()
+            .or_else(|| f.pages.iter().next())
+        else {
             break;
         };
         f.pages.remove(&page);
@@ -309,7 +362,14 @@ pub(crate) fn to_check(frame: u64) -> Vec<usize> {
 /// taken this frame (its own run comes, or its page was read first). `same`:
 /// the record's three words are the ones last seen there (other bytes of the
 /// slot changed). Whether it was such a record.
-pub(crate) fn missed(index: u32, handle: u64, view: bool, tabled: bool, told_now: bool, same: bool) -> bool {
+pub(crate) fn missed(
+    index: u32,
+    handle: u64,
+    view: bool,
+    tabled: bool,
+    told_now: bool,
+    same: bool,
+) -> bool {
     if !view {
         CHECKED[2].fetch_add(1, Relaxed);
         return false;
@@ -323,7 +383,9 @@ pub(crate) fn missed(index: u32, handle: u64, view: bool, tabled: bool, told_now
         return false;
     }
     let adopted = ADOPTED.read().unwrap_or_else(|e| e.into_inner());
-    let Some(a) = adopted.as_ref() else { return false };
+    let Some(a) = adopted.as_ref() else {
+        return false;
+    };
     if marked(a, index) {
         // Told, not taken yet.
         CHECKED[3].fetch_add(1, Relaxed);
@@ -335,9 +397,18 @@ pub(crate) fn missed(index: u32, handle: u64, view: bool, tabled: bool, told_now
     }
     let n = CHECKED[1].fetch_add(1, Relaxed);
     MISSED_ALL.fetch_add(1, Relaxed);
-    let rip = a.writers.get(((handle - a.start) >> 16) as usize).map_or(0, |w| w.load(Relaxed));
+    let rip = a
+        .writers
+        .get(((handle - a.start) >> 16) as usize)
+        .map_or(0, |w| w.load(Relaxed));
     let (base, size) = (IMAGE[0].load(Relaxed), IMAGE[1].load(Relaxed));
-    let faulted = if rip >= base && rip < base + size { format!("title+{:#x}", rip - base) } else if rip != 0 { format!("{rip:#x} (not the title's)") } else { "not known (no fault on its block)".into() };
+    let faulted = if rip >= base && rip < base + size {
+        format!("title+{:#x}", rip - base)
+    } else if rip != 0 {
+        format!("{rip:#x} (not the title's)")
+    } else {
+        "not known (no fault on its block)".into()
+    };
     {
         let mut by = WRITERS.lock().unwrap_or_else(|e| e.into_inner());
         *by.entry(faulted.clone()).or_default() += 1;
@@ -361,13 +432,16 @@ pub(crate) fn missed(index: u32, handle: u64, view: bool, tabled: bool, told_now
 #[cfg(feature = "diagnostics")]
 pub(crate) fn trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| on() && std::env::var("VICTORY_PORT_DESCRIPTORS_TRACE").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| {
+        on() && std::env::var("VICTORY_PORT_DESCRIPTORS_TRACE").is_ok_and(|v| v.trim() == "1")
+    })
 }
 
 /// Since the start, by what the slot held before, what kind of view it holds
 /// now and whether the host showed nothing there: untold view records.
 #[cfg(feature = "diagnostics")]
-static TRACED: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32, bool), u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+static TRACED: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32, bool), u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 /// Since the start: untold view records traced, and those whose slot before
 /// them (one lower) was traced just before on the same thread's page.
 #[cfg(feature = "diagnostics")]
@@ -395,13 +469,27 @@ pub(crate) fn traced(index: u32, old: &[u8], new: &[u8], kind: u32, shown_none: 
     } else {
         "other data"
     };
-    *TRACED.lock().unwrap_or_else(|e| e.into_inner()).entry((before, kind, shown_none)).or_default() += 1;
+    *TRACED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry((before, kind, shown_none))
+        .or_default() += 1;
     let n = TRACED_RUNS[0].fetch_add(1, Relaxed);
     if LAST.replace(index) == index.wrapping_sub(1) {
         TRACED_RUNS[1].fetch_add(1, Relaxed);
     }
     if n < 48 {
-        let hex = |b: &[u8]| b.chunks(4).map(|w| w.iter().rev().map(|x| format!("{x:02x}")).collect::<String>()).collect::<Vec<_>>().join(" ");
+        let hex = |b: &[u8]| {
+            b.chunks(4)
+                .map(|w| {
+                    w.iter()
+                        .rev()
+                        .map(|x| format!("{x:02x}"))
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         tracing::info!(slot = index, in_128k = format_args!("{:#x}", (u64::from(index) * 32) & 0x1ffff), before, kind, shown_none, old = %hex(old), new = %hex(new), "renderer port 2's trace: an untold view record (VICTORY_PORT_DESCRIPTORS_TRACE)");
     }
 }
@@ -420,7 +508,15 @@ fn trace_line() {
         .iter()
         .map(|(key, n)| {
             let (before, kind, none) = **key;
-            format!("{n}: {} view, before it {before}, the host slot {}", kinds[(kind & 3) as usize], if none { "showed nothing" } else { "showed a view" })
+            format!(
+                "{n}: {} view, before it {before}, the host slot {}",
+                kinds[(kind & 3) as usize],
+                if none {
+                    "showed nothing"
+                } else {
+                    "showed a view"
+                }
+            )
         })
         .collect::<Vec<_>>()
         .join("; ");
@@ -479,7 +575,10 @@ unsafe fn copied(to: *mut u8, from: *const u8, n: usize, real: usize) -> *mut u8
     let len = MARKS.len.load(Acquire);
     if len != 0 && n >= 4 {
         let start = MARKS.start.load(Relaxed);
-        let (lo, hi) = ((to as u64).max(start), (to as u64 + n as u64).min(start + len));
+        let (lo, hi) = (
+            (to as u64).max(start),
+            (to as u64 + n as u64).min(start + len),
+        );
         if lo < hi {
             COPIES[0].fetch_add(1, Relaxed);
             // Each slot whose first word now lies in the copy and is a view's.
@@ -524,7 +623,8 @@ pub(crate) static CHECKED: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 /// Since the start: view records the fallback found that no mark told of.
 static MISSED_ALL: AtomicU64 = AtomicU64::new(0);
 /// Since the start: the missed records by the place that first faulted on their block.
-static WRITERS: std::sync::Mutex<std::collections::BTreeMap<String, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+static WRITERS: std::sync::Mutex<std::collections::BTreeMap<String, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 /// Since the start: slots taken, of them marked by our calls; pages checked.
 static ALL: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
@@ -535,20 +635,35 @@ pub(crate) fn line(frames: f64) {
     }
     let [taken, takings, ns] = [0, 1, 2].map(|i| TAKEN[i].swap(0, Relaxed));
     let ours = MARKED_BY_US.swap(0, Relaxed);
-    let [pages, missed, other, pending, check_ns, tabled, told_now, same] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| CHECKED[i].swap(0, Relaxed));
+    let [
+        pages,
+        missed,
+        other,
+        pending,
+        check_ns,
+        tabled,
+        told_now,
+        same,
+    ] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| CHECKED[i].swap(0, Relaxed));
     let copies = [0, 1].map(|i| COPIES[i].swap(0, Relaxed));
     ALL[0].fetch_add(taken, Relaxed);
     ALL[1].fetch_add(ours, Relaxed);
     ALL[2].fetch_add(pages, Relaxed);
     if !working() {
-        tracing::info!("renderer port 2 (VICTORY_PORT_DESCRIPTORS=1): not working, no store of the title's was patched");
+        tracing::info!(
+            "renderer port 2 (VICTORY_PORT_DESCRIPTORS=1): not working, no store of the title's was patched"
+        );
         return;
     }
     let writers = {
         let by = WRITERS.lock().unwrap_or_else(|e| e.into_inner());
         let mut v: Vec<(&String, &u64)> = by.iter().collect();
         v.sort_by(|a, b| b.1.cmp(a.1));
-        v.iter().take(6).map(|(w, n)| format!("{w} {n}")).collect::<Vec<_>>().join(", ")
+        v.iter()
+            .take(6)
+            .map(|(w, n)| format!("{w} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     tracing::info!(
         "renderer port 2 (VICTORY_PORT_DESCRIPTORS=1) per frame: {:.0} slots told (of them {:.0} marked by our calls, the rest by the title's {} patched stores) in {:.1} takings, {:.3} ms taking; \
@@ -573,7 +688,11 @@ pub(crate) fn line(frames: f64) {
         ALL[1].load(Relaxed),
         ALL[2].load(Relaxed),
         MISSED_ALL.load(Relaxed),
-        if writers.is_empty() { "none".into() } else { writers }
+        if writers.is_empty() {
+            "none".into()
+        } else {
+            writers
+        }
     );
     #[cfg(feature = "diagnostics")]
     trace_line();

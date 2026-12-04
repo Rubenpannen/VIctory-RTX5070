@@ -39,7 +39,10 @@ static RETRY_UPLOAD_AT: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn allocation_error(error: &windows::core::Error) {
     if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
-        RETRY_UPLOAD_AT.fetch_max(crate::host::coarse_ms().saturating_add(500), Ordering::Relaxed);
+        RETRY_UPLOAD_AT.fetch_max(
+            crate::host::coarse_ms().saturating_add(500),
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -63,7 +66,12 @@ fn sample_commit(now: u64) -> u64 {
     let next = NEXT_COMMIT_SAMPLE.load(Ordering::Relaxed);
     if now >= next
         && NEXT_COMMIT_SAMPLE
-            .compare_exchange(next, now.saturating_add(32), Ordering::Relaxed, Ordering::Relaxed)
+            .compare_exchange(
+                next,
+                now.saturating_add(32),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
             .is_ok()
         && let Some(status) = memory_status()
     {
@@ -142,10 +150,18 @@ pub(crate) fn pressure_relative() -> bool {
 /// measured on a 32 GB PC only, where the floors do not bind: without them
 /// a 20 GB PC entered at 1.2 GB free). Either enters; both must clear to
 /// leave.
-fn next_pressure_relative(was: bool, physical: u64, commit: u64, total_physical: u64, commit_limit: u64) -> bool {
+fn next_pressure_relative(
+    was: bool,
+    physical: u64,
+    commit: u64,
+    total_physical: u64,
+    commit_limit: u64,
+) -> bool {
     let commit_line = (3 * GIB).max(commit_limit / 100 * 8);
-    let (physical_in, physical_out) =
-        ((total_physical / 100 * 6).max(1536 * MIB), (total_physical / 10).max(2560 * MIB));
+    let (physical_in, physical_out) = (
+        (total_physical / 100 * 6).max(1536 * MIB),
+        (total_physical / 10).max(2560 * MIB),
+    );
     if was {
         commit < commit_line / 2 * 3 || physical < physical_out
     } else {
@@ -166,12 +182,20 @@ pub(crate) fn refresh() {
     if !on() {
         return;
     }
-    let Some(status) = memory_status() else { return };
+    let Some(status) = memory_status() else {
+        return;
+    };
     let (physical, commit) = (status.ullAvailPhys, status.ullAvailPageFile);
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
     let was = pressured();
     let pressure = if pressure_relative() {
-        next_pressure_relative(was, physical, commit, status.ullTotalPhys, status.ullTotalPageFile)
+        next_pressure_relative(
+            was,
+            physical,
+            commit,
+            status.ullTotalPhys,
+            status.ullTotalPageFile,
+        )
     } else {
         next_pressure(was, physical, commit)
     };
@@ -217,11 +241,16 @@ pub(crate) fn refresh() {
                 texture_staging_mib = crate::texture::live_staging_bytes() >> 20,
                 spare_scratch_mib = crate::host::ALIVE[4].load(Ordering::Relaxed) >> 20,
                 read_back_pool_mib = crate::texback::pool_bytes() >> 20,
-                game_filled_gpu_texture_mib = crate::resource::KINDS[1].load(Ordering::Relaxed) >> 20,
+                game_filled_gpu_texture_mib =
+                    crate::resource::KINDS[1].load(Ordering::Relaxed) >> 20,
                 "host memory pressure: limiting texture prefetch and idle upload storage"
             );
         } else {
-            tracing::info!(physical_free_mib = physical >> 20, available_commit_mib = commit >> 20, "host memory pressure cleared");
+            tracing::info!(
+                physical_free_mib = physical >> 20,
+                available_commit_mib = commit >> 20,
+                "host memory pressure cleared"
+            );
         }
     }
 }
@@ -300,12 +329,17 @@ pub(crate) fn keep_high(
     device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
     object: &impl windows::core::Interface,
 ) {
-    use windows::Win32::Graphics::Direct3D12::{D3D12_RESIDENCY_PRIORITY_HIGH, ID3D12Device1, ID3D12Pageable};
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESIDENCY_PRIORITY_HIGH, ID3D12Device1, ID3D12Pageable,
+    };
     use windows::core::Interface;
     if !priority_high() {
         return;
     }
-    let (Ok(device), Ok(object)) = (device.cast::<ID3D12Device1>(), object.cast::<ID3D12Pageable>()) else {
+    let (Ok(device), Ok(object)) = (
+        device.cast::<ID3D12Device1>(),
+        object.cast::<ID3D12Pageable>(),
+    ) else {
         PRIORITY_HIGH[1].fetch_add(1, Ordering::Relaxed);
         return;
     };
@@ -326,7 +360,13 @@ pub(crate) fn keep_high(
 
 /// A soft per-frame admission limit. A single texture can cross it. The
 /// queue retains unserved slots so they can be retried on later frames.
-pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited: bool, staging: u64) -> u64 {
+pub(crate) fn prefetch_limit(
+    bytes: u64,
+    pressure: bool,
+    critical: bool,
+    limited: bool,
+    staging: u64,
+) -> u64 {
     if critical {
         bytes.min(16 << 20)
     } else if pressure && pressure_relative() && !(limited && staging >= GIB) {
@@ -377,17 +417,44 @@ mod tests {
     fn relative_pressure_goes_by_the_pcs_own_sizes() {
         let r = next_pressure_relative;
         // 32 GB RAM, 64 GB commit limit: commit line max(3, 5.1) = 5.1 GB; physical 1.9 / 3.2 GB.
-        assert!(!r(false, 2560 * MIB, 26 * GIB, 32 * GIB, 64 * GIB), "the street drive is not pressure");
-        assert!(r(false, 1800 * MIB, 26 * GIB, 32 * GIB, 64 * GIB), "under 6 % of RAM free");
-        assert!(r(false, 8 * GIB, 5 * GIB, 32 * GIB, 64 * GIB), "commit at its line");
-        assert!(r(true, 3 * GIB, 26 * GIB, 32 * GIB, 64 * GIB), "physical not yet back to 10 %");
-        assert!(!r(true, 4 * GIB, 26 * GIB, 32 * GIB, 64 * GIB), "both clear");
-        assert!(r(true, 8 * GIB, 7 * GIB, 32 * GIB, 64 * GIB), "commit not yet 1.5 times its line");
+        assert!(
+            !r(false, 2560 * MIB, 26 * GIB, 32 * GIB, 64 * GIB),
+            "the street drive is not pressure"
+        );
+        assert!(
+            r(false, 1800 * MIB, 26 * GIB, 32 * GIB, 64 * GIB),
+            "under 6 % of RAM free"
+        );
+        assert!(
+            r(false, 8 * GIB, 5 * GIB, 32 * GIB, 64 * GIB),
+            "commit at its line"
+        );
+        assert!(
+            r(true, 3 * GIB, 26 * GIB, 32 * GIB, 64 * GIB),
+            "physical not yet back to 10 %"
+        );
+        assert!(
+            !r(true, 4 * GIB, 26 * GIB, 32 * GIB, 64 * GIB),
+            "both clear"
+        );
+        assert!(
+            r(true, 8 * GIB, 7 * GIB, 32 * GIB, 64 * GIB),
+            "commit not yet 1.5 times its line"
+        );
         // 16 GB RAM, 32 GB commit limit: commit line 3 GB; physical 0.96 / 1.6 GB, held to the
         // floors of 1.5 / 2.5 GB.
-        assert!(!r(false, 1600 * MIB, 10 * GIB, 16 * GIB, 32 * GIB), "1.6 GB free and commit to spare");
-        assert!(r(false, 1200 * MIB, 10 * GIB, 16 * GIB, 32 * GIB), "under the floor of 1.5 GB");
-        assert!(r(true, 2 * GIB, 10 * GIB, 16 * GIB, 32 * GIB), "not yet back to 2.5 GB");
+        assert!(
+            !r(false, 1600 * MIB, 10 * GIB, 16 * GIB, 32 * GIB),
+            "1.6 GB free and commit to spare"
+        );
+        assert!(
+            r(false, 1200 * MIB, 10 * GIB, 16 * GIB, 32 * GIB),
+            "under the floor of 1.5 GB"
+        );
+        assert!(
+            r(true, 2 * GIB, 10 * GIB, 16 * GIB, 32 * GIB),
+            "not yet back to 2.5 GB"
+        );
         assert!(r(false, 4 * GIB, 3 * GIB, 16 * GIB, 32 * GIB));
         // Graded cut (with the switch read as it is in this process: off unless set).
         if pressure_relative() {
@@ -398,8 +465,14 @@ mod tests {
     #[test]
     fn prefetch_respects_existing_budgets_and_resumes_after_recovery() {
         assert_eq!(prefetch_limit(512 << 20, false, false, true, GIB), 64 << 20);
-        assert_eq!(prefetch_limit(512 << 20, false, false, true, GIB - 1), 512 << 20);
-        assert_eq!(prefetch_limit(512 << 20, false, false, false, 2 * GIB), 512 << 20);
+        assert_eq!(
+            prefetch_limit(512 << 20, false, false, true, GIB - 1),
+            512 << 20
+        );
+        assert_eq!(
+            prefetch_limit(512 << 20, false, false, false, 2 * GIB),
+            512 << 20
+        );
         assert_eq!(prefetch_limit(0, true, true, false, 0), 0);
         assert_eq!(prefetch_limit(8 << 20, true, true, false, 0), 8 << 20);
         assert_eq!(prefetch_limit(512 << 20, true, false, false, 0), 64 << 20);

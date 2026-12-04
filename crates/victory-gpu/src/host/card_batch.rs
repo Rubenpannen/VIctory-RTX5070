@@ -11,7 +11,9 @@
 //! (From foxhound 03cd747, readmet3xt-lab, a port of VIctory-NVIDIA 330d1c27,
 //! Ethan Anderson.)
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION, ID3D12GraphicsCommandList};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION, ID3D12GraphicsCommandList,
+};
 
 /// What the compared ranges of one batched dispatch share: the copy, its
 /// hashes, where the copy starts in its first piece, its size, and the

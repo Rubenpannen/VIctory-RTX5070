@@ -134,7 +134,13 @@ pub(crate) mod occlusion {
         Lost,
     }
 
-    const LATE_NAMES: [&str; 5] = ["not in this list", "kind mismatch", "draw dropped", "slots used up", "device lost"];
+    const LATE_NAMES: [&str; 5] = [
+        "not in this list",
+        "kind mismatch",
+        "draw dropped",
+        "slots used up",
+        "device lost",
+    ];
 
     fn late_index(why: Late) -> usize {
         match why {
@@ -165,7 +171,8 @@ pub(crate) mod occlusion {
 
     /// The line every 5 s while on, with what came since the last.
     pub(crate) fn line() {
-        static LAST: std::sync::Mutex<(Option<std::time::Instant>, [u64; 9])> = std::sync::Mutex::new((None, [0; 9]));
+        static LAST: std::sync::Mutex<(Option<std::time::Instant>, [u64; 9])> =
+            std::sync::Mutex::new((None, [0; 9]));
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         let now = std::time::Instant::now();
         if last.0.is_some_and(|t| now.duration_since(t).as_secs() < 5) {
@@ -188,7 +195,10 @@ pub(crate) mod occlusion {
         if d.iter().all(|&v| v == 0) {
             return;
         }
-        let late: Vec<String> = (0..5).filter(|&k| d[4 + k] != 0).map(|k| format!("{} {}", d[4 + k], LATE_NAMES[k])).collect();
+        let late: Vec<String> = (0..5)
+            .filter(|&k| d[4 + k] != 0)
+            .map(|k| format!("{} {}", d[4 + k], LATE_NAMES[k]))
+            .collect();
         tracing::info!(
             "occlusion queries (VICTORY_QUERIES), last 5 s: {} begun, {} resolved into read-back, {} answered from a measurement ({} hidden, {} visible), {} answered visible without one ({})",
             d[0],
@@ -197,7 +207,11 @@ pub(crate) mod occlusion {
             d[2],
             d[3],
             d[4..].iter().sum::<u64>(),
-            if late.is_empty() { "-".to_string() } else { late.join(", ") }
+            if late.is_empty() {
+                "-".to_string()
+            } else {
+                late.join(", ")
+            }
         );
     }
 
@@ -207,11 +221,16 @@ pub(crate) mod occlusion {
     /// object. An address used again for a new heap names the new one; begin, end and resolve of
     /// one list name the same, so an answer is still that list's own measurement. The lists that
     /// used a host heap keep it alive ([`crate::host::HostList::keep`]).
-    static HEAPS: std::sync::Mutex<Option<HashMap<usize, (u32, Option<ID3D12QueryHeap>)>>> = std::sync::Mutex::new(None);
+    static HEAPS: std::sync::Mutex<Option<HashMap<usize, (u32, Option<ID3D12QueryHeap>)>>> =
+        std::sync::Mutex::new(None);
 
     /// A title occlusion heap of `count` queries was made at `heap`.
     pub(crate) fn made(heap: This, count: u32) {
-        HEAPS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(heap as usize, (count, None));
+        HEAPS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(heap as usize, (count, None));
     }
 
     /// The title heap at `heap` was let go.
@@ -230,7 +249,11 @@ pub(crate) mod occlusion {
         }
         if native.is_none() {
             let host = crate::host::host()?;
-            let desc = D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_OCCLUSION, Count: *count, NodeMask: 0 };
+            let desc = D3D12_QUERY_HEAP_DESC {
+                Type: D3D12_QUERY_HEAP_TYPE_OCCLUSION,
+                Count: *count,
+                NodeMask: 0,
+            };
             let mut made = None;
             // SAFETY: an occlusion heap description for our device.
             unsafe { host.device.CreateQueryHeap(&desc, &mut made) }.ok()?;
@@ -266,7 +289,13 @@ pub(crate) mod occlusion {
     impl Recording {
         /// `BeginQuery(heap, kind, index)` at this place of `list`; the host heap, for the list
         /// to keep.
-        pub(crate) fn begin(&mut self, list: &ID3D12GraphicsCommandList, heap: This, kind: u32, index: u32) -> Option<ID3D12QueryHeap> {
+        pub(crate) fn begin(
+            &mut self,
+            list: &ID3D12GraphicsCommandList,
+            heap: This,
+            kind: u32,
+            index: u32,
+        ) -> Option<ID3D12QueryHeap> {
             let native = native(heap, index)?;
             let key = (heap as usize, index);
             self.ended.remove(&key);
@@ -277,13 +306,27 @@ pub(crate) mod occlusion {
             BEGUN.fetch_add(1, Relaxed);
             // SAFETY: an open direct list; an index inside the heap (checked by `native`).
             unsafe { list.BeginQuery(&native, D3D12_QUERY_TYPE(kind as i32), index) };
-            self.open.insert(key, Open { heap: native.clone(), kind, mismatch: false, dropped: false });
+            self.open.insert(
+                key,
+                Open {
+                    heap: native.clone(),
+                    kind,
+                    mismatch: false,
+                    dropped: false,
+                },
+            );
             Some(native)
         }
 
         /// `EndQuery(heap, kind, index)` at this place of `list`: the result resolved into the
         /// list's read-back buffer when it is whole.
-        pub(crate) fn end(&mut self, list: &ID3D12GraphicsCommandList, heap: This, kind: u32, index: u32) {
+        pub(crate) fn end(
+            &mut self,
+            list: &ID3D12GraphicsCommandList,
+            heap: This,
+            kind: u32,
+            index: u32,
+        ) {
             let key = (heap as usize, index);
             let Some(open) = self.open.remove(&key) else {
                 return;
@@ -303,7 +346,16 @@ pub(crate) mod occlusion {
                         self.used += 1;
                         MEASURED.fetch_add(1, Relaxed);
                         // SAFETY: this list ended the query; the slot is the list's until it is reset.
-                        unsafe { list.ResolveQueryData(&open.heap, D3D12_QUERY_TYPE(kind as i32), index, 1, &buffer, offset as u64) };
+                        unsafe {
+                            list.ResolveQueryData(
+                                &open.heap,
+                                D3D12_QUERY_TYPE(kind as i32),
+                                index,
+                                1,
+                                &buffer,
+                                offset as u64,
+                            )
+                        };
                         Ok(base + offset)
                     }
                     None => Err(Late::Full),
@@ -364,7 +416,8 @@ pub(crate) mod occlusion {
     /// Whether the device is lost, asked at most once in 100 ms (a measured answer read after a
     /// loss would be zeros: "hidden").
     pub(crate) fn device_lost() -> bool {
-        static LAST: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+        static LAST: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
+            std::sync::Mutex::new(None);
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, lost)) = *last
             && (lost || at.elapsed().as_millis() < 100)
@@ -372,7 +425,8 @@ pub(crate) mod occlusion {
             return lost;
         }
         // SAFETY: a status query on our live device.
-        let lost = crate::host::host().is_none_or(|h| unsafe { h.device.GetDeviceRemovedReason() }.is_err());
+        let lost = crate::host::host()
+            .is_none_or(|h| unsafe { h.device.GetDeviceRemovedReason() }.is_err());
         *last = Some((std::time::Instant::now(), lost));
         lost
     }
@@ -393,7 +447,11 @@ pub(crate) mod occlusion {
             let h = 0x1000 as This;
             r.ended.insert((h as usize, 1), (0, Ok(0x5000)));
             assert_eq!(r.answer(h, 0, 1), Ok(0x5000));
-            assert_eq!(r.answer(h, 1, 1), Err(Late::Mismatch), "measured as occlusion, resolved as binary");
+            assert_eq!(
+                r.answer(h, 1, 1),
+                Err(Late::Mismatch),
+                "measured as occlusion, resolved as binary"
+            );
             r.ended.insert((h as usize, 2), (0, Err(Late::Dropped)));
             assert_eq!(r.answer(h, 0, 2), Err(Late::Dropped));
             // A reset forgets every answer: nothing is kept for a later list.
@@ -405,7 +463,13 @@ pub(crate) mod occlusion {
         fn a_heap_is_known_by_its_address_until_it_goes() {
             let h = 0x7000_1230 as This;
             made(h, 4);
-            let known = |h: This| HEAPS.lock().unwrap().as_ref().and_then(|m| m.get(&(h as usize)).map(|e| e.0));
+            let known = |h: This| {
+                HEAPS
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|m| m.get(&(h as usize)).map(|e| e.0))
+            };
             assert_eq!(known(h), Some(4));
             // Past its count: no host heap, the answer stays visible.
             assert!(native(h, 4).is_none());
@@ -416,7 +480,16 @@ pub(crate) mod occlusion {
 
         #[test]
         fn the_late_counts_have_a_name_each() {
-            for (k, why) in [Late::NotHere, Late::Mismatch, Late::Dropped, Late::Full, Late::Lost].into_iter().enumerate() {
+            for (k, why) in [
+                Late::NotHere,
+                Late::Mismatch,
+                Late::Dropped,
+                Late::Full,
+                Late::Lost,
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 assert_eq!(late_index(why), k);
                 assert!(!LATE_NAMES[k].is_empty());
             }

@@ -99,8 +99,12 @@ impl Orphans {
             return;
         }
         let from = start.saturating_sub(self.longest);
-        let hit: Vec<(u64, u64)> =
-            self.spans.range((from, 0)..(end, 0)).map(|(&span, _)| span).filter(|span| span.1 > start).collect();
+        let hit: Vec<(u64, u64)> = self
+            .spans
+            .range((from, 0)..(end, 0))
+            .map(|(&span, _)| span)
+            .filter(|span| span.1 > start)
+            .collect();
         for span in hit {
             let Some(slots) = self.spans.remove(&span) else {
                 continue;
@@ -142,8 +146,11 @@ impl super::HostHeap {
         if ready.is_empty() {
             return 0;
         }
-        let due: Vec<u32> =
-            ready.iter().map(|r| r.0).filter(|&slot| !self.tabled_lately(slot, frame)).collect();
+        let due: Vec<u32> = ready
+            .iter()
+            .map(|r| r.0)
+            .filter(|&slot| !self.tabled_lately(slot, frame))
+            .collect();
         {
             let mut textures = self.queue(crate::descriptor::queue_site::MADE_DUE);
             for &slot in &due {
@@ -154,12 +161,20 @@ impl super::HostHeap {
         for &(slot, why, waited) in &ready {
             COUNTS[if why == Why::Landed { 1 } else { 2 }].fetch_add(1, Relaxed);
             if SAID.fetch_add(1, Relaxed) < 48 {
-                tracing::info!(slot, ?why, waited_ms = waited, frame, "view repoint: a slot left out of the spans is due again");
+                tracing::info!(
+                    slot,
+                    ?why,
+                    waited_ms = waited,
+                    frame,
+                    "view repoint: a slot left out of the spans is due again"
+                );
             }
         }
         static LAST: AtomicU64 = AtomicU64::new(0);
         let last = LAST.load(Relaxed);
-        if now.saturating_sub(last) >= 5_000 && LAST.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+        if now.saturating_sub(last) >= 5_000
+            && LAST.compare_exchange(last, now, Relaxed, Relaxed).is_ok()
+        {
             let [left, landed, freed, dropped] = COUNTS.each_ref().map(|c| c.load(Relaxed));
             tracing::info!(
                 left_out = left,

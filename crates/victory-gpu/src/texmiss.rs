@@ -136,11 +136,16 @@ fn civil(days: u64) -> (u64, u64, u64) {
 /// The time now: the date as `yyyymmdd`, and hours, minutes, seconds and
 /// milliseconds of the day (UTC, as the log's lines).
 fn clock() -> (String, [u64; 4]) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
     let (secs, ms) = (now.as_secs(), u64::from(now.subsec_millis()));
     let (y, m, d) = civil(secs / 86_400);
     let day = secs % 86_400;
-    (format!("{y:04}{m:02}{d:02}"), [day / 3600, day / 60 % 60, day % 60, ms])
+    (
+        format!("{y:04}{m:02}{d:02}"),
+        [day / 3600, day / 60 % 60, day % 60, ms],
+    )
 }
 
 /// Whether lines are written: the switch is set and the file could be made.
@@ -160,7 +165,9 @@ pub(crate) fn on() -> bool {
         return file.is_some();
     }
     let (date, [h, m, s, _]) = clock();
-    let path = folder.join("logs").join(format!("textures-{date}-{h:02}{m:02}{s:02}Z.csv"));
+    let path = folder
+        .join("logs")
+        .join(format!("textures-{date}-{h:02}{m:02}{s:02}Z.csv"));
     let made = victory_core::ensure_outside_repo(&path)
         .map_err(|e| e.to_string())
         .and_then(|()| std::fs::create_dir_all(folder.join("logs")).map_err(|e| e.to_string()))
@@ -173,7 +180,11 @@ pub(crate) fn on() -> bool {
                 "utc,ms,frame,event,slot,waited_ms,noticed_ms,frames,looks,why,kind,address,width,height,depth,levels,format,layout,flags,\
                  first,view_format,bytes,mapped,room"
             );
-            *file = Some(File { out, held: HashMap::new(), unflushed: 0 });
+            *file = Some(File {
+                out,
+                held: HashMap::new(),
+                unflushed: 0,
+            });
             OPEN.store(true, Relaxed);
             tracing::info!(
                 file = %path.display(),
@@ -222,7 +233,8 @@ fn described(view: Option<&View>) -> String {
             let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
             let width = u64::from(resource[4]) | u64::from(resource[5]) << 32;
             let first = crate::resource::first_mip(desc);
-            let bytes = crate::resource::placed_bytes_from(resource, first).map_or(String::new(), |b| b.to_string());
+            let bytes = crate::resource::placed_bytes_from(resource, first)
+                .map_or(String::new(), |b| b.to_string());
             format!(
                 "placed,{address:#x},{width},{},{},{},{},{},{:#x},{first},{},{bytes}",
                 resource[6],
@@ -235,11 +247,14 @@ fn described(view: Option<&View>) -> String {
             )
         }
         Some(View::Shader(object, desc)) => {
-            let [width, height, format, levels] = crate::resource::shape_of(*object as crate::object::This).unwrap_or_default();
+            let [width, height, format, levels] =
+                crate::resource::shape_of(*object as crate::object::This).unwrap_or_default();
             let (first, view_format) = desc.map_or((String::new(), String::new()), |d| {
                 (crate::resource::first_mip(&d).to_string(), d[0].to_string())
             });
-            format!("object,{object:#x},{width},{height},,{levels},{format},,,{first},{view_format},")
+            format!(
+                "object,{object:#x},{width},{height},,{levels},{format},,,{first},{view_format},"
+            )
         }
         _ => "-,,,,,,,,,,,".into(),
     }
@@ -278,18 +293,24 @@ pub(crate) fn line(event: &str, slot: u32, view: Option<&View>, line: Line, alwa
     // (Not by the neutral texture alone: every slot new to a texture has
     // that for a moment, and one 32x32 texture that 81,303 slots showed
     // made 42 % of a file's lines so, 55 MB in five minutes.)
-    let long = line.waited_ms.is_some_and(|ms| ms >= least().unwrap_or(0)) || line.frames.is_some_and(|frames| frames >= 2);
+    let long = line.waited_ms.is_some_and(|ms| ms >= least().unwrap_or(0))
+        || line.frames.is_some_and(|frames| frames >= 2);
     // Due for two frames or more before the pass took it: it waited for its
     // turn (the pass has a time for each frame, and takes slots it looks at
     // again in turns with those never looked at).
     let turn = line.turn.filter(|&frames| frames >= 2);
-    let held_up = turn.is_some() || held.is_some_and(|counts| counts[..Why::Neutral as usize].iter().any(|&n| n > 0));
+    let held_up = turn.is_some()
+        || held.is_some_and(|counts| counts[..Why::Neutral as usize].iter().any(|&n| n > 0));
     if !(always || long || (ends && held_up)) {
         return;
     }
     let why = {
         let mut parts: Vec<String> = held.map_or(Vec::new(), |held| {
-            WHYS.iter().zip(held).filter(|&(_, n)| n > 0).map(|(name, n)| format!("{name}:{n}")).collect()
+            WHYS.iter()
+                .zip(held)
+                .filter(|&(_, n)| n > 0)
+                .map(|(name, n)| format!("{name}:{n}"))
+                .collect()
         });
         parts.extend(turn.map(|frames| format!("turn:{frames}")));
         parts.join(" ")
@@ -332,7 +353,17 @@ pub(crate) fn waiting_due() -> bool {
 /// `waiting` of them looked at and not uploaded, or uploaded in part. The
 /// file is brought up to date on the disk.
 pub(crate) fn waiting_all(slots: u64, waiting: u64) {
-    line("waiting_all", 0, None, Line { looks: Some(slots), frames: Some(waiting), ..Line::default() }, true);
+    line(
+        "waiting_all",
+        0,
+        None,
+        Line {
+            looks: Some(slots),
+            frames: Some(waiting),
+            ..Line::default()
+        },
+        true,
+    );
     if let Some(file) = FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         file.unflushed = 0;
         let _ = file.out.flush();
@@ -363,13 +394,31 @@ mod tests {
     /// is, its size, depth, levels and format, and the view's first level.
     #[test]
     fn a_placed_view_is_described() {
-        let resource = [3, 0, 0, 0, 512, 0, 256, (8 << 16) | 1, 98, 1, 0, 261, 0x30_0000, 0];
+        let resource = [
+            3,
+            0,
+            0,
+            0,
+            512,
+            0,
+            256,
+            (8 << 16) | 1,
+            98,
+            1,
+            0,
+            261,
+            0x30_0000,
+            0,
+        ];
         let mut desc = [0u32; 16];
         desc[0] = 99;
         desc[10] = 0x4000_0000;
         desc[11] = 0xb;
         let text = described(Some(&View::Placed(false, resource, desc)));
-        assert!(text.starts_with("placed,0xb40000000,512,256,1,8,98,261,0x300000,"), "{text}");
+        assert!(
+            text.starts_with("placed,0xb40000000,512,256,1,8,98,261,0x300000,"),
+            "{text}"
+        );
         assert_eq!(text.split(',').count(), 12);
         assert_eq!(described(None).split(',').count(), 12);
     }

@@ -83,7 +83,10 @@ pub(super) fn split_send() -> bool {
         && relay()
         && send::own()
         && !upq::on()
-        && HOST.get().and_then(|host| host.as_ref()).is_some_and(|host| host.relay_copying().is_some())
+        && HOST
+            .get()
+            .and_then(|host| host.as_ref())
+            .is_some_and(|host| host.relay_copying().is_some())
 }
 
 /// What [`Host::submit`] took for copies in the card's memory, for
@@ -122,13 +125,15 @@ unsafe impl Send for Handoff {}
 
 /// The submissions published and not taken by [`sender`] yet, oldest first;
 /// how many were published, and how many sent.
-static SENDS: Mutex<(std::collections::VecDeque<Box<Handoff>>, u64, u64)> = Mutex::new((std::collections::VecDeque::new(), 0, 0));
+static SENDS: Mutex<(std::collections::VecDeque<Box<Handoff>>, u64, u64)> =
+    Mutex::new((std::collections::VecDeque::new(), 0, 0));
 static SENDS_MOVED: std::sync::Condvar = std::sync::Condvar::new();
 
 /// Since the last frame-rate line, of [`sender`]: submissions sent,
 /// microseconds it worked, of them waiting for landings; microseconds other
 /// submissions waited for it ([`wait_sent`]).
-pub(super) static SEND_STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+pub(super) static SEND_STATS: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// A submission is published: the sender sends it.
 pub(super) fn publish(handoff: Box<Handoff>) {
@@ -175,7 +180,9 @@ pub(super) fn wait_sent() {
 
 /// The thread that sends published submissions, in order.
 fn sender() {
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
     // SAFETY: this thread's own priority.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
     crate::cores::keep_on_fast_cores("victory-send");
@@ -204,7 +211,9 @@ fn sender() {
     }));
     if ended.is_err() {
         // Nothing published would ever be sent, nor land.
-        fail(format_args!("the thread that sends prepared submissions panicked (VICTORY_SUBMIT_SPLIT)"));
+        fail(format_args!(
+            "the thread that sends prepared submissions panicked (VICTORY_SUBMIT_SPLIT)"
+        ));
     }
 }
 
@@ -227,7 +236,10 @@ fn sender_wait(done: impl Fn(&Line) -> bool) {
 
 /// [`SEND_STATS`], for the frame-rate line.
 pub(super) fn line_of_sends(frames: f64) {
-    let sends: Vec<f64> = SEND_STATS.iter().map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    let sends: Vec<f64> = SEND_STATS
+        .iter()
+        .map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames)
+        .collect();
     if sends[0] > 0.0 || split_send() {
         tracing::info!(
             "the thread that sends prepared submissions, per frame (VICTORY_SUBMIT_SPLIT): {:.1} sent, it worked {:.1} ms, \
@@ -259,10 +271,19 @@ impl Host {
         // their plans stayed out and the results never started again.
         if h.flown && self.card_results_low() {
             let waiting = std::time::Instant::now();
-            sender_wait(|line| !line.settling && !line.line.iter().any(|l| matches!(l, Late::Run(f) if f.fence < h.fence)));
+            sender_wait(|line| {
+                !line.settling
+                    && !line
+                        .line
+                        .iter()
+                        .any(|l| matches!(l, Late::Run(f) if f.fence < h.fence))
+            });
             SEND_STATS[2].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
-        let card = h.take.take().and_then(|take| self.card_record(take, None, h.flown));
+        let card = h
+            .take
+            .take()
+            .and_then(|take| self.card_record(take, None, h.flown));
         // The compare goes in an `ExecuteCommandLists` call of its own
         // (`execute_apart`), as `Host::submit` sends it.
         let compare = card.as_ref().and_then(|c| c.check.clone());
@@ -277,7 +298,9 @@ impl Host {
                 _ => None,
             }) {
                 Some(flight) => flight.card = Some(card),
-                None => fail(format_args!("a published submission is not in the line (VICTORY_SUBMIT_SPLIT)")),
+                None => fail(format_args!(
+                    "a published submission is not in the line (VICTORY_SUBMIT_SPLIT)"
+                )),
             }
         }
         stage.next("sending: waiting for the heaps' records");
@@ -304,7 +327,11 @@ impl Host {
             h.lists.push(Some(behind));
             h.firsts.iter_mut().for_each(|first| *first += 1);
         }
-        let cuts: Vec<usize> = h.parts.iter().filter_map(|&n| h.firsts.get(n).copied()).collect();
+        let cuts: Vec<usize> = h
+            .parts
+            .iter()
+            .filter_map(|&n| h.firsts.get(n).copied())
+            .collect();
         // SAFETY: closed lists; the fence is ours, and its value was given
         // under the submission lock, in the order of this thread's sends.
         let signalled = unsafe {
@@ -320,7 +347,9 @@ impl Host {
         crate::timeline::sent(sending, h.fence, stamp);
         self.card_sent();
         if let Err(e) = signalled {
-            fail(format_args!("a published submission could not be followed by a signal ({e})"));
+            fail(format_args!(
+                "a published submission could not be followed by a signal ({e})"
+            ));
         }
         SEND_STATS[0].fetch_add(1, Ordering::Relaxed);
         SEND_STATS[1].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);

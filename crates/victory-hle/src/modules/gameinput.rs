@@ -130,7 +130,10 @@ const LETTER_POSITIONS: [(u32, u8); 16] = [
 
 /// The scan code of the stand-in pad's letter `vk` on a US layout.
 fn letter_position(vk: u8) -> Option<u32> {
-    LETTER_POSITIONS.iter().find(|(_, letter)| *letter == vk).map(|&(scan, _)| scan)
+    LETTER_POSITIONS
+        .iter()
+        .find(|(_, letter)| *letter == vk)
+        .map(|&(scan, _)| scan)
 }
 
 /// Which of the stand-in pad's keys `key` is. A letter key counts by where
@@ -139,7 +142,10 @@ fn letter_position(vk: u8) -> Option<u32> {
 /// keys (Esc, Enter, the arrows) are the same key on every layout. 0: a
 /// letter key in none of the pad's places.
 fn pad_key(key: &KeyState) -> u8 {
-    match LETTER_POSITIONS.iter().find(|(scan, _)| *scan == key.scan_code) {
+    match LETTER_POSITIONS
+        .iter()
+        .find(|(scan, _)| *scan == key.scan_code)
+    {
         Some(&(_, letter)) => letter,
         None if key.virtual_key.is_ascii_uppercase() => 0,
         None => key.virtual_key,
@@ -1430,10 +1436,13 @@ mod host {
                 .map(|(i, vk)| KeyState {
                     // A scripted letter is the stand-in pad's key of that
                     // name, where a US layout has it (`pad_key`).
-                    scan_code: (i < scripted_keys).then_some(vk).and_then(super::letter_position).unwrap_or_else(|| {
-                        // SAFETY: plain query.
-                        unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) }
-                    }),
+                    scan_code: (i < scripted_keys)
+                        .then_some(vk)
+                        .and_then(super::letter_position)
+                        .unwrap_or_else(|| {
+                            // SAFETY: plain query.
+                            unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) }
+                        }),
                     virtual_key: vk,
                     // shortcut: no characters (code point 0);
                     // the title reads scan codes and virtual keys only.
@@ -1486,9 +1495,12 @@ mod host {
     fn from_world() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| {
-            let on = std::env::var("VICTORY_KEYS_FROM").is_ok_and(|v| v.trim().eq_ignore_ascii_case("world"));
+            let on = std::env::var("VICTORY_KEYS_FROM")
+                .is_ok_and(|v| v.trim().eq_ignore_ascii_case("world"));
             if on {
-                tracing::info!("scripted keys count from the world's first frame (VICTORY_KEYS_FROM=world)");
+                tracing::info!(
+                    "scripted keys count from the world's first frame (VICTORY_KEYS_FROM=world)"
+                );
             }
             on
         })
@@ -1524,10 +1536,14 @@ mod host {
             (Instant::now(), keys.collect())
         });
         let (start, keys) = &*SCRIPT;
-        let mut down: Vec<u8> = match script_base(*start, victory_gpu::world_since(), from_world()) {
+        let mut down: Vec<u8> = match script_base(*start, victory_gpu::world_since(), from_world())
+        {
             Some(base) => {
                 let now = base.elapsed();
-                keys.iter().filter(|&&(from, to, _)| (from..to).contains(&now)).map(|&(_, _, vk)| vk).collect()
+                keys.iter()
+                    .filter(|&&(from, to, _)| (from..to).contains(&now))
+                    .map(|&(_, _, vk)| vk)
+                    .collect()
             }
             None => Vec::new(),
         };
@@ -2039,7 +2055,11 @@ mod tests {
     #[test]
     fn the_stand_in_pad_reads_letters_by_their_place() {
         // An AZERTY keyboard: the key above S is marked Z, the one left of S is Q.
-        let at = |scan_code, virtual_key| KeyState { scan_code, virtual_key, ..Default::default() };
+        let at = |scan_code, virtual_key| KeyState {
+            scan_code,
+            virtual_key,
+            ..Default::default()
+        };
         let pad = fallback(&[at(0x11, b'Z'), at(0x1E, b'Q')]);
         assert_eq!((pad.left_x, pad.left_y, pad.left_trigger), (-1.0, 1.0, 0.0));
         // Its key marked W is in the bottom row, where the left trigger is; the one marked A is

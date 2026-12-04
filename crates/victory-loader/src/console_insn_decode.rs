@@ -163,7 +163,11 @@ struct ModRm {
 
 impl ModRm {
     fn split(b: u8) -> Self {
-        Self { mode: b >> 6, reg: (b >> 3) & 7, rm: b & 7 }
+        Self {
+            mode: b >> 6,
+            reg: (b >> 3) & 7,
+            rm: b & 7,
+        }
     }
 
     /// Whether the operand is a register (mode 3) rather than memory.
@@ -200,7 +204,10 @@ impl Prefixes {
 /// A legacy prefix: operand and address size, the two repeat prefixes,
 /// segment overrides and LOCK.
 fn is_legacy(b: u8) -> bool {
-    matches!(b, 0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x66 | 0x67 | 0xf0 | 0xf2 | 0xf3)
+    matches!(
+        b,
+        0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x66 | 0x67 | 0xf0 | 0xf2 | 0xf3
+    )
 }
 
 fn is_rex(b: u8) -> bool {
@@ -236,7 +243,11 @@ fn read_prefixes(cur: &mut Cursor<'_>) -> Prefixes {
 /// mode 2. In mode 0 there is one only for "no base" (r/m 5, RIP-relative, or
 /// a SIB base of 5), of 4 bytes.
 fn skip_memory_operand(cur: &mut Cursor<'_>, m: ModRm) -> Option<()> {
-    let sib_base = if m.rm == 4 { Some(cur.byte()? & 7) } else { None };
+    let sib_base = if m.rm == 4 {
+        Some(cur.byte()? & 7)
+    } else {
+        None
+    };
     let displacement = match m.mode {
         1 => 1,
         2 => 4,
@@ -284,7 +295,9 @@ fn rdpid(cur: &mut Cursor<'_>, pre: &Prefixes) -> Option<Insn> {
     if pre.repeat != Some(0xf3) || !m.is_register() || m.reg != 7 {
         return None;
     }
-    Some(Insn::Rdpid { reg: m.rm + pre.rex_b() })
+    Some(Insn::Rdpid {
+        reg: m.rm + pre.rex_b(),
+    })
 }
 
 /// EXTRQ (66) or INSERTQ (F2) after its opcode byte, 78 (the field in two
@@ -306,7 +319,14 @@ fn sse4a(cur: &mut Cursor<'_>, pre: &Prefixes, opcode: u8) -> Option<Insn> {
     if !insert && immediate && m.reg != 0 {
         return None;
     }
-    let field = if immediate { Field::Imm { len: cur.byte()?, idx: cur.byte()? } } else { Field::Reg(rm) };
+    let field = if immediate {
+        Field::Imm {
+            len: cur.byte()?,
+            idx: cur.byte()?,
+        }
+    } else {
+        Field::Reg(rm)
+    };
     let (op, xmm) = match (insert, immediate) {
         (true, _) => (FieldOp::Insert { from: rm }, reg),
         (false, true) => (FieldOp::Extract, rm),
@@ -330,7 +350,11 @@ pub fn decode(code: &[u8]) -> Option<Found> {
             0xfc => {
                 // The whole loop, when it is one and has no prefix: emulated
                 // as one, it faults once instead of once a cache line.
-                let bound = if unprefixed { zero_loop(&mut cur) } else { None };
+                let bound = if unprefixed {
+                    zero_loop(&mut cur)
+                } else {
+                    None
+                };
                 match bound {
                     Some(bound) => Insn::ClzeroLoop { bound },
                     None => Insn::Clzero { addr32: pre.addr32 },
@@ -370,12 +394,20 @@ mod tests {
 
     /// EXTRQ on XMM `xmm`.
     fn extract(xmm: u8, field: Field) -> Insn {
-        Sse4a { op: Extract, xmm, field }
+        Sse4a {
+            op: Extract,
+            xmm,
+            field,
+        }
     }
 
     /// INSERTQ into XMM `xmm`, from XMM `from`.
     fn insert(xmm: u8, from: u8, field: Field) -> Insn {
-        Sse4a { op: Insert { from }, xmm, field }
+        Sse4a {
+            op: Insert { from },
+            xmm,
+            field,
+        }
     }
 
     /// A field given by the two immediates.
@@ -400,8 +432,14 @@ mod tests {
     #[test]
     fn clzero_carries_its_address_size() {
         expect(&[
-            (&[0x0f, 0x01, 0xfc, 0x90], Some((Clzero { addr32: false }, 3))),
-            (&[0x67, 0x0f, 0x01, 0xfc], Some((Clzero { addr32: true }, 4))),
+            (
+                &[0x0f, 0x01, 0xfc, 0x90],
+                Some((Clzero { addr32: false }, 3)),
+            ),
+            (
+                &[0x67, 0x0f, 0x01, 0xfc],
+                Some((Clzero { addr32: true }, 4)),
+            ),
         ]);
     }
 
@@ -410,10 +448,14 @@ mod tests {
     #[test]
     fn a_clzero_loop_is_one_instruction() {
         // clzero; add rax, 64; cmp rax, rcx; jb -12
-        let lo = [0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x48, 0x39, 0xc8, 0x72, 0xf4, 0xc3];
+        let lo = [
+            0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x48, 0x39, 0xc8, 0x72, 0xf4, 0xc3,
+        ];
         assert_eq!(dec(&lo), Some((ClzeroLoop { bound: 1 }, 12)));
         // ... cmp rax, r14 (REX.W|REX.R, reg field 6)
-        let hi = [0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xf0, 0x72, 0xf4];
+        let hi = [
+            0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xf0, 0x72, 0xf4,
+        ];
         assert_eq!(dec(&hi), Some((ClzeroLoop { bound: 14 }, 12)));
     }
 
@@ -422,7 +464,9 @@ mod tests {
     /// prefix in front.
     #[test]
     fn near_misses_of_the_loop_are_single_clzeros() {
-        let base = [0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x48, 0x39, 0xc8, 0x72, 0xf4];
+        let base = [
+            0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x48, 0x39, 0xc8, 0x72, 0xf4,
+        ];
         let mut far = base;
         far[11] = 0xf0;
         let mut other_rm = base;
@@ -430,7 +474,11 @@ mod tests {
         let mut step = base;
         step[6] = 0x20;
         for code in [far, other_rm, step] {
-            assert_eq!(dec(&code), Some((Clzero { addr32: false }, 3)), "{code:02x?}");
+            assert_eq!(
+                dec(&code),
+                Some((Clzero { addr32: false }, 3)),
+                "{code:02x?}"
+            );
         }
         let mut prefixed = vec![0x2e];
         prefixed.extend_from_slice(&base);
@@ -493,7 +541,10 @@ mod tests {
     #[test]
     fn prefixes_are_read_as_the_processor_reads_them() {
         expect(&[
-            (&[0x2e, 0x0f, 0x01, 0xfc], Some((Clzero { addr32: false }, 4))),
+            (
+                &[0x2e, 0x0f, 0x01, 0xfc],
+                Some((Clzero { addr32: false }, 4)),
+            ),
             (&[0x48, 0x0f, 0x01, 0xfd], Some((Rdpru, 4))),
             (&[0x64, 0x66, 0x0f, 0xae, 0x30], Some((Clwb, 5))),
             (&[0xf2, 0xf3, 0x0f, 0xc7, 0xfa], Some((Rdpid { reg: 2 }, 5))),
@@ -501,7 +552,10 @@ mod tests {
             // REX.B then F3: the REX is ignored, the register is rdx.
             (&[0x41, 0xf3, 0x0f, 0xc7, 0xfa], Some((Rdpid { reg: 2 }, 5))),
             // F3 then REX.B: r10.
-            (&[0xf3, 0x41, 0x0f, 0xc7, 0xfa], Some((Rdpid { reg: 10 }, 5))),
+            (
+                &[0xf3, 0x41, 0x0f, 0xc7, 0xfa],
+                Some((Rdpid { reg: 10 }, 5)),
+            ),
         ]);
     }
 
@@ -512,11 +566,20 @@ mod tests {
     fn sse4a_with_an_immediate_field() {
         expect(&[
             // EXTRQ xmm3, 8, 16: 66 0F 78 C3 08 10
-            (&[0x66, 0x0f, 0x78, 0xc3, 0x08, 0x10], Some((extract(3, imm(8, 16)), 6))),
+            (
+                &[0x66, 0x0f, 0x78, 0xc3, 0x08, 0x10],
+                Some((extract(3, imm(8, 16)), 6)),
+            ),
             // EXTRQ xmm12, 4, 2 with REX.B: 66 41 0F 78 C4 04 02
-            (&[0x66, 0x41, 0x0f, 0x78, 0xc4, 0x04, 0x02], Some((extract(12, imm(4, 2)), 7))),
+            (
+                &[0x66, 0x41, 0x0f, 0x78, 0xc4, 0x04, 0x02],
+                Some((extract(12, imm(4, 2)), 7)),
+            ),
             // INSERTQ xmm2, xmm5, 12, 40: F2 0F 78 D5 0C 28
-            (&[0xf2, 0x0f, 0x78, 0xd5, 0x0c, 0x28], Some((insert(2, 5, imm(12, 40)), 6))),
+            (
+                &[0xf2, 0x0f, 0x78, 0xd5, 0x0c, 0x28],
+                Some((insert(2, 5, imm(12, 40)), 6)),
+            ),
             // The immediate form with reg field 1 is not EXTRQ.
             (&[0x66, 0x0f, 0x78, 0xcb, 0x08, 0x10], None),
             // An immediate cut short.
@@ -531,13 +594,25 @@ mod tests {
     fn sse4a_with_a_register_field() {
         expect(&[
             // EXTRQ xmm1, xmm7: 66 0F 79 CF
-            (&[0x66, 0x0f, 0x79, 0xcf], Some((extract(1, Field::Reg(7)), 4))),
+            (
+                &[0x66, 0x0f, 0x79, 0xcf],
+                Some((extract(1, Field::Reg(7)), 4)),
+            ),
             // EXTRQ xmm9, xmm10 with REX.R and REX.B: 66 45 0F 79 CA
-            (&[0x66, 0x45, 0x0f, 0x79, 0xca], Some((extract(9, Field::Reg(10)), 5))),
+            (
+                &[0x66, 0x45, 0x0f, 0x79, 0xca],
+                Some((extract(9, Field::Reg(10)), 5)),
+            ),
             // INSERTQ xmm0, xmm6: F2 0F 79 C6
-            (&[0xf2, 0x0f, 0x79, 0xc6], Some((insert(0, 6, Field::Reg(6)), 4))),
+            (
+                &[0xf2, 0x0f, 0x79, 0xc6],
+                Some((insert(0, 6, Field::Reg(6)), 4)),
+            ),
             // INSERTQ xmm15, xmm8 with REX.R and REX.B: F2 45 0F 79 F8
-            (&[0xf2, 0x45, 0x0f, 0x79, 0xf8], Some((insert(15, 8, Field::Reg(8)), 5))),
+            (
+                &[0xf2, 0x45, 0x0f, 0x79, 0xf8],
+                Some((insert(15, 8, Field::Reg(8)), 5)),
+            ),
         ]);
     }
 
@@ -554,7 +629,16 @@ mod tests {
     /// Bytes that are none of them, and code that ends early.
     #[test]
     fn other_code_is_not_decoded() {
-        for code in [&[][..], &[0x90], &[0x0f], &[0x0f, 0x01], &[0x66], &[0xf3, 0x0f, 0xc7], &[0x0f, 0x01, 0xd0], &[0x0f, 0xa2]] {
+        for code in [
+            &[][..],
+            &[0x90],
+            &[0x0f],
+            &[0x0f, 0x01],
+            &[0x66],
+            &[0xf3, 0x0f, 0xc7],
+            &[0x0f, 0x01, 0xd0],
+            &[0x0f, 0xa2],
+        ] {
             assert_eq!(decode(code), None, "{code:02x?}");
         }
     }
@@ -581,7 +665,10 @@ mod tests {
         assert_eq!(insertq(d, 0, 8, 0), 0xffff_ffff_ffff_ff00);
         assert_eq!(insertq(d, 0x12, 8, 16), 0xffff_ffff_ff12_ffff);
         assert_eq!(insertq(0, 0xabcd, 4, 4), 0xd0);
-        assert_eq!(insertq(0, 0x1234_5678_9abc_def0, 0, 0), 0x1234_5678_9abc_def0);
+        assert_eq!(
+            insertq(0, 0x1234_5678_9abc_def0, 0, 0),
+            0x1234_5678_9abc_def0
+        );
         // Bits of the source above the length are not taken.
         assert_eq!(insertq(0, 0xff, 4, 0), 0x0f);
         // A field that would run past bit 63 is cut there.

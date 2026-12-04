@@ -165,7 +165,12 @@ fn shift_q(right: bool, xmm: u8, by: u8) -> Vec<u8> {
     if xmm >= 8 {
         code.push(0x41);
     }
-    code.extend([0x0f, 0x73, 0xc0 | (if right { 2 } else { 6 }) << 3 | (xmm & 7), by]);
+    code.extend([
+        0x0f,
+        0x73,
+        0xc0 | (if right { 2 } else { 6 }) << 3 | (xmm & 7),
+        by,
+    ]);
     code
 }
 
@@ -177,7 +182,12 @@ fn shift_q(right: bool, xmm: u8, by: u8) -> Vec<u8> {
 /// on the stack meanwhile, `lea` moving the stack pointer so that the flags stay.) `None` for
 /// the forms with the field in a register. (From sixmoon 8943aa8, srmoon.)
 fn sse4a_stub(at: usize, len: usize, stub: usize, what: Insn) -> Option<(Vec<u8>, usize)> {
-    let Insn::Sse4a { op, xmm: dst, field: Field::Imm { len: bits, idx } } = what else {
+    let Insn::Sse4a {
+        op,
+        xmm: dst,
+        field: Field::Imm { len: bits, idx },
+    } = what
+    else {
         return None;
     };
     let ones = |bits: u8| match bits & 63 {
@@ -253,7 +263,10 @@ unsafe fn patch_sse4a(at: usize, code: &[u8], len: usize, what: Insn) -> bool {
         (used + body.len() <= STUBS_LEN).then_some(())?;
         Some((body, jump(at, stub + entry)?))
     };
-    let mut chosen = stubs.iter().enumerate().find_map(|(i, region)| fits(region).map(|(body, jump)| (i, body, jump)));
+    let mut chosen = stubs
+        .iter()
+        .enumerate()
+        .find_map(|(i, region)| fits(region).map(|(body, jump)| (i, body, jump)));
     if chosen.is_none() {
         if stubs.len() >= STUB_REGIONS {
             return false;
@@ -296,7 +309,11 @@ pub fn jump(at: usize, to: usize) -> Option<[u8; 5]> {
 /// register not `rax`), `None` for another form. (The scratch register is saved on the stack
 /// and back before the compare, whose register it may be.)
 fn clzero_stub(at: usize, stub: usize, cmp: [u8; 3]) -> Option<Vec<u8>> {
-    if !matches!(cmp[0], 0x48 | 0x4c) || cmp[1] != 0x39 || cmp[2] & 0xc7 != 0xc0 || (cmp[0] == 0x48 && cmp[2] == 0xc0) {
+    if !matches!(cmp[0], 0x48 | 0x4c)
+        || cmp[1] != 0x39
+        || cmp[2] & 0xc7 != 0xc0
+        || (cmp[0] == 0x48 && cmp[2] == 0xc0)
+    {
         return None;
     }
     let mut code = vec![
@@ -328,13 +345,26 @@ const STUB_REGIONS: usize = 32;
 
 /// Memory for code within reach of a `jmp rel32` at `at`.
 pub fn near(at: usize) -> Option<usize> {
-    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
+    };
     let at = at & !0xffff;
-    (0x10_0000..0x7000_0000).step_by(0x10_0000).flat_map(|d| [at.checked_sub(d), at.checked_add(d)]).flatten().find_map(|place| {
-        // SAFETY: reserves free memory at that address or fails.
-        let got = unsafe { VirtualAlloc(place as *const _, STUBS_LEN, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) } as usize;
-        (got != 0).then_some(got)
-    })
+    (0x10_0000..0x7000_0000)
+        .step_by(0x10_0000)
+        .flat_map(|d| [at.checked_sub(d), at.checked_add(d)])
+        .flatten()
+        .find_map(|place| {
+            // SAFETY: reserves free memory at that address or fails.
+            let got = unsafe {
+                VirtualAlloc(
+                    place as *const _,
+                    STUBS_LEN,
+                    MEM_COMMIT | MEM_RESERVE,
+                    PAGE_EXECUTE_READWRITE,
+                )
+            } as usize;
+            (got != 0).then_some(got)
+        })
 }
 
 /// Replaces the `clzero` loop at `at`, whose 12 bytes are `code`: whether it did.
@@ -365,7 +395,10 @@ unsafe fn patch_clzero(at: usize, code: &[u8]) -> bool {
         (used + body.len() <= STUBS_LEN).then_some(())?;
         Some((body, jump(at, stub)?))
     };
-    let mut chosen = stubs.iter().enumerate().find_map(|(i, region)| fits(region).map(|(body, jump)| (i, body, jump)));
+    let mut chosen = stubs
+        .iter()
+        .enumerate()
+        .find_map(|(i, region)| fits(region).map(|(body, jump)| (i, body, jump)));
     if chosen.is_none() {
         // (Bounded: a loop whose patch keeps failing takes a stub at each fault.)
         if stubs.len() >= STUB_REGIONS {
@@ -431,7 +464,12 @@ const REPLACED_ROOM: usize = 256;
 /// after another thread rewrote it finds new bytes there, not the instruction it faulted on, and
 /// is sent back to run them ([`replaced_meanwhile`]).
 static REPLACED: [Replaced; REPLACED_ROOM] = [const {
-    Replaced { at: AtomicUsize::new(0), low: AtomicU64::new(0), high: AtomicU64::new(0), len: AtomicUsize::new(0) }
+    Replaced {
+        at: AtomicUsize::new(0),
+        low: AtomicU64::new(0),
+        high: AtomicU64::new(0),
+        len: AtomicUsize::new(0),
+    }
 }; REPLACED_ROOM];
 
 /// How many of [`REPLACED`]'s slots have been taken at some time: the ones looked through.
@@ -440,10 +478,13 @@ static REPLACED_USED: AtomicUsize = AtomicUsize::new(0);
 /// The bytes this module writes, or wrote, at `at`, as 16 bytes and how many of them count.
 fn replacement_at(at: usize) -> Option<([u8; 16], usize)> {
     let used = REPLACED_USED.load(Acquire);
-    REPLACED[..used].iter().find(|s| s.at.load(Acquire) == at).map(|s| {
-        let word = u128::from(s.low.load(Acquire)) | (u128::from(s.high.load(Acquire)) << 64);
-        (word.to_le_bytes(), s.len.load(Acquire))
-    })
+    REPLACED[..used]
+        .iter()
+        .find(|s| s.at.load(Acquire) == at)
+        .map(|s| {
+            let word = u128::from(s.low.load(Acquire)) | (u128::from(s.high.load(Acquire)) << 64);
+            (word.to_le_bytes(), s.len.load(Acquire))
+        })
 }
 
 /// What [`note_replacement`] changed, for [`take_back`]: the slot, and what it held before
@@ -460,14 +501,29 @@ fn note_replacement(at: usize, new: &[u8]) -> Option<Noted> {
     bytes[..new.len()].copy_from_slice(new);
     let word = u128::from_le_bytes(bytes);
     let used = REPLACED_USED.load(Relaxed);
-    let (slot, before) = match REPLACED[..used].iter().position(|s| s.at.load(Relaxed) == at) {
+    let (slot, before) = match REPLACED[..used]
+        .iter()
+        .position(|s| s.at.load(Relaxed) == at)
+    {
         Some(i) => {
             let s = &REPLACED[i];
-            (i, Some((s.low.load(Relaxed), s.high.load(Relaxed), s.len.load(Relaxed))))
+            (
+                i,
+                Some((
+                    s.low.load(Relaxed),
+                    s.high.load(Relaxed),
+                    s.len.load(Relaxed),
+                )),
+            )
         }
         None => {
-            let free = REPLACED[..used].iter().position(|s| s.at.load(Relaxed) == 0);
-            (free.or_else(|| (used < REPLACED_ROOM).then_some(used))?, None)
+            let free = REPLACED[..used]
+                .iter()
+                .position(|s| s.at.load(Relaxed) == 0);
+            (
+                free.or_else(|| (used < REPLACED_ROOM).then_some(used))?,
+                None,
+            )
         }
     };
     let s = &REPLACED[slot];
@@ -508,7 +564,10 @@ fn replaced_meanwhile(rip: usize, n: usize, unknown: bool) -> bool {
         return false;
     };
     // SAFETY: the `len` bytes read lie inside the `n` readable ones at `rip`.
-    unknown || (len <= n && (0..len).all(|k| unsafe { std::ptr::read_volatile((rip + k) as *const u8) } == bytes[k]))
+    unknown
+        || (len <= n
+            && (0..len)
+                .all(|k| unsafe { std::ptr::read_volatile((rip + k) as *const u8) } == bytes[k]))
 }
 
 /// Replaces the bytes at `at`, which are `was`, by `patch`, in one store that other threads
@@ -592,7 +651,16 @@ mod sites {
     /// Address, what is there (an index into [`NAMES`]), exceptions since the last line.
     static SITES: [(AtomicUsize, AtomicUsize, AtomicU64); 512] =
         [const { (AtomicUsize::new(0), AtomicUsize::new(0), AtomicU64::new(0)) }; 512];
-    const NAMES: [&str; 8] = ["other", "clwb", "monitorx", "mwaitx", "clzero", "clzero loop", "rdpru", "extrq/insertq"];
+    const NAMES: [&str; 8] = [
+        "other",
+        "clwb",
+        "monitorx",
+        "mwaitx",
+        "clzero",
+        "clzero loop",
+        "rdpru",
+        "extrq/insertq",
+    ];
     static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     static PATCHED: AtomicU64 = AtomicU64::new(0);
 
@@ -615,7 +683,9 @@ mod sites {
         let mut i = (at ^ at >> 9) % SITES.len();
         for _ in 0..8 {
             let s = &SITES[i];
-            let there = s.0.compare_exchange(0, at, Relaxed, Relaxed).unwrap_or_else(|there| there);
+            let there =
+                s.0.compare_exchange(0, at, Relaxed, Relaxed)
+                    .unwrap_or_else(|there| there);
             if there == 0 || there == at {
                 s.1.store(kind, Relaxed);
                 s.2.fetch_add(1, Relaxed);
@@ -636,8 +706,11 @@ mod sites {
     }
 
     fn line(seconds: f64) {
-        let mut all: Vec<(u64, usize, usize)> =
-            SITES.iter().map(|s| (s.2.swap(0, Relaxed), s.0.load(Relaxed), s.1.load(Relaxed))).filter(|s| s.0 > 0).collect();
+        let mut all: Vec<(u64, usize, usize)> = SITES
+            .iter()
+            .map(|s| (s.2.swap(0, Relaxed), s.0.load(Relaxed), s.1.load(Relaxed)))
+            .filter(|s| s.0 > 0)
+            .collect();
         all.sort_unstable_by_key(|s| std::cmp::Reverse(s.0));
         let mut kinds = [0u64; NAMES.len()];
         for s in &all {
@@ -649,8 +722,11 @@ mod sites {
             .filter(|(_, n)| *n > 0)
             .map(|(name, n)| format!("{name} {:.0}", n as f64 / seconds))
             .collect();
-        let top: Vec<String> =
-            all.iter().take(8).map(|s| format!("{:#x} {} {:.0}", s.1, NAMES[s.2], s.0 as f64 / seconds)).collect();
+        let top: Vec<String> = all
+            .iter()
+            .take(8)
+            .map(|s| format!("{:#x} {} {:.0}", s.1, NAMES[s.2], s.0 as f64 / seconds))
+            .collect();
         tracing::info!(
             "console CPU instructions that fault, a second: {}; places replaced so far: {}; the busiest places: {}",
             kinds.join(", "),
@@ -735,7 +811,11 @@ fn writable_to(va: usize, end: usize) -> Option<usize> {
     if remember {
         let (regions, answers) = WRITABLE.with(Cell::get);
         if let Some(&(_, to)) = regions.iter().find(|&&(from, to)| from <= va && va < to) {
-            let next = if answers >= ANSWERS { ([(0, 0); 4], 0) } else { (regions, answers + 1) };
+            let next = if answers >= ANSWERS {
+                ([(0, 0); 4], 0)
+            } else {
+                (regions, answers + 1)
+            };
             WRITABLE.with(|w| w.set(next));
             return Some(to.min(end));
         }
@@ -744,7 +824,10 @@ fn writable_to(va: usize, end: usize) -> Option<usize> {
     if m.State != MEM_COMMIT || m.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE) == 0 {
         return None;
     }
-    let (from, to) = (m.BaseAddress as usize, m.BaseAddress as usize + m.RegionSize);
+    let (from, to) = (
+        m.BaseAddress as usize,
+        m.BaseAddress as usize + m.RegionSize,
+    );
     if remember {
         WRITABLE.with(|w| {
             let (mut regions, answers) = w.get();
@@ -779,7 +862,9 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
     if replaced_meanwhile(rip, n, decoded.is_none()) {
         return CONTINUE_EXECUTION;
     }
-    let Some(Found { insn: what, len }) = decoded else { return 0 };
+    let Some(Found { insn: what, len }) = decoded else {
+        return 0;
+    };
     #[cfg(feature = "diagnostics")]
     sites::count(rip, what);
     told_once(what);
@@ -802,7 +887,11 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
         Insn::Clwb => {
             let nop = clwb_nop(&code[..len]);
             // (`patch_bytes`' own conditions: one aligned 16 bytes, stored in one go.)
-            if !patches_clwb() || nop.is_none() || (rip & 15) + len > 16 || !std::is_x86_feature_detected!("cmpxchg16b") {
+            if !patches_clwb()
+                || nop.is_none()
+                || (rip & 15) + len > 16
+                || !std::is_x86_feature_detected!("cmpxchg16b")
+            {
                 return 0;
             }
             // SAFETY (the patch): the instruction's own bytes at `rip`, in the title's code, which
@@ -817,7 +906,11 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
         }
         Insn::Clzero { addr32 } => {
             // With an address-size prefix (67) the address is EAX, zero-extended.
-            let rax = if addr32 { ctx.Rax & 0xffff_ffff } else { ctx.Rax };
+            let rax = if addr32 {
+                ctx.Rax & 0xffff_ffff
+            } else {
+                ctx.Rax
+            };
             let line = rax as usize & !63;
             if !writable(line, 64) {
                 return 0;
@@ -954,8 +1047,14 @@ fn kind_bit(insn: Insn) -> Option<u32> {
         Insn::Monitorx => 4,
         Insn::Mwaitx => 5,
         Insn::Rdpid { .. } => 6,
-        Insn::Sse4a { op: FieldOp::Extract, .. } => 7,
-        Insn::Sse4a { op: FieldOp::Insert { .. }, .. } => 8,
+        Insn::Sse4a {
+            op: FieldOp::Extract,
+            ..
+        } => 7,
+        Insn::Sse4a {
+            op: FieldOp::Insert { .. },
+            ..
+        } => 8,
         Insn::Ud2 => return None,
     };
     Some(1 << kind)
@@ -974,8 +1073,8 @@ fn told_once(insn: Insn) {
 /// r8..r15).
 fn register(ctx: &CONTEXT, n: u8) -> u64 {
     [
-        ctx.Rax, ctx.Rcx, ctx.Rdx, ctx.Rbx, ctx.Rsp, ctx.Rbp, ctx.Rsi, ctx.Rdi, ctx.R8, ctx.R9, ctx.R10, ctx.R11, ctx.R12, ctx.R13,
-        ctx.R14, ctx.R15,
+        ctx.Rax, ctx.Rcx, ctx.Rdx, ctx.Rbx, ctx.Rsp, ctx.Rbp, ctx.Rsi, ctx.Rdi, ctx.R8, ctx.R9,
+        ctx.R10, ctx.R11, ctx.R12, ctx.R13, ctx.R14, ctx.R15,
     ][usize::from(n & 15)]
 }
 
@@ -1065,11 +1164,21 @@ mod tests {
 
     #[test]
     fn wait_instructions_are_replaced_inside_sixteen_aligned_bytes() {
-        let word = u128::from_le_bytes([1, 2, 3, 4, 5, 6, 7, 0x0f, 0x01, 0xfb, 11, 12, 13, 14, 15, 16]);
+        let word = u128::from_le_bytes([
+            1, 2, 3, 4, 5, 6, 7, 0x0f, 0x01, 0xfb, 11, 12, 13, 14, 15, 16,
+        ]);
         let new = with_patch(word, 0x1007, &[0xf3, 0x90, 0x90]).unwrap();
-        assert_eq!(new.to_le_bytes(), [1, 2, 3, 4, 5, 6, 7, 0xf3, 0x90, 0x90, 11, 12, 13, 14, 15, 16]);
+        assert_eq!(
+            new.to_le_bytes(),
+            [
+                1, 2, 3, 4, 5, 6, 7, 0xf3, 0x90, 0x90, 11, 12, 13, 14, 15, 16
+            ]
+        );
         assert!(with_patch(word, 0x100d, &[0; 3]).is_some());
-        assert!(with_patch(word, 0x100e, &[0; 3]).is_none(), "crosses into the next sixteen");
+        assert!(
+            with_patch(word, 0x100e, &[0; 3]).is_none(),
+            "crosses into the next sixteen"
+        );
     }
 
     /// `monitorx; mwaitx; ret` in a page of its own: each is replaced at its first fault,
@@ -1077,12 +1186,18 @@ mod tests {
     #[test]
     fn a_wait_faults_once_and_the_page_keeps_its_protection() {
         use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualFree,
-            VirtualProtect, VirtualQuery,
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ,
+            PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery,
         };
         // SAFETY: memory of our own, read, written and run within its page.
         unsafe {
-            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE).cast::<u8>();
+            let page = VirtualAlloc(
+                std::ptr::null(),
+                4096,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+            .cast::<u8>();
             assert!(!page.is_null());
             let code = [0x0f, 0x01, 0xfa, 0x0f, 0x01, 0xfb, 0xc3];
             // The first over the end of its aligned eight bytes, as the title's is; and one
@@ -1090,7 +1205,10 @@ mod tests {
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(6), code.len());
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(46), code.len());
             let mut old = 0;
-            assert_ne!(VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut old), 0);
+            assert_ne!(
+                VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut old),
+                0
+            );
             let at = page as usize;
             let mut context: CONTEXT = std::mem::zeroed();
             for rip in [at + 6, at + 9, at + 46] {
@@ -1106,9 +1224,15 @@ mod tests {
                 run();
                 // A second thread that faulted at the same place meanwhile.
                 assert!(patch(at + 6, [0x0f, 0x01, 0xfa], [0x0f, 0x1f, 0x00]));
-                assert!(!patch(at + 46, [0x0f, 0x01, 0xfa], [0x0f, 0x1f, 0x00]), "crosses its sixteen bytes");
+                assert!(
+                    !patch(at + 46, [0x0f, 0x01, 0xfa], [0x0f, 0x1f, 0x00]),
+                    "crosses its sixteen bytes"
+                );
             }
-            assert_eq!(std::slice::from_raw_parts(page.add(46), 3), [0x0f, 0x01, 0xfa]);
+            assert_eq!(
+                std::slice::from_raw_parts(page.add(46), 3),
+                [0x0f, 0x01, 0xfa]
+            );
             let mut m: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
             VirtualQuery(page.cast(), &mut m, size_of_val(&m));
             assert_eq!(m.Protect, PAGE_EXECUTE_READ);
@@ -1121,11 +1245,20 @@ mod tests {
     #[test]
     fn clwb_becomes_a_no_op_of_its_length() {
         // clwb [rax]
-        assert_eq!(clwb_nop(&[0x66, 0x0f, 0xae, 0x30]).unwrap(), [0x66, 0x0f, 0x1f, 0x00]);
+        assert_eq!(
+            clwb_nop(&[0x66, 0x0f, 0xae, 0x30]).unwrap(),
+            [0x66, 0x0f, 0x1f, 0x00]
+        );
         // clwb [rbx + disp32]
-        assert_eq!(clwb_nop(&[0x66, 0x0f, 0xae, 0xb3, 1, 2, 3, 4]).unwrap(), [0x66, 0x0f, 0x1f, 0x83, 1, 2, 3, 4]);
+        assert_eq!(
+            clwb_nop(&[0x66, 0x0f, 0xae, 0xb3, 1, 2, 3, 4]).unwrap(),
+            [0x66, 0x0f, 0x1f, 0x83, 1, 2, 3, 4]
+        );
         // clwb fs:[r12]: a segment override, REX.B and a SIB byte.
-        assert_eq!(clwb_nop(&[0x64, 0x66, 0x41, 0x0f, 0xae, 0x34, 0x24]).unwrap(), [0x64, 0x66, 0x41, 0x0f, 0x1f, 0x04, 0x24]);
+        assert_eq!(
+            clwb_nop(&[0x64, 0x66, 0x41, 0x0f, 0xae, 0x34, 0x24]).unwrap(),
+            [0x64, 0x66, 0x41, 0x0f, 0x1f, 0x04, 0x24]
+        );
         assert_eq!(clwb_nop(&[0xf0, 0x66, 0x0f, 0xae, 0x30]), None);
     }
 
@@ -1136,18 +1269,27 @@ mod tests {
     #[test]
     fn a_clwb_faults_once() {
         use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualFree,
-            VirtualProtect, VirtualQuery,
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ,
+            PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery,
         };
         // SAFETY: memory of our own, read, written and run within its page.
         unsafe {
-            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE).cast::<u8>();
+            let page = VirtualAlloc(
+                std::ptr::null(),
+                4096,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+            .cast::<u8>();
             assert!(!page.is_null());
             let code = [0x66, 0x0f, 0xae, 0x30, 0xc3];
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(8), code.len());
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(30), code.len());
             let mut old = 0;
-            assert_ne!(VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut old), 0);
+            assert_ne!(
+                VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut old),
+                0
+            );
             let at = page as usize;
             let mut context: CONTEXT = std::mem::zeroed();
             context.Rip = at as u64 + 8;
@@ -1161,12 +1303,18 @@ mod tests {
             assert_eq!(emulate(&mut context), 0);
             assert_eq!(context.Rip, at as u64 + 30);
             if patches_clwb() {
-                assert_eq!(std::slice::from_raw_parts(page.add(8), 5), [0x66, 0x0f, 0x1f, 0x00, 0xc3]);
+                assert_eq!(
+                    std::slice::from_raw_parts(page.add(8), 5),
+                    [0x66, 0x0f, 0x1f, 0x00, 0xc3]
+                );
                 // It runs now (the no-op touches no memory, whatever rax holds).
                 let run: extern "system" fn() = std::mem::transmute(page.add(8));
                 run();
             }
-            assert_eq!(std::slice::from_raw_parts(page.add(30), 4), [0x66, 0x0f, 0xae, 0x30]);
+            assert_eq!(
+                std::slice::from_raw_parts(page.add(30), 4),
+                [0x66, 0x0f, 0xae, 0x30]
+            );
             let mut m: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
             VirtualQuery(page.cast(), &mut m, size_of_val(&m));
             assert_eq!(m.Protect, PAGE_EXECUTE_READ);
@@ -1181,23 +1329,35 @@ mod tests {
     #[test]
     fn a_fault_on_bytes_replaced_meanwhile_resumes_at_them() {
         use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc,
+            VirtualFree, VirtualProtect,
         };
         // SAFETY: memory of our own, read and written within its page; none of it is run.
         unsafe {
-            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE).cast::<u8>();
+            let page = VirtualAlloc(
+                std::ptr::null(),
+                4096,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+            .cast::<u8>();
             assert!(!page.is_null());
             let at = page as usize;
             let clwb = [0x66, 0x0f, 0xae, 0x30];
             let monitorx = [0x0f, 0x01, 0xfa];
-            let clzero_loop = [0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x48, 0x39, 0xc8, 0x72, 0xf4];
+            let clzero_loop = [
+                0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x48, 0x39, 0xc8, 0x72, 0xf4,
+            ];
             let nop = [0x0f, 0x1f, 0x00];
             std::ptr::copy_nonoverlapping(clwb.as_ptr(), page.add(8), clwb.len());
             std::ptr::copy_nonoverlapping(monitorx.as_ptr(), page.add(16), monitorx.len());
             std::ptr::copy_nonoverlapping(clzero_loop.as_ptr(), page.add(32), clzero_loop.len());
             std::ptr::copy_nonoverlapping(nop.as_ptr(), page.add(56), nop.len());
             let mut old = 0;
-            assert_ne!(VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut old), 0);
+            assert_ne!(
+                VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut old),
+                0
+            );
             // The first thread's replacements.
             let to_stub = jump(at + 32, at + 64).unwrap();
             assert!(patch(at + 8, clwb, [0x66, 0x0f, 0x1f, 0x00]));
@@ -1207,8 +1367,18 @@ mod tests {
             let mut context: CONTEXT = std::mem::zeroed();
             for rip in [at + 8, at + 16, at + 32] {
                 context.Rip = rip as u64;
-                assert_eq!(emulate(&mut context), CONTINUE_EXECUTION, "at {:#x}", rip - at);
-                assert_eq!(context.Rip, rip as u64, "resumes at the new bytes, at {:#x}", rip - at);
+                assert_eq!(
+                    emulate(&mut context),
+                    CONTINUE_EXECUTION,
+                    "at {:#x}",
+                    rip - at
+                );
+                assert_eq!(
+                    context.Rip,
+                    rip as u64,
+                    "resumes at the new bytes, at {:#x}",
+                    rip - at
+                );
             }
             context.Rip = (at + 56) as u64;
             assert_eq!(emulate(&mut context), 0);
@@ -1223,11 +1393,18 @@ mod tests {
     #[test]
     fn a_note_before_the_store_changes_nothing() {
         use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc,
+            VirtualFree, VirtualProtect,
         };
         // SAFETY: memory of our own, read and written within its page; none of it is run.
         unsafe {
-            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE).cast::<u8>();
+            let page = VirtualAlloc(
+                std::ptr::null(),
+                4096,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+            .cast::<u8>();
             assert!(!page.is_null());
             let at = page as usize;
             let clwb = [0x66, 0x0f, 0xae, 0x30];
@@ -1235,7 +1412,10 @@ mod tests {
             std::ptr::copy_nonoverlapping(clwb.as_ptr(), page.add(8), clwb.len());
             std::ptr::copy_nonoverlapping(monitorx.as_ptr(), page.add(24), monitorx.len());
             let mut old = 0;
-            assert_ne!(VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut old), 0);
+            assert_ne!(
+                VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut old),
+                0
+            );
             // Another thread has noted the place and not yet stored its bytes.
             {
                 let _one = PATCHING.lock().unwrap_or_else(|e| e.into_inner());
@@ -1259,19 +1439,30 @@ mod tests {
     /// and the pointer, the scratch register and the flags come out as from the loop.
     #[test]
     fn a_clzero_loop_becomes_plain_stores() {
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree};
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree,
+        };
         // Against rdx (rm rax, reg rdx) and against rcx, the scratch register.
-        for (cmp, by) in [([0x48, 0x39, 0xd0], 2), ([0x48, 0x39, 0xc8], 1), ([0x4c, 0x39, 0xc0], 8)] {
+        for (cmp, by) in [
+            ([0x48, 0x39, 0xd0], 2),
+            ([0x48, 0x39, 0xc8], 1),
+            ([0x4c, 0x39, 0xc0], 8),
+        ] {
             // SAFETY: memory of our own, written and run inside it.
             unsafe {
-                let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
+                let page = VirtualAlloc(
+                    std::ptr::null(),
+                    4096,
+                    MEM_COMMIT | MEM_RESERVE,
+                    PAGE_EXECUTE_READWRITE,
+                ) as usize;
                 assert_ne!(page, 0);
                 // A function of (start, end): the start in rax, the end in its register, the
                 // loop at 16, and what rax became.
                 let mut head = vec![0x48, 0x89, 0xc8]; // mov rax, rcx
                 match by {
-                    1 => head.extend([0x48, 0x89, 0xd1]),  // mov rcx, rdx
-                    8 => head.extend([0x49, 0x89, 0xd0]),  // mov r8, rdx
+                    1 => head.extend([0x48, 0x89, 0xd1]), // mov rcx, rdx
+                    8 => head.extend([0x49, 0x89, 0xd0]), // mov r8, rdx
                     _ => {}
                 }
                 head.resize(16, 0x90);
@@ -1292,7 +1483,10 @@ mod tests {
                 context.Rcx = context.Rdx;
                 context.R8 = context.Rdx;
                 assert_eq!(emulate(&mut context), CONTINUE_EXECUTION);
-                assert_eq!((context.Rip, context.Rax), (page as u64 + 28, first as u64 + 128));
+                assert_eq!(
+                    (context.Rip, context.Rax),
+                    (page as u64 + 28, first as u64 + 128)
+                );
                 if patches_clzero() {
                     assert_eq!(*((page + 16) as *const u8), 0xe9, "a jump");
                     block.fill(0xaa);
@@ -1301,7 +1495,12 @@ mod tests {
                     assert_eq!(run(first + 8, first + 130), first + 8 + 128);
                     let at = first - base;
                     assert!(block[at..at + 128].iter().all(|&b| b == 0));
-                    assert!(block[..at].iter().chain(&block[at + 128..]).all(|&b| b == 0xaa));
+                    assert!(
+                        block[..at]
+                            .iter()
+                            .chain(&block[at + 128..])
+                            .all(|&b| b == 0xaa)
+                    );
                     // An end at the start: one line.
                     block.fill(0xaa);
                     assert_eq!(run(first, first), first + 64);
@@ -1310,7 +1509,10 @@ mod tests {
                 VirtualFree(page as *mut _, 0, MEM_RELEASE);
             }
         }
-        assert!(clzero_stub(0x1000, 0x2000, [0x48, 0x39, 0xc0]).is_none(), "against rax itself");
+        assert!(
+            clzero_stub(0x1000, 0x2000, [0x48, 0x39, 0xc0]).is_none(),
+            "against rax itself"
+        );
         assert!(jump(0x1000, 0x9000_0000_0000).is_none(), "out of reach");
     }
 
@@ -1336,7 +1538,9 @@ mod tests {
     /// were, and the next instruction runs after it. (From sixmoon 8943aa8, srmoon.)
     #[test]
     fn sse4a_with_fields_in_the_instruction_becomes_sse2() {
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree};
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree,
+        };
         if !patches_sse4a() {
             return;
         }
@@ -1346,18 +1550,24 @@ mod tests {
         let d: u128 = 0xdead_beef_cafe_f00d_0bad_c0de_1234_5678;
         // (instruction, the register it changes: 0 xmm0, 2 xmm8)
         let cases: [(&[u8], usize); 8] = [
-            (&[0xf2, 0x0f, 0x78, 0xc1, 0x10, 0x10], 0),       // insertq xmm0, xmm1, 16, 16
-            (&[0xf2, 0x0f, 0x78, 0xc1, 0x00, 0x00], 0),       // the whole quadword
-            (&[0xf2, 0x0f, 0x78, 0xc1, 0x08, 0x38], 0),       // the top byte
+            (&[0xf2, 0x0f, 0x78, 0xc1, 0x10, 0x10], 0), // insertq xmm0, xmm1, 16, 16
+            (&[0xf2, 0x0f, 0x78, 0xc1, 0x00, 0x00], 0), // the whole quadword
+            (&[0xf2, 0x0f, 0x78, 0xc1, 0x08, 0x38], 0), // the top byte
             (&[0xf2, 0x45, 0x0f, 0x78, 0xc1, 0x0c, 0x05], 2), // insertq xmm8, xmm9, 12, 5
-            (&[0x66, 0x0f, 0x78, 0xc0, 0x10, 0x10], 0),       // extrq xmm0, 16, 16
-            (&[0x66, 0x0f, 0x78, 0xc0, 0x04, 0x00], 0),       // the low nibble
-            (&[0x66, 0x0f, 0x78, 0xc0, 0x00, 0x08], 0),       // all from bit 8
+            (&[0x66, 0x0f, 0x78, 0xc0, 0x10, 0x10], 0), // extrq xmm0, 16, 16
+            (&[0x66, 0x0f, 0x78, 0xc0, 0x04, 0x00], 0), // the low nibble
+            (&[0x66, 0x0f, 0x78, 0xc0, 0x00, 0x08], 0), // all from bit 8
             (&[0x66, 0x41, 0x0f, 0x78, 0xc0, 0x07, 0x21], 2), // extrq xmm8, 7, 33
         ];
         // SAFETY: memory of our own, written and run inside it.
         unsafe {
-            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE).cast::<u8>();
+            let page = VirtualAlloc(
+                std::ptr::null(),
+                4096,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_EXECUTE_READWRITE,
+            )
+            .cast::<u8>();
             assert!(!page.is_null());
             for (i, &(insn, changed)) in cases.iter().enumerate() {
                 let at = page as usize + 64 * i + 8; // inside its 16 bytes
@@ -1366,7 +1576,8 @@ mod tests {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len());
                 let before = [a, b, c, d];
                 // On a processor with the instruction: what it gives, before it is replaced.
-                let native = std::is_x86_feature_detected!("sse4a").then(|| run_with_xmm(at, before));
+                let native =
+                    std::is_x86_feature_detected!("sse4a").then(|| run_with_xmm(at, before));
                 // The emulation at its fault.
                 let mut context: CONTEXT = std::mem::zeroed();
                 context.Rip = at as u64;
@@ -1389,7 +1600,10 @@ mod tests {
                     }
                 }
                 if let Some(native) = native {
-                    assert_eq!(after[changed] as u64, native[changed] as u64, "case {i}: as the processor does");
+                    assert_eq!(
+                        after[changed] as u64, native[changed] as u64,
+                        "case {i}: as the processor does"
+                    );
                 }
             }
             VirtualFree(page.cast(), 0, MEM_RELEASE);
@@ -1402,17 +1616,27 @@ mod tests {
     #[test]
     fn rdpru_faults_once_and_becomes_rdtsc() {
         use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc,
+            VirtualFree, VirtualProtect,
         };
         // SAFETY: memory of our own, read, written and run within its page.
         unsafe {
-            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE).cast::<u8>();
+            let page = VirtualAlloc(
+                std::ptr::null(),
+                4096,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+            .cast::<u8>();
             assert!(!page.is_null());
             let code = [0x0f, 0x01, 0xfd, 0xc3];
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(4), code.len());
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(20), code.len());
             let mut old = 0;
-            assert_ne!(VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut old), 0);
+            assert_ne!(
+                VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut old),
+                0
+            );
             let at = page as usize;
             let mut context: CONTEXT = std::mem::zeroed();
             context.Rip = (at + 4) as u64;
@@ -1420,9 +1644,15 @@ mod tests {
             let before = std::arch::x86_64::_rdtsc();
             assert_eq!(emulate(&mut context), CONTINUE_EXECUTION);
             assert_eq!(context.Rip, (at + 7) as u64);
-            assert!(((context.Rdx << 32) | context.Rax) >= before, "the time-stamp counter, in edx:eax");
+            assert!(
+                ((context.Rdx << 32) | context.Rax) >= before,
+                "the time-stamp counter, in edx:eax"
+            );
             if patches_rdpru() {
-                assert_eq!(std::slice::from_raw_parts(page.add(4), 4), [0x0f, 0x31, 0x90, 0xc3]);
+                assert_eq!(
+                    std::slice::from_raw_parts(page.add(4), 4),
+                    [0x0f, 0x31, 0x90, 0xc3]
+                );
                 let run: extern "system" fn() = std::mem::transmute(page.add(4));
                 run();
             }
@@ -1431,7 +1661,11 @@ mod tests {
             context.Rax = 1;
             assert_eq!(emulate(&mut context), CONTINUE_EXECUTION);
             assert_eq!((context.Rax, context.Rdx), (0, 0));
-            assert_eq!(std::slice::from_raw_parts(page.add(20), 3), [0x0f, 0x01, 0xfd], "an unknown counter is left to the emulation");
+            assert_eq!(
+                std::slice::from_raw_parts(page.add(20), 3),
+                [0x0f, 0x01, 0xfd],
+                "an unknown counter is left to the emulation"
+            );
             VirtualFree(page.cast(), 0, MEM_RELEASE);
         }
     }

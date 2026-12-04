@@ -5,7 +5,10 @@
 
 use std::collections::HashSet;
 
-use super::{Atom, Attr, Bin, Bool, Cast, Exit, LaneExit, Lower, NEEDS, Program, Structured, V, Why, flags, pred};
+use super::{
+    Atom, Attr, Bin, Bool, Cast, Exit, LaneExit, Lower, NEEDS, Program, Structured, V, Why, flags,
+    pred,
+};
 
 /// The per-lane branches (by block) that close a loop or leave one, whose wave-wide meaning
 /// is known ([`Structured::wave_any`]): the ones a host wave takes together
@@ -19,7 +22,10 @@ use super::{Atom, Attr, Bin, Bool, Cast, Exit, LaneExit, Lower, NEEDS, Program, 
 pub(crate) fn loop_branches(p: &Program, st: &Structured, skip: &HashSet<usize>) -> HashSet<usize> {
     let n = p.blocks.len();
     let mut rpo = vec![usize::MAX; n];
-    for (i, b) in crate::ir::reverse_postorder(&p.blocks).into_iter().enumerate() {
+    for (i, b) in crate::ir::reverse_postorder(&p.blocks)
+        .into_iter()
+        .enumerate()
+    {
         rpo[b] = i;
     }
     let succ = |b: usize| -> Vec<usize> {
@@ -41,18 +47,33 @@ pub(crate) fn loop_branches(p: &Program, st: &Structured, skip: &HashSet<usize>)
                     continue;
                 }
                 body[b] = true;
-                stack.extend(p.blocks[b].preds.iter().copied().filter(|&q| rpo[q] != usize::MAX));
+                stack.extend(
+                    p.blocks[b]
+                        .preds
+                        .iter()
+                        .copied()
+                        .filter(|&q| rpo[q] != usize::MAX),
+                );
             }
             if skip.iter().any(|&b| body.get(b).copied().unwrap_or(false)) {
                 continue;
             }
             for b in (0..n).filter(|&b| body[b]) {
-                let Some(&LaneExit::Branch { when, taken, not_taken }) = st.exits.get(b) else {
+                let Some(&LaneExit::Branch {
+                    when,
+                    taken,
+                    not_taken,
+                }) = st.exits.get(b)
+                else {
                     continue;
                 };
                 let leaves = !body[taken] || !body[not_taken] || b == latch;
                 let per_lane = !st.wide.contains(&b)
-                    && !st.bools.support(when).iter().all(|a| matches!(a, Atom::Uniform(_)));
+                    && !st
+                        .bools
+                        .support(when)
+                        .iter()
+                        .all(|a| matches!(a, Atom::Uniform(_)));
                 if leaves && per_lane && st.wave_any.get(b).copied().flatten().is_some() {
                     out.insert(b);
                 }
@@ -79,7 +100,11 @@ impl Lower<'_> {
         let (i1t, i32t) = (self.s.t.i1, self.s.t.i32);
         self.s.flags |= flags::WAVE_OPS;
         let Some(active) = self.partial_active else {
-            let (name, code) = if any { ("waveAnyTrue", 113) } else { ("waveAllTrue", 114) };
+            let (name, code) = if any {
+                ("waveAnyTrue", 113)
+            } else {
+                ("waveAllTrue", 114)
+            };
             return Ok(self.s.op(c, name, Attr::NoUnwind, i1t, code, &[mine]));
         };
         // (Not in VIctory-NVIDIA, which has no such threads: a thread the console did not
@@ -93,9 +118,14 @@ impl Lower<'_> {
             self.s.m.bin(c, Bin::Xor, mine, t)
         };
         let set = self.s.m.bin(c, Bin::And, set, active);
-        let some = self.s.op(c, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[set]);
+        let some = self
+            .s
+            .op(c, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[set]);
         let some = self.s.m.cast(c, Cast::ZExt, some, i32t);
         let z = self.s.m.i32(0);
-        Ok(self.s.m.cmp(c, if any { pred::NE } else { pred::EQ }, some, z))
+        Ok(self
+            .s
+            .m
+            .cmp(c, if any { pred::NE } else { pred::EQ }, some, z))
     }
 }

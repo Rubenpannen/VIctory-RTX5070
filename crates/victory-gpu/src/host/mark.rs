@@ -131,7 +131,10 @@ pub(super) fn sent(taken: Taken, flown: u64) {
             let since = std::time::Instant::now();
             while crate::host::submissions().1 < flown {
                 if since.elapsed().as_secs() >= 10 {
-                    tracing::warn!(mark = taken.n, "mark: picture not saved, its copy never ran");
+                    tracing::warn!(
+                        mark = taken.n,
+                        "mark: picture not saved, its copy never ran"
+                    );
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(2));
@@ -347,10 +350,19 @@ mod tests {
         let mut rows = vec![0u8; 40];
         rows[0..4].copy_from_slice(&[1, 2, 3, 255]);
         rows[8..12].copy_from_slice(&[4, 5, 6, 255]);
-        assert_eq!(half_size(Texels::Rgba8, 4, 2, 20, &rows), (2, 1, vec![0, 1, 2, 3, 4, 5, 6]));
-        assert_eq!(half_size(Texels::Bgra8, 4, 2, 20, &rows), (2, 1, vec![0, 3, 2, 1, 6, 5, 4]));
+        assert_eq!(
+            half_size(Texels::Rgba8, 4, 2, 20, &rows),
+            (2, 1, vec![0, 1, 2, 3, 4, 5, 6])
+        );
+        assert_eq!(
+            half_size(Texels::Bgra8, 4, 2, 20, &rows),
+            (2, 1, vec![0, 3, 2, 1, 6, 5, 4])
+        );
         // Red 0x3ff, green 0x200, blue 0.
         let v = (0x3ffu32 | 0x200 << 10).to_le_bytes();
-        assert_eq!(half_size(Texels::Rgb10a2, 1, 1, 4, &v), (1, 1, vec![0, 255, 128, 0]));
+        assert_eq!(
+            half_size(Texels::Rgb10a2, 1, 1, 4, &v),
+            (1, 1, vec![0, 255, 128, 0])
+        );
     }
 }

@@ -13,9 +13,9 @@
 
 mod host;
 mod image_watch;
+pub use victory_gpu::frames_begun;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use victory_gpu::{frame_phase, since_present_ms};
-pub use victory_gpu::frames_begun;
 
 pub mod modules;
 mod registry;
@@ -36,15 +36,15 @@ pub use victory_gpu::port_descriptors;
 /// reserve first thing (from VIctory-NVIDIA e69e39c).
 #[cfg(windows)]
 pub use victory_gpu::reserve_upload_space;
+/// Where the F1 settings menu saves (`victory-settings.txt` in the data
+/// folder, which only the program knows).
+#[cfg(windows)]
+pub use victory_gpu::set_settings_file;
 /// DLSS and frame generation through NVIDIA Streamline (`VICTORY_DLSS`,
 /// `VICTORY_FRAMEGEN`), for the launcher (from VIctory-NVIDIA d11233a,
 /// readmet3xt-lab).
 #[cfg(windows)]
 pub use victory_gpu::streamline;
-/// Where the F1 settings menu saves (`victory-settings.txt` in the data
-/// folder, which only the program knows).
-#[cfg(windows)]
-pub use victory_gpu::set_settings_file;
 
 use victory_loader::{ImportResolver, Provenance, Resolution};
 use victory_pe::ImportSymbol;

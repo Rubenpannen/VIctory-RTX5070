@@ -132,7 +132,11 @@ mod timed {
     pub(crate) const HOST_WRITTEN: usize = 1;
     pub(crate) const STEPS: usize = 2;
     const LOCKS: usize = 3;
-    const LOCK_NAMES: [&str; LOCKS] = ["the command signatures'", "the host-written textures'", "their lists' steps'"];
+    const LOCK_NAMES: [&str; LOCKS] = [
+        "the command signatures'",
+        "the host-written textures'",
+        "their lists' steps'",
+    ];
 
     /// A thread's call under way, and what it has not given to the shared
     /// counters yet ([`flush`]).
@@ -175,7 +179,8 @@ mod timed {
     /// Since the last frame-rate line, all threads: nanoseconds by kind and
     /// part, calls and tables found ready by kind, and the locks as in
     /// [`Thread`].
-    static SUMS: [[AtomicU64; PARTS]; KINDS] = [const { [const { AtomicU64::new(0) }; PARTS] }; KINDS];
+    static SUMS: [[AtomicU64; PARTS]; KINDS] =
+        [const { [const { AtomicU64::new(0) }; PARTS] }; KINDS];
     static CALLS: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
     static READIES: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
     static LOCKED: [[AtomicU64; 3]; LOCKS] = [const { [const { AtomicU64::new(0) }; 3] }; LOCKS];
@@ -342,9 +347,13 @@ mod timed {
                 continue;
             }
             let us = |ns: u64| ns as f64 / 1e3 / calls as f64;
-            let mut parts: Vec<(usize, u64)> = ns.iter().copied().enumerate().filter(|p| p.1 > 0).collect();
+            let mut parts: Vec<(usize, u64)> =
+                ns.iter().copied().enumerate().filter(|p| p.1 > 0).collect();
             parts.sort_unstable_by_key(|p| std::cmp::Reverse(p.1));
-            let text: Vec<String> = parts.iter().map(|&(part, ns)| format!("{} {:.2}", PART_NAMES[part], us(ns))).collect();
+            let text: Vec<String> = parts
+                .iter()
+                .map(|&(part, ns)| format!("{} {:.2}", PART_NAMES[part], us(ns)))
+                .collect();
             tracing::info!(
                 "list calls translated per frame, their parts (VICTORY_CALL_PARTS=0: not timed): {} {:.0}x at {:.1} us, in us a call: {}; \
                  {:.2} fresh tables a call found ready",
@@ -355,7 +364,10 @@ mod timed {
                 ready as f64 / calls as f64
             );
         }
-        let locks: Vec<[u64; 3]> = LOCKED.iter().map(|l| [0, 1, 2].map(|i| l[i].swap(0, Relaxed))).collect();
+        let locks: Vec<[u64; 3]> = LOCKED
+            .iter()
+            .map(|l| [0, 1, 2].map(|i| l[i].swap(0, Relaxed)))
+            .collect();
         if locks.iter().all(|l| l[0] == 0) {
             return;
         }
@@ -363,10 +375,18 @@ mod timed {
             .iter()
             .zip(LOCK_NAMES)
             .map(|(l, name)| {
-                format!("{name} {:.0}x ({:.2} of them held by another thread, {:.2} ms waited)", l[0] as f64 / frames, l[1] as f64 / frames, l[2] as f64 / 1e6 / frames)
+                format!(
+                    "{name} {:.0}x ({:.2} of them held by another thread, {:.2} ms waited)",
+                    l[0] as f64 / frames,
+                    l[1] as f64 / frames,
+                    l[2] as f64 / 1e6 / frames
+                )
             })
             .collect();
-        tracing::info!("locks the translating threads took in those calls, per frame: {}", text.join(", "));
+        tracing::info!(
+            "locks the translating threads took in those calls, per frame: {}",
+            text.join(", ")
+        );
     }
 
     #[cfg(test)]
@@ -376,7 +396,12 @@ mod timed {
         /// What this thread counted and has not given on: the nanoseconds of
         /// `kind` by part, and its calls.
         fn counted(kind: u8) -> ([u64; PARTS], u64) {
-            THREAD.with_borrow_mut(|t| (std::mem::take(&mut t.sums[kind as usize]), std::mem::take(&mut t.calls[kind as usize])))
+            THREAD.with_borrow_mut(|t| {
+                (
+                    std::mem::take(&mut t.sums[kind as usize]),
+                    std::mem::take(&mut t.calls[kind as usize]),
+                )
+            })
         }
 
         fn work() {
@@ -408,9 +433,17 @@ mod timed {
                 assert!(parts[part as usize] >= 200_000, "{parts:?}");
             }
             let sum: u64 = parts.iter().sum();
-            assert_eq!(sum, parts[REST as usize] + parts[PIPELINE as usize] + parts[HOST_CALL as usize]);
+            assert_eq!(
+                sum,
+                parts[REST as usize] + parts[PIPELINE as usize] + parts[HOST_CALL as usize]
+            );
             assert!(sum <= all, "{sum} of {all}");
-            assert_eq!(THREAD.with_borrow_mut(|t| std::mem::take(&mut t.readies[INDIRECT_DISPATCH as usize])), 1);
+            assert_eq!(
+                THREAD.with_borrow_mut(|t| std::mem::take(
+                    &mut t.readies[INDIRECT_DISPATCH as usize]
+                )),
+                1
+            );
         }
 
         /// Outside a call marks, holds and locks count nothing.
@@ -424,7 +457,10 @@ mod timed {
             mark(HOST_CALL);
             THREAD.with_borrow(|t| {
                 assert!(!t.dirty && !t.armed && t.held == 0);
-                assert_eq!((t.sums, t.calls, t.locks, t.ready), ([[0; PARTS]; KINDS], [0; KINDS], [[0; 3]; LOCKS], 0));
+                assert_eq!(
+                    (t.sums, t.calls, t.locks, t.ready),
+                    ([[0; PARTS]; KINDS], [0; KINDS], [[0; 3]; LOCKS], 0)
+                );
             });
         }
 
@@ -449,7 +485,10 @@ mod timed {
             assert_eq!(calls, 1);
             assert_eq!(parts[TABLES_MADE as usize], 0);
             assert!(parts[PASSES as usize] >= 400_000, "{parts:?}");
-            assert_eq!(THREAD.with_borrow_mut(|t| std::mem::take(&mut t.locks)), [[1, 0, 0], [0; 3], [0; 3]]);
+            assert_eq!(
+                THREAD.with_borrow_mut(|t| std::mem::take(&mut t.locks)),
+                [[1, 0, 0], [0; 3], [0; 3]]
+            );
         }
     }
 }

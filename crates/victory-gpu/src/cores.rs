@@ -5,19 +5,37 @@
 /// The system's processor sets of group 0: each one's id, its efficiency
 /// class (higher is faster) and its core (which two of them may share).
 fn cpu_sets() -> Vec<(u32, u8, u8)> {
-    use windows_sys::Win32::System::SystemInformation::{GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION};
+    use windows_sys::Win32::System::SystemInformation::{
+        GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION,
+    };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut bytes = 0u32;
     // SAFETY: a size query, then the call into a buffer of that size.
-    unsafe { GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut bytes, GetCurrentProcess(), 0) };
+    unsafe {
+        GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut bytes, GetCurrentProcess(), 0)
+    };
     let mut buffer = vec![0u64; (bytes as usize).div_ceil(8).max(1)];
     // SAFETY: as above; the buffer holds `bytes` bytes, aligned for the records.
-    let ok = unsafe { GetSystemCpuSetInformation(buffer.as_mut_ptr().cast(), bytes, &mut bytes, GetCurrentProcess(), 0) };
+    let ok = unsafe {
+        GetSystemCpuSetInformation(
+            buffer.as_mut_ptr().cast(),
+            bytes,
+            &mut bytes,
+            GetCurrentProcess(),
+            0,
+        )
+    };
     let mut sets = Vec::new();
     let mut at = 0usize;
     while ok != 0 && at + size_of::<SYSTEM_CPU_SET_INFORMATION>() <= bytes as usize {
         // SAFETY: a record inside the buffer; each says its own size.
-        let info = unsafe { &*(buffer.as_ptr().cast::<u8>().add(at).cast::<SYSTEM_CPU_SET_INFORMATION>()) };
+        let info = unsafe {
+            &*(buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(at)
+                .cast::<SYSTEM_CPU_SET_INFORMATION>())
+        };
         if info.Size == 0 {
             break;
         }
@@ -35,8 +53,8 @@ fn cpu_sets() -> Vec<(u32, u8, u8)> {
 /// by set id (none known: empty).
 fn l3_of_sets() -> Vec<(u32, u32)> {
     use windows_sys::Win32::System::SystemInformation::{
-        GetLogicalProcessorInformationEx, GetSystemCpuSetInformation, RelationCache, SYSTEM_CPU_SET_INFORMATION,
-        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+        GetLogicalProcessorInformationEx, GetSystemCpuSetInformation, RelationCache,
+        SYSTEM_CPU_SET_INFORMATION, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // The largest cache of each logical processor of group 0, by its index.
@@ -46,11 +64,19 @@ fn l3_of_sets() -> Vec<(u32, u32)> {
     unsafe { GetLogicalProcessorInformationEx(RelationCache, std::ptr::null_mut(), &mut bytes) };
     let mut buffer = vec![0u64; (bytes as usize).div_ceil(8).max(1)];
     // SAFETY: as above; the buffer holds `bytes` bytes, aligned for the records.
-    let ok = unsafe { GetLogicalProcessorInformationEx(RelationCache, buffer.as_mut_ptr().cast(), &mut bytes) };
+    let ok = unsafe {
+        GetLogicalProcessorInformationEx(RelationCache, buffer.as_mut_ptr().cast(), &mut bytes)
+    };
     let mut at = 0usize;
     while ok != 0 && at + size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>() <= bytes as usize {
         // SAFETY: a record inside the buffer; each says its own size.
-        let info = unsafe { &*(buffer.as_ptr().cast::<u8>().add(at).cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()) };
+        let info = unsafe {
+            &*(buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(at)
+                .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>())
+        };
         if info.Size == 0 {
             break;
         }
@@ -71,21 +97,39 @@ fn l3_of_sets() -> Vec<(u32, u32)> {
     // Processor indices to set ids.
     let mut bytes = 0u32;
     // SAFETY: as for `cpu_sets`.
-    unsafe { GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut bytes, GetCurrentProcess(), 0) };
+    unsafe {
+        GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut bytes, GetCurrentProcess(), 0)
+    };
     let mut buffer = vec![0u64; (bytes as usize).div_ceil(8).max(1)];
     // SAFETY: as above.
-    let ok = unsafe { GetSystemCpuSetInformation(buffer.as_mut_ptr().cast(), bytes, &mut bytes, GetCurrentProcess(), 0) };
+    let ok = unsafe {
+        GetSystemCpuSetInformation(
+            buffer.as_mut_ptr().cast(),
+            bytes,
+            &mut bytes,
+            GetCurrentProcess(),
+            0,
+        )
+    };
     let mut sizes = Vec::new();
     let mut at = 0usize;
     while ok != 0 && at + size_of::<SYSTEM_CPU_SET_INFORMATION>() <= bytes as usize {
         // SAFETY: a record inside the buffer; each says its own size.
-        let info = unsafe { &*(buffer.as_ptr().cast::<u8>().add(at).cast::<SYSTEM_CPU_SET_INFORMATION>()) };
+        let info = unsafe {
+            &*(buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(at)
+                .cast::<SYSTEM_CPU_SET_INFORMATION>())
+        };
         if info.Size == 0 {
             break;
         }
         // SAFETY: the record's type is CpuSet (the only one there is).
         let set = unsafe { &info.Anonymous.CpuSet };
-        if set.Group == 0 && let Some(&size) = by_processor.get(set.LogicalProcessorIndex as usize) {
+        if set.Group == 0
+            && let Some(&size) = by_processor.get(set.LogicalProcessorIndex as usize)
+        {
             sizes.push((set.Id, size));
         }
         at += info.Size as usize;
@@ -114,7 +158,11 @@ fn cache_cores() -> bool {
 fn fast_by_class(sets: &[(u32, u8, u8)]) -> Vec<u32> {
     let best = sets.iter().map(|c| c.1).max().unwrap_or(0);
     let fast: Vec<u32> = sets.iter().filter(|c| c.1 == best).map(|c| c.0).collect();
-    if fast.len() == sets.len() { Vec::new() } else { fast }
+    if fast.len() == sets.len() {
+        Vec::new()
+    } else {
+        fast
+    }
 }
 
 /// The sets on the largest last-level cache (`l3`: bytes by set id), if
@@ -128,7 +176,11 @@ fn fast_by_cache(sets: &[(u32, u8, u8)], l3: &[(u32, u32)]) -> Vec<u32> {
     if least == 0 || least == most {
         return Vec::new();
     }
-    let fast: Vec<u32> = sets.iter().filter(|s| size(s.0) == most).map(|s| s.0).collect();
+    let fast: Vec<u32> = sets
+        .iter()
+        .filter(|s| size(s.0) == most)
+        .map(|s| s.0)
+        .collect();
     if fast.len() < 8 { Vec::new() } else { fast }
 }
 
@@ -156,7 +208,12 @@ fn one_core(sets: &[(u32, u8, u8)]) -> Option<(Vec<u32>, Vec<u32>)> {
     cores.sort_unstable();
     cores.dedup();
     let core = *cores.last().filter(|_| cores.len() >= 6)?;
-    let of = |own: bool| sets.iter().filter(|c| (c.2 == core) == own).map(|c| c.0).collect();
+    let of = |own: bool| {
+        sets.iter()
+            .filter(|c| (c.2 == core) == own)
+            .map(|c| c.0)
+            .collect()
+    };
     Some((of(true), of(false)))
 }
 
@@ -179,7 +236,9 @@ static ASKED: std::sync::Mutex<Vec<(usize, bool)>> = std::sync::Mutex::new(Vec::
 /// What the threads of the process, and those that asked, are told now
 /// ([`lane_core`], which may have changed).
 pub(crate) fn settle() {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessDefaultCpuSets, SetThreadSelectedCpuSets};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, SetProcessDefaultCpuSets, SetThreadSelectedCpuSets,
+    };
     if stage() == 0 {
         return;
     }
@@ -190,11 +249,19 @@ pub(crate) fn settle() {
     let null = std::ptr::null::<u32>();
     // SAFETY: our own process and the system's own set ids (none: all).
     unsafe {
-        let at = if others.is_empty() { null } else { others.as_ptr() };
+        let at = if others.is_empty() {
+            null
+        } else {
+            others.as_ptr()
+        };
         SetProcessDefaultCpuSets(GetCurrentProcess(), at, others.len() as u32);
     }
     let helpers: Vec<u32> = match &one {
-        Some((own, _)) => fast.iter().copied().filter(|id| !own.contains(id)).collect(),
+        Some((own, _)) => fast
+            .iter()
+            .copied()
+            .filter(|id| !own.contains(id))
+            .collect(),
         None => fast.clone(),
     };
     for &(thread, lane) in ASKED.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -222,7 +289,12 @@ pub(crate) fn settle() {
 /// slow ones stood idle.
 fn stage() -> u32 {
     static STAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *STAGE.get_or_init(|| std::env::var("VICTORY_FAST_CORES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(2))
+    *STAGE.get_or_init(|| {
+        std::env::var("VICTORY_FAST_CORES")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(2)
+    })
 }
 
 /// Asks the system to run the calling thread, which a frame waits for, on
@@ -270,9 +342,17 @@ fn ask(what: &str, from: u32) {
         tracing::warn!(what, error = %std::io::Error::last_os_error(), "the thread could not be kept on the fast cores");
         return;
     }
-    ASKED.lock().unwrap_or_else(|e| e.into_inner()).push((thread as usize, what == "victory-submit"));
+    ASKED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((thread as usize, what == "victory-submit"));
     settle();
-    tracing::info!(what, fast = fast.len(), of, "the thread is kept on the fast cores (VICTORY_FAST_CORES=0: not)");
+    tracing::info!(
+        what,
+        fast = fast.len(),
+        of,
+        "the thread is kept on the fast cores (VICTORY_FAST_CORES=0: not)"
+    );
 }
 
 /// Whether the threads the submitting thread waits for run at its priority
@@ -309,13 +389,18 @@ impl Priority {
 
     pub(crate) fn keep(&mut self) {
         use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL,
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+            THREAD_PRIORITY_NORMAL,
         };
         let on = helpers_raised();
         if self.applied == Some(on) {
             return;
         }
-        let priority = if on { THREAD_PRIORITY_ABOVE_NORMAL } else { THREAD_PRIORITY_NORMAL };
+        let priority = if on {
+            THREAD_PRIORITY_ABOVE_NORMAL
+        } else {
+            THREAD_PRIORITY_NORMAL
+        };
         // SAFETY: our own thread.
         unsafe { SetThreadPriority(GetCurrentThread(), priority) };
         self.applied = Some(on);
@@ -336,7 +421,8 @@ pub(crate) mod log {
     const WHAT: [&str; 2] = ["copies", "heap pass"];
     const CPUS: usize = 64;
 
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_CPU_LOG").is_some_and(|v| v == "1"));
+    static ON: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("VICTORY_CPU_LOG").is_some_and(|v| v == "1"));
 
     struct Thread {
         name: String,
@@ -363,10 +449,14 @@ pub(crate) mod log {
         }
         static WATCHER: std::sync::Once = std::sync::Once::new();
         WATCHER.call_once(|| {
-            std::thread::Builder::new().name("victory-cpu-log".into()).spawn(watch).ok();
+            std::thread::Builder::new()
+                .name("victory-cpu-log".into())
+                .spawn(watch)
+                .ok();
         });
         // SAFETY: no arguments; the calling thread's processor number.
-        let cpu = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() } as usize;
+        let cpu =
+            unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() } as usize;
         THIS.with(|t| t.micros[what][cpu.min(CPUS - 1)].fetch_add(us, Ordering::Relaxed));
     }
 
@@ -381,7 +471,10 @@ pub(crate) mod log {
                 let (mut all, mut on_fast) = (0u64, 0u64);
                 let mut by = std::collections::BTreeMap::<&str, ([u64; CPUS], usize)>::new();
                 for t in &threads {
-                    let taken: Vec<u64> = t.micros[what].iter().map(|m| m.swap(0, Ordering::Relaxed)).collect();
+                    let taken: Vec<u64> = t.micros[what]
+                        .iter()
+                        .map(|m| m.swap(0, Ordering::Relaxed))
+                        .collect();
                     if taken.iter().all(|&us| us == 0) {
                         continue;
                     }
@@ -407,7 +500,11 @@ pub(crate) mod log {
                             .filter(|&(_, &us)| us >= 100)
                             .map(|(cpu, &us)| format!("{cpu}:{:.1}", us as f64 / 1e3))
                             .collect();
-                        format!("{name} x{n} {:.1} ms [{}]", cpus.iter().sum::<u64>() as f64 / 1e3, at.join(" "))
+                        format!(
+                            "{name} x{n} {:.1} ms [{}]",
+                            cpus.iter().sum::<u64>() as f64 / 1e3,
+                            at.join(" ")
+                        )
                     })
                     .collect();
                 tracing::info!(
@@ -427,15 +524,23 @@ mod tests {
 
     #[test]
     fn the_fast_cores_are_those_of_the_best_class_if_there_is_a_worse_one() {
-        assert_eq!(fast_by_class(&[(256, 1, 0), (257, 1, 0), (258, 0, 2)]), [256, 257]);
+        assert_eq!(
+            fast_by_class(&[(256, 1, 0), (257, 1, 0), (258, 0, 2)]),
+            [256, 257]
+        );
         assert!(fast_by_class(&[(256, 0, 0), (257, 0, 1)]).is_empty());
         assert!(one_core(&[(256, 1, 0), (257, 1, 0), (258, 0, 2)]).is_none());
-        let eight: Vec<(u32, u8, u8)> = (0..16).map(|n| (n, 1, n as u8 / 2 * 2)).chain((16..24).map(|n| (n, 0, n as u8))).collect();
+        let eight: Vec<(u32, u8, u8)> = (0..16)
+            .map(|n| (n, 1, n as u8 / 2 * 2))
+            .chain((16..24).map(|n| (n, 0, n as u8)))
+            .collect();
         let (own, others) = one_core(&eight).unwrap();
         assert_eq!((own, others.len()), (vec![14, 15], 22));
         assert!(fast_by_class(&[]).is_empty());
         assert!(!cpu_sets().is_empty());
-        std::thread::spawn(|| keep_on_fast_cores("test")).join().unwrap();
+        std::thread::spawn(|| keep_on_fast_cores("test"))
+            .join()
+            .unwrap();
     }
 
     const MB: u32 = 1 << 20;
@@ -449,11 +554,18 @@ mod tests {
     fn the_largest_cache_is_fast_only_where_the_caches_differ() {
         // Two complexes, one with the stacked cache (9950X3D: 16 sets each).
         let sets = alike(32);
-        let l3: Vec<(u32, u32)> = (0..32).map(|i| (256 + i, if i < 16 { 96 * MB } else { 32 * MB })).collect();
+        let l3: Vec<(u32, u32)> = (0..32)
+            .map(|i| (256 + i, if i < 16 { 96 * MB } else { 32 * MB }))
+            .collect();
         assert_eq!(fast_by_cache(&sets, &l3), (256..272).collect::<Vec<_>>());
         // The stacked cache on the second complex: that one.
-        let flipped: Vec<(u32, u32)> = (0..32).map(|i| (256 + i, if i < 16 { 32 * MB } else { 96 * MB })).collect();
-        assert_eq!(fast_by_cache(&sets, &flipped), (272..288).collect::<Vec<_>>());
+        let flipped: Vec<(u32, u32)> = (0..32)
+            .map(|i| (256 + i, if i < 16 { 32 * MB } else { 96 * MB }))
+            .collect();
+        assert_eq!(
+            fast_by_cache(&sets, &flipped),
+            (272..288).collect::<Vec<_>>()
+        );
         // Two complexes alike (9950X): nothing.
         let even: Vec<(u32, u32)> = (0..32).map(|i| (256 + i, 32 * MB)).collect();
         assert!(fast_by_cache(&sets, &even).is_empty());
@@ -464,7 +576,9 @@ mod tests {
         assert!(fast_by_cache(&sets, &[]).is_empty());
         assert!(fast_by_cache(&sets, &l3[..16]).is_empty());
         // A larger cache of under eight sets: nothing.
-        let few: Vec<(u32, u32)> = (0..32).map(|i| (256 + i, if i < 4 { 64 * MB } else { 32 * MB })).collect();
+        let few: Vec<(u32, u32)> = (0..32)
+            .map(|i| (256 + i, if i < 4 { 64 * MB } else { 32 * MB }))
+            .collect();
         assert!(fast_by_cache(&sets, &few).is_empty());
     }
 
@@ -472,8 +586,10 @@ mod tests {
     fn two_kinds_of_cores_still_go_by_their_class() {
         // Eight fast cores (two sets each) and eight slow ones, the caches
         // told to differ too: the class decides, whatever the caches say.
-        let sets: Vec<(u32, u8, u8)> =
-            (0..16).map(|n| (n, 1, n as u8 / 2 * 2)).chain((16..24).map(|n| (n, 0, n as u8))).collect();
+        let sets: Vec<(u32, u8, u8)> = (0..16)
+            .map(|n| (n, 1, n as u8 / 2 * 2))
+            .chain((16..24).map(|n| (n, 0, n as u8)))
+            .collect();
         assert_eq!(fast_sets(&sets, true), (0..16).collect::<Vec<_>>());
         assert_eq!(fast_sets(&sets, false), (0..16).collect::<Vec<_>>());
     }

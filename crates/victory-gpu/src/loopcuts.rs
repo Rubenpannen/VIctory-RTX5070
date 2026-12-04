@@ -142,6 +142,9 @@ pub(crate) fn report() {
         );
     }
     if shaders > LINES {
-        tracing::warn!("lanes left {} more shaders at a loop's iteration limit", shaders - LINES);
+        tracing::warn!(
+            "lanes left {} more shaders at a loop's iteration limit",
+            shaders - LINES
+        );
     }
 }

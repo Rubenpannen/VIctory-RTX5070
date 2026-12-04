@@ -52,10 +52,12 @@ pub(in crate::emit) fn host_float() -> u32 {
 
 /// A set of the bits above; 0 where it is unset or unreadable.
 fn parse_set(value: Option<&str>) -> u32 {
-    let parsed = value.map(str::trim).and_then(|v| match v.strip_prefix("0x") {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => v.parse().ok(),
-    });
+    let parsed = value
+        .map(str::trim)
+        .and_then(|v| match v.strip_prefix("0x") {
+            Some(hex) => u32::from_str_radix(hex, 16).ok(),
+            None => v.parse().ok(),
+        });
     parsed.map_or(0, |n: u32| n & ALL)
 }
 

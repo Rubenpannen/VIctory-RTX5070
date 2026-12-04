@@ -169,7 +169,10 @@ mod tests {
         // A less-or-equal test makes a comparison sampler; never does not.
         w[16] = 4;
         assert_eq!(console(&w, true).Filter.0, 0x85);
-        assert_eq!(console(&w, true).ComparisonFunc, D3D12_COMPARISON_FUNC_LESS_EQUAL);
+        assert_eq!(
+            console(&w, true).ComparisonFunc,
+            D3D12_COMPARISON_FUNC_LESS_EQUAL
+        );
         w[16] = 1;
         assert_eq!(console(&w, true).Filter.0, 0x5);
     }
@@ -184,12 +187,19 @@ mod tests {
         w[1] = 3; // anisotropic bilinear magnification
         w[2] = 3; // and minification
         w[13] = 8;
-        for (mip, supported, filter) in
-            [(1, true, 0x54), (1, false, 0x55), (2, true, 0x55), (2, false, 0x55), (0, true, 0x54)]
-        {
+        for (mip, supported, filter) in [
+            (1, true, 0x54),
+            (1, false, 0x55),
+            (2, true, 0x55),
+            (2, false, 0x55),
+            (0, true, 0x54),
+        ] {
             w[3] = mip;
             let d = console(&w, supported);
-            assert_eq!(d.Filter.0, filter, "mip filter {mip}, point-mip support {supported}");
+            assert_eq!(
+                d.Filter.0, filter,
+                "mip filter {mip}, point-mip support {supported}"
+            );
             assert_eq!(d.MaxAnisotropy, 8);
         }
         w[3] = 1;
@@ -228,8 +238,12 @@ mod tests {
         // SAFETY: plain creation; the slot is the heap's first.
         unsafe {
             let heap: ID3D12DescriptorHeap = host.device.CreateDescriptorHeap(&heap_desc).unwrap();
-            host.device.CreateSampler(&desc, heap.GetCPUDescriptorHandleForHeapStart());
-            assert!(host.device.GetDeviceRemovedReason().is_ok(), "point-mip support {supported}");
+            host.device
+                .CreateSampler(&desc, heap.GetCPUDescriptorHandleForHeapStart());
+            assert!(
+                host.device.GetDeviceRemovedReason().is_ok(),
+                "point-mip support {supported}"
+            );
         }
         eprintln!("made an anisotropic sampler, filter {:#x}", desc.Filter.0);
     }

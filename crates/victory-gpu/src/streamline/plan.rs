@@ -84,9 +84,20 @@ impl Mode {
 
     /// The mode whose scene for `output` is `size` (within a pixel), if one is.
     pub fn of_size(size: [u32; 2], output: [u32; 2]) -> Option<Self> {
-        [Mode::Dlaa, Mode::Quality, Mode::Balanced, Mode::Performance, Mode::UltraPerformance]
-            .into_iter()
-            .find(|m| m.render_size(output).iter().zip(size).all(|(a, b)| a.abs_diff(b) <= 1))
+        [
+            Mode::Dlaa,
+            Mode::Quality,
+            Mode::Balanced,
+            Mode::Performance,
+            Mode::UltraPerformance,
+        ]
+        .into_iter()
+        .find(|m| {
+            m.render_size(output)
+                .iter()
+                .zip(size)
+                .all(|(a, b)| a.abs_diff(b) <= 1)
+        })
     }
 }
 
@@ -520,14 +531,29 @@ mod tests {
         // No size from the library (a driver-side override): DLSS's scale
         // factors choose, for every mode the title renders. (From foxhound
         // bbec715.)
-        assert_eq!(pick_mode([1280, 720], out, |_| None), Some(abi::DLSS_MAX_PERFORMANCE));
-        assert_eq!(pick_mode([1706, 960], out, |_| None), Some(abi::DLSS_MAX_QUALITY));
-        assert_eq!(pick_mode([1484, 835], out, |_| None), Some(abi::DLSS_BALANCED));
+        assert_eq!(
+            pick_mode([1280, 720], out, |_| None),
+            Some(abi::DLSS_MAX_PERFORMANCE)
+        );
+        assert_eq!(
+            pick_mode([1706, 960], out, |_| None),
+            Some(abi::DLSS_MAX_QUALITY)
+        );
+        assert_eq!(
+            pick_mode([1484, 835], out, |_| None),
+            Some(abi::DLSS_BALANCED)
+        );
         assert_eq!(pick_mode([2560, 1440], out, |_| None), Some(abi::DLSS_DLAA));
-        assert_eq!(pick_mode([1280, 720], [1920, 1080], |_| None), Some(abi::DLSS_MAX_QUALITY));
+        assert_eq!(
+            pick_mode([1280, 720], [1920, 1080], |_| None),
+            Some(abi::DLSS_MAX_QUALITY)
+        );
         // Sizes that hold none of them (an override answering 640x360 for
         // every mode): the same.
-        assert_eq!(pick_mode([1706, 960], out, |_| Some([640, 360])), Some(abi::DLSS_MAX_QUALITY));
+        assert_eq!(
+            pick_mode([1706, 960], out, |_| Some([640, 360])),
+            Some(abi::DLSS_MAX_QUALITY)
+        );
         assert_eq!(pick_mode([2561, 1440], out, |_| None), None);
         for (mode, sl) in [
             (Mode::Dlaa, abi::DLSS_DLAA),
@@ -536,19 +562,33 @@ mod tests {
             (Mode::Performance, abi::DLSS_MAX_PERFORMANCE),
             (Mode::UltraPerformance, abi::DLSS_ULTRA_PERFORMANCE),
         ] {
-            assert_eq!(pick_mode(mode.render_size(out), out, |_| None), Some(sl), "{mode:?}");
+            assert_eq!(
+                pick_mode(mode.render_size(out), out, |_| None),
+                Some(sl),
+                "{mode:?}"
+            );
         }
         assert_eq!(standard_size(abi::DLSS_MAX_QUALITY, out), Some([1707, 960]));
         assert_eq!(pick_mode_by([1706, 960], out, &|_| None), None);
-        assert_eq!(pick_mode_by([1706, 960], out, &optimal_1440p), Some(abi::DLSS_MAX_QUALITY));
+        assert_eq!(
+            pick_mode_by([1706, 960], out, &optimal_1440p),
+            Some(abi::DLSS_MAX_QUALITY)
+        );
     }
 
     #[test]
     fn one_size_for_every_mode_is_told_with_its_mode() {
         let out = [1920, 1080];
         // A driver override: 640x360 for every mode, so a 960x540 scene fits none.
-        let fixed: Vec<(u32, Option<[u32; 2]>)> = MODES.iter().map(|&m| (m, Some([640, 360]))).collect();
-        assert_eq!(pick_mode_by([960, 540], out, &|m| fixed.iter().find(|s| s.0 == m).and_then(|s| s.1)), None);
+        let fixed: Vec<(u32, Option<[u32; 2]>)> =
+            MODES.iter().map(|&m| (m, Some([640, 360]))).collect();
+        assert_eq!(
+            pick_mode_by([960, 540], out, &|m| fixed
+                .iter()
+                .find(|s| s.0 == m)
+                .and_then(|s| s.1)),
+            None
+        );
         assert_eq!(one_size_for_all(&fixed), Some([640, 360]));
         assert_eq!(Mode::of_size([640, 360], out), Some(Mode::UltraPerformance));
         // Sizes of their own, a missing answer or a single mode: not one size.
@@ -561,7 +601,13 @@ mod tests {
         assert_eq!(one_size_for_all(&fixed[..1]), None);
         assert_eq!(one_size_for_all(&[]), None);
         // Each mode's own scene is found again; a size of none is not.
-        for mode in [Mode::Dlaa, Mode::Quality, Mode::Balanced, Mode::Performance, Mode::UltraPerformance] {
+        for mode in [
+            Mode::Dlaa,
+            Mode::Quality,
+            Mode::Balanced,
+            Mode::Performance,
+            Mode::UltraPerformance,
+        ] {
             assert_eq!(Mode::of_size(mode.render_size(out), out), Some(mode));
         }
         assert_eq!(Mode::of_size([1000, 600], out), None);

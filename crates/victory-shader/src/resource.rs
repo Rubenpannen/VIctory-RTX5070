@@ -119,9 +119,7 @@ impl Source {
             Source::Phi { args, .. } | Source::Select { args, .. } | Source::Lanes { args, .. } => {
                 args.iter().for_each(|a| a.for_each_leaf(f))
             }
-            Source::LanePhi { args, .. } => {
-                args.iter().flatten().for_each(|a| a.for_each_leaf(f))
-            }
+            Source::LanePhi { args, .. } => args.iter().flatten().for_each(|a| a.for_each_leaf(f)),
             s => f(s),
         }
     }
@@ -359,12 +357,12 @@ pub fn track(
     for (block, (accesses, mut reads)) in first_lane_at {
         reads.sort_unstable();
         reads.dedup();
-        let proof = t
-            .waterfall(block, &accesses, &reads)
-            .map_err(|what| ShaderError::Unsupported {
-                offset: t.inst((block, accesses[0])).machine.offset,
-                what,
-            })?;
+        let proof =
+            t.waterfall(block, &accesses, &reads)
+                .map_err(|what| ShaderError::Unsupported {
+                    offset: t.inst((block, accesses[0])).machine.offset,
+                    what,
+                })?;
         out.waterfall.compares.extend(proof.compares);
         out.waterfall.reads.extend(proof.reads);
     }
@@ -781,9 +779,10 @@ impl<'a> Tracer<'a> {
     /// [`Self::code_high`], at most `depth` additions deep.
     fn code_high_in(&self, t: Term, depth: u32) -> bool {
         let Term::Value(x) = t else { return false };
-        if self.def(x).is_some_and(|i| {
-            i.name() == "s_getpc_b64" && i.writes.get(1).is_some_and(|w| w.1 == x)
-        }) {
+        if self
+            .def(x)
+            .is_some_and(|i| i.name() == "s_getpc_b64" && i.writes.get(1).is_some_and(|w| w.1 == x))
+        {
             return true;
         }
         depth > 0
@@ -992,7 +991,11 @@ impl<'a> Tracer<'a> {
             // A join of paths into tables in the code is the byte in the code
             // already: each path's `s_getpc_b64` counts as its own offset.
             let joined = s.dynamic.is_some_and(|d| self.code_join(d).is_some());
-            let first = if joined { 0 } else { pc.machine.offset as u32 + 4 };
+            let first = if joined {
+                0
+            } else {
+                pc.machine.offset as u32 + 4
+            };
             return Ok(Address {
                 param: CODE,
                 offset: first.wrapping_add(s.offset).wrapping_add(extra.offset),
@@ -1176,7 +1179,10 @@ impl<'a> Tracer<'a> {
         // have come by, as it was with the early-out.
         let mut known = Vec::from_iter(self.lanes.map(|l| (l.reach[at], true)));
         if let Some(l) = self.lanes
-            && let Some(i) = self.p.blocks[at].insts.iter().position(|x| std::ptr::eq(x, inst))
+            && let Some(i) = self.p.blocks[at]
+                .insts
+                .iter()
+                .position(|x| std::ptr::eq(x, inst))
             && let Some(&Some(guard)) = l.guards.get(at).and_then(|g| g.get(i))
         {
             known.push((guard, true));
@@ -1567,7 +1573,6 @@ impl<'a> Tracer<'a> {
         };
         (x == d1).then_some([w0, d1, d2, d3])
     }
-
 
     /// For a `v_readfirstlane_b32` result: the VGPR value it reads.
     fn first_lane_source(&self, v: Value) -> Option<Value> {
@@ -2137,7 +2142,8 @@ impl<'a> Tracer<'a> {
                 } else {
                     continue;
                 };
-                let Some(matched) = mask(inst.write(Reg::S(code)), inst.write(Reg::S(code + 1))) else {
+                let Some(matched) = mask(inst.write(Reg::S(code)), inst.write(Reg::S(code + 1)))
+                else {
                     continue;
                 };
                 if meet(&[reach, (selected, true), (matched, false)]) {
@@ -2779,7 +2785,10 @@ pub(crate) mod tests {
     #[test]
     fn each_leaf_of_a_source_is_those_leaves_lists_in_order() {
         let v = Value(0);
-        let load = |n: usize| Source::Loaded { load: (0, n), first: 0 };
+        let load = |n: usize| Source::Loaded {
+            load: (0, n),
+            first: 0,
+        };
         let nested = Source::Phi {
             block: 0,
             args: vec![
@@ -2800,8 +2809,14 @@ pub(crate) mod tests {
                         },
                     ],
                 },
-                Source::Fetched { load: (0, 6), first: 1 },
-                Source::Phi { block: 1, args: vec![] },
+                Source::Fetched {
+                    load: (0, 6),
+                    first: 1,
+                },
+                Source::Phi {
+                    block: 1,
+                    args: vec![],
+                },
                 load(1),
             ],
         };
@@ -3198,7 +3213,10 @@ pub(crate) mod tests {
         assert_eq!(r.scalar.len(), 1);
         let a = r.scalar[0].1;
         assert_eq!((a.param, a.offset), (CODE, 0));
-        assert!(a.dynamic.is_some(), "the join is the computed term, the byte in the code");
+        assert!(
+            a.dynamic.is_some(),
+            "the join is the computed term, the byte in the code"
+        );
     }
 
     /// An address into a table in the code computed per lane and taken from
@@ -3422,7 +3440,11 @@ pub(crate) mod tests {
         let layout = [param(Table, 4, 1)];
         let t = Tracer::new(&p, &layout, HwStage::Cs, None).unwrap();
         let value = t.origin(p.blocks[0].insts[0].writes[0].1);
-        assert_eq!(value, Term::Const(0xFFFF_F000), "the literal width was not resolved");
+        assert_eq!(
+            value,
+            Term::Const(0xFFFF_F000),
+            "the literal width was not resolved"
+        );
     }
 
     /// (cool_fox 8cc31ab, `VICTORY_SPILL_STRICT`) A lane past a wave32's 32 is
@@ -3433,25 +3455,32 @@ pub(crate) mod tests {
     fn spilled_sgprs_are_not_followed_through_lanes_past_the_wave() {
         let run = |lane: u32| {
             let words = [
-                    0xD761_0000,
-                    0x0001_0009 | (128 + lane) << 9, // v_writelane_b32 v0, s9, lane
-                    0xD760_0002,
-                    0x0001_0100 | (128 + lane) << 9, // v_readlane_b32 s2, v0, lane
-                    0xBE83_0380, // s_mov_b32 s3, 0
-                    0xF40C_0001,
-                    0xFA00_0020, // s_load_dwordx8 s[0:7], s[2:3], 0x20
-                    0x7E02_0300, // v_mov_b32 v1, v0
-                    S_ENDPGM,
+                0xD761_0000,
+                0x0001_0009 | (128 + lane) << 9, // v_writelane_b32 v0, s9, lane
+                0xD760_0002,
+                0x0001_0100 | (128 + lane) << 9, // v_readlane_b32 s2, v0, lane
+                0xBE83_0380,                     // s_mov_b32 s3, 0
+                0xF40C_0001,
+                0xFA00_0020, // s_load_dwordx8 s[0:7], s[2:3], 0x20
+                0x7E02_0300, // v_mov_b32 v1, v0
+                S_ENDPGM,
             ];
             let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
             let p = crate::ir::build(&code, false, 256).unwrap();
             track(&p, &[param(Table, 9, 1)], HwStage::Ps, lanes(&p).as_ref()).map(|r| r.scalar)
         };
-        assert_eq!(run(3), Ok(vec![((0, 3), at(0, 0x20))]), "a lane in the wave is not followed");
+        assert_eq!(
+            run(3),
+            Ok(vec![((0, 3), at(0, 0x20))]),
+            "a lane in the wave is not followed"
+        );
         // Not followed, the address is no root parameter's: the program is refused.
-        assert!(run(40).is_err(), "the spill was followed through lane 40 of a wave32: {:?}", run(40));
+        assert!(
+            run(40).is_err(),
+            "the spill was followed through lane 40 of a wave32: {:?}",
+            run(40)
+        );
     }
-
 
     #[test]
     fn a_selection_that_mixes_two_descriptors_fails() {
@@ -4703,7 +4732,10 @@ pub(crate) mod tests {
         .collect();
         let p = crate::ir::build(&code, false, 256).unwrap();
         let structured = lanes(&p).expect("structured form");
-        assert!(structured.guards[2][0].is_some(), "join access must carry an EXEC guard");
+        assert!(
+            structured.guards[2][0].is_some(),
+            "join access must carry an EXEC guard"
+        );
         let r = track(&p, &[param(Table, 0, 1)], HwStage::Cs, Some(&structured)).unwrap();
         assert!(
             r.descriptors

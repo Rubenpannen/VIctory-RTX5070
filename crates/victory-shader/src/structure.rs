@@ -599,11 +599,13 @@ impl Bools {
         match (l == NONE, h == NONE) {
             (true, false) => {
                 self.forced_pool.push((v, true));
-                self.forced_pool.extend_from_within(h.0 as usize..(h.0 + h.1) as usize);
+                self.forced_pool
+                    .extend_from_within(h.0 as usize..(h.0 + h.1) as usize);
             }
             (false, true) => {
                 self.forced_pool.push((v, false));
-                self.forced_pool.extend_from_within(l.0 as usize..(l.0 + l.1) as usize);
+                self.forced_pool
+                    .extend_from_within(l.0 as usize..(l.0 + l.1) as usize);
             }
             (false, false) => {
                 // What both sides force.
@@ -632,7 +634,13 @@ impl Bools {
     }
 
     /// `b` with the literals of `forced_pool[start..start + len]` (in variable order) applied.
-    fn restrict_forced(&mut self, b: Bool, start: usize, len: usize, memo: &mut Map<Bool, Bool>) -> Bool {
+    fn restrict_forced(
+        &mut self,
+        b: Bool,
+        start: usize,
+        len: usize,
+        memo: &mut Map<Bool, Bool>,
+    ) -> Bool {
         let (bv, lo, hi) = self.nodes[b.0 as usize];
         if bv == TERMINAL || bv > self.forced_pool[start + len - 1].0 {
             return b;
@@ -642,7 +650,11 @@ impl Bools {
         }
         let r = match self.forced_pool[start..start + len].binary_search_by_key(&bv, |l| l.0) {
             Ok(k) => {
-                let child = if self.forced_pool[start + k].1 { hi } else { lo };
+                let child = if self.forced_pool[start + k].1 {
+                    hi
+                } else {
+                    lo
+                };
                 self.restrict_forced(child, start, len, memo)
             }
             Err(_) => {
@@ -1203,7 +1215,11 @@ impl<'a> Lanes<'a> {
                 .filter(|(lo, hi)| lo != hi)
                 .map(|&(lo, hi)| (hi, lo))
                 .collect(),
-            paired_masks: if self.p.wave64 { self.masks } else { Map::default() },
+            paired_masks: if self.p.wave64 {
+                self.masks
+            } else {
+                Map::default()
+            },
             active: self.active,
             wide: self.wide,
             host_wide: self.host,
@@ -1291,7 +1307,9 @@ impl<'a> Lanes<'a> {
         // still come from the same known mask, in their original order.
         if self.p.wave64 {
             let source = (self.move_source(k.0), self.move_source(k.1));
-            if source != k && let Some(&m) = self.masks.get(&source) {
+            if source != k
+                && let Some(&m) = self.masks.get(&source)
+            {
                 self.masks.insert(k, m);
                 return (m, true);
             }
@@ -1683,7 +1701,11 @@ impl<'a> Lanes<'a> {
                     let e = exec.unwrap_or(Bool::TRUE);
                     let own = self.b.given(m, e);
                     if self.b.implies(m, e)
-                        && self.b.support(own).iter().all(|a| matches!(a, Atom::Uniform(_)))
+                        && self
+                            .b
+                            .support(own)
+                            .iter()
+                            .all(|a| matches!(a, Atom::Uniform(_)))
                     {
                         self.scc_lane.insert(scc, own);
                     }
@@ -1994,7 +2016,9 @@ mod tests {
             state ^= state << 17;
             (state % n as u64) as usize
         };
-        let atoms: Vec<Bool> = (0..10).map(|i| b.atom(Atom::Constant(i + 2), i as usize)).collect();
+        let atoms: Vec<Bool> = (0..10)
+            .map(|i| b.atom(Atom::Constant(i + 2), i as usize))
+            .collect();
         let mut f = atoms.clone();
         f.extend([Bool::FALSE, Bool::TRUE]);
         for _ in 0..60 {
@@ -2055,9 +2079,15 @@ mod tests {
                 let listed = lits.iter().find(|l| l.0 == v).map(|l| l.1);
                 assert_eq!(listed, decided, "atom {v} of {known:?}");
             }
-            assert!(lits.windows(2).all(|w| w[0].0 < w[1].0), "in variable order");
+            assert!(
+                lits.windows(2).all(|w| w[0].0 < w[1].0),
+                "in variable order"
+            );
         }
-        assert!(changed > 100 && same > 100 && impossible > 10 && forced_some > 10, "{changed} {same} {impossible} {forced_some}");
+        assert!(
+            changed > 100 && same > 100 && impossible > 10 && forced_some > 10,
+            "{changed} {same} {impossible} {forced_some}"
+        );
     }
 
     #[test]

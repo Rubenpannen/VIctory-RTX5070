@@ -47,7 +47,10 @@ fn buffer_desc(size: u64) -> D3D12_RESOURCE_DESC {
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         ..Default::default()
@@ -88,7 +91,11 @@ impl SharedBlock {
         let last_word = (end - 1) / 64;
         for w in first_word..=last_word {
             let lo = if w == first_word { start & 63 } else { 0 };
-            let hi = if w == last_word && (end & 63) != 0 { end & 63 } else { 64 };
+            let hi = if w == last_word && (end & 63) != 0 {
+                end & 63
+            } else {
+                64
+            };
             let mask = ((!0u64) << lo) & ((!0u64) >> (64 - hi));
             f(w, mask);
         }
@@ -286,7 +293,11 @@ static SHARED_RECLAIM_METHODS: SharedReclaimMethods = SharedReclaimMethods([
 const SHARED_RECLAIM_KEY: GUID = GUID::from_u128(0x8c1e3a42_7d04_4f9b_a12e_94c51b0e3f21);
 const CARD_HEAP_KEY: GUID = GUID::from_u128(0x3a91c804_5f12_4e87_9b63_d41720fa8e19);
 
-unsafe extern "system" fn shared_reclaim_query(this: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+unsafe extern "system" fn shared_reclaim_query(
+    this: *mut c_void,
+    iid: *const GUID,
+    out: *mut *mut c_void,
+) -> HRESULT {
     const E_NOINTERFACE: HRESULT = HRESULT(0x8000_4002_u32 as i32);
     // SAFETY: COM query arguments follow D3D12's `SetPrivateDataInterface` contract.
     unsafe {
@@ -305,19 +316,29 @@ unsafe extern "system" fn shared_reclaim_query(this: *mut c_void, iid: *const GU
 
 unsafe extern "system" fn shared_reclaim_add_ref(this: *mut c_void) -> u32 {
     // SAFETY: `this` stays alive while any COM reference remains.
-    unsafe { (*this.cast::<SharedReclaim>()).references.fetch_add(1, Ordering::Relaxed) + 1 }
+    unsafe {
+        (*this.cast::<SharedReclaim>())
+            .references
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    }
 }
 
 unsafe extern "system" fn shared_reclaim_release(this: *mut c_void) -> u32 {
     // SAFETY: last release reclaims the `Box` and returns its range to `SHARED_POOL`.
     unsafe {
-        let left = (*this.cast::<SharedReclaim>()).references.fetch_sub(1, Ordering::AcqRel) - 1;
+        let left = (*this.cast::<SharedReclaim>())
+            .references
+            .fetch_sub(1, Ordering::AcqRel)
+            - 1;
         if left == 0 {
             let gone = Box::from_raw(this.cast::<SharedReclaim>());
-            SHARED_POOL
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .give(gone.block_id, gone.first_slot, gone.count, crate::host::now_ms());
+            SHARED_POOL.lock().unwrap_or_else(|e| e.into_inner()).give(
+                gone.block_id,
+                gone.first_slot,
+                gone.count,
+                crate::host::now_ms(),
+            );
         }
         left
     }
@@ -335,7 +356,10 @@ fn attach_shared_reclaim(buffer: &ID3D12Resource, block_id: u64, first_slot: u16
     // stack ref while `buffer` keeps one ref on success.
     unsafe {
         let object = IUnknown::from_raw(made.cast());
-        if buffer.SetPrivateDataInterface(&SHARED_RECLAIM_KEY, &object).is_err() {
+        if buffer
+            .SetPrivateDataInterface(&SHARED_RECLAIM_KEY, &object)
+            .is_err()
+        {
             // Never return the range if the destructor hook failed to attach.
             std::mem::forget(object);
         }
@@ -365,7 +389,10 @@ fn note_pool_progress() {
 /// Sub-allocates a CPU-visible `WRITE_BACK` `L0` buffer of `size` bytes inside a 16 MiB
 /// pooled `ID3D12Heap`, returning `None` to fall back to a committed buffer when outside cap
 /// or off (`VICTORY_BUFFER_POOL` not 1).
-pub(crate) fn alloc_pooled_shared(host: &crate::host::Host, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+pub(crate) fn alloc_pooled_shared(
+    host: &crate::host::Host,
+    size: u64,
+) -> Option<(ID3D12Resource, *mut u8)> {
     if !buffer_pool_on() || size == 0 || size > SHARED_MAX {
         return None;
     }
@@ -374,7 +401,10 @@ pub(crate) fn alloc_pooled_shared(host: &crate::host::Host, size: u64) -> Option
     // Empty blocks past the spares go back now and then.
     static ASKED: AtomicU64 = AtomicU64::new(0);
     if ASKED.fetch_add(1, Ordering::Relaxed).is_multiple_of(256) {
-        trim_shared_pool(crate::residency::pressured(), crate::residency::critical_commit());
+        trim_shared_pool(
+            crate::residency::pressured(),
+            crate::residency::critical_commit(),
+        );
     }
     let existing = {
         let mut pool = SHARED_POOL.lock().unwrap_or_else(|e| e.into_inner());
@@ -421,7 +451,14 @@ pub(crate) fn alloc_pooled_shared(host: &crate::host::Host, size: u64) -> Option
     // SAFETY: `offset..offset + slots*SLOT` lies exclusively inside `heap` and is 64 KiB aligned.
     let made = unsafe {
         host.device
-            .CreatePlacedResource(&heap, offset, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer)
+            .CreatePlacedResource(
+                &heap,
+                offset,
+                &desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut buffer,
+            )
             .and_then(|()| {
                 let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
                 b.Map(0, None, Some(&mut data))
@@ -473,7 +510,11 @@ impl CardBumpPool {
 
     fn install(&mut self, heap: ID3D12Heap, taken_slots: u16) {
         if self.active.len() >= CARD_MAX_ACTIVE
-            && let Some((idx, _)) = self.active.iter().enumerate().max_by_key(|(_, (_, next))| *next)
+            && let Some((idx, _)) = self
+                .active
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, (_, next))| *next)
         {
             self.active.swap_remove(idx);
         }
@@ -491,7 +532,10 @@ pub(crate) fn alloc_pooled_card(host: &crate::host::Host, size: u64) -> Option<I
         return None;
     }
     let slots = size.div_ceil(SLOT) as u16;
-    let existing = CARD_POOL.lock().unwrap_or_else(|e| e.into_inner()).take(slots);
+    let existing = CARD_POOL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take(slots);
     let (heap, first_slot) = match existing {
         Some(found) => found,
         None => {
@@ -520,7 +564,10 @@ pub(crate) fn alloc_pooled_card(host: &crate::host::Host, size: u64) -> Option<I
             // (Its buffers are placed, and only a heap can be marked:
             // `VICTORY_RESIDENCY_PRIORITY`.)
             crate::residency::keep_high(&host.device, &heap);
-            CARD_POOL.lock().unwrap_or_else(|e| e.into_inner()).install(heap.clone(), slots);
+            CARD_POOL
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .install(heap.clone(), slots);
             (heap, 0)
         }
     };
@@ -529,8 +576,14 @@ pub(crate) fn alloc_pooled_card(host: &crate::host::Host, size: u64) -> Option<I
     let mut buffer: Option<ID3D12Resource> = None;
     // SAFETY: disjoint 64 KiB-aligned slot inside `heap`; `heap_unk` keeps `heap` alive until `b` drops.
     let made = unsafe {
-        host.device
-            .CreatePlacedResource(&heap, offset, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer)
+        host.device.CreatePlacedResource(
+            &heap,
+            offset,
+            &desc,
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut buffer,
+        )
     };
     let (Ok(()), Some(b)) = (made, buffer) else {
         return None;
@@ -548,7 +601,11 @@ pub(crate) fn alloc_pooled_card(host: &crate::host::Host, size: u64) -> Option<I
 }
 
 fn trim_shared_pool(pressured: bool, critical: bool) {
-    let max_spares = if pressured || critical { 0 } else { SHARED_SPARES_NORMAL };
+    let max_spares = if pressured || critical {
+        0
+    } else {
+        SHARED_SPARES_NORMAL
+    };
     let now_ms = crate::host::now_ms();
     let dropped = SHARED_POOL
         .lock()

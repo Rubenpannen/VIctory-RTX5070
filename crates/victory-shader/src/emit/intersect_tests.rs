@@ -306,7 +306,14 @@ fn scene() -> (Scene, Vec<Vec<Case>>) {
     // A child that is not there with inverted infinite bounds (the title's
     // builder leaves such slots): every ray "enters" it at minus infinity.
     let mut empty = lined;
-    empty[1] = [f32::INFINITY, f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    empty[1] = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
     let ids3 = [0x105, bvh::NONE, 0x304, 0x400];
     box_nodes.push((s.add(nodes::box32(ids3, empty), 32), 5));
     // Random boxes.
@@ -697,9 +704,18 @@ fn a_node_test_that_answers_no_hit_reads_nothing_on_hardware_and_warp() {
     for wide in [true, false] {
         let (shader, _) = build_no_hit(wide, WHOLE).expect("lowers with no hit");
         let (table, _) = build_no_hit(wide, Descriptor::Table).expect("the table's lowers");
-        assert!(!shader.root_srvs.contains(&super::SLOT_MEMORY), "wide {wide}");
-        assert!(!shader.root_uavs.contains(&super::SLOT_FAULTS), "wide {wide}");
-        assert!(!table.root_srvs.contains(&super::SLOT_MEMORY), "wide {wide}");
+        assert!(
+            !shader.root_srvs.contains(&super::SLOT_MEMORY),
+            "wide {wide}"
+        );
+        assert!(
+            !shader.root_uavs.contains(&super::SLOT_FAULTS),
+            "wide {wide}"
+        );
+        assert!(
+            !table.root_srvs.contains(&super::SLOT_MEMORY),
+            "wide {wide}"
+        );
         // And without the switch, as before.
         let (full, _) = build(wide, WHOLE).expect("lowers through the directory");
         assert!(full.root_srvs.contains(&super::SLOT_MEMORY));
@@ -817,9 +833,16 @@ fn a_picked_views_address_comes_from_the_hosts_table() {
         0xBF81_0000, // s_endpgm
     ];
     let (shader, _) = build_compute_shader(&native(&words)).expect("the program lowers");
-    assert!(shader.root_srvs.contains(&SLOT_STRIDES), "{:?}", shader.root_srvs);
     assert!(
-        !shader.user_data.iter().any(|u| u.root == RootType::Other(super::USER_VIEW_ADDRESS)),
+        shader.root_srvs.contains(&SLOT_STRIDES),
+        "{:?}",
+        shader.root_srvs
+    );
+    assert!(
+        !shader
+            .user_data
+            .iter()
+            .any(|u| u.root == RootType::Other(super::USER_VIEW_ADDRESS)),
         "no host word for a fixed place"
     );
     let mut table = vec![0u32; SLOT_STRIDES_BYTES as usize / 4];
@@ -848,12 +871,24 @@ fn a_picked_views_address_comes_from_the_hosts_table() {
                     // s0: the picked view's place in the table (slot 2).
                     roots: vec![
                         (0, Root::Constants(vec![2, 0, 0, 0, 0])),
-                        (1, Root::View { srv: true, data: table.clone() }),
+                        (
+                            1,
+                            Root::View {
+                                srv: true,
+                                data: table.clone(),
+                            },
+                        ),
                     ],
                     views: &[
-                        View::Buffer { data: &decoy, stride: Stride::Raw },
+                        View::Buffer {
+                            data: &decoy,
+                            stride: Stride::Raw,
+                        },
                         View::RawUav(8 * THREADS),
-                        View::Buffer { data: &decoy, stride: Stride::Raw },
+                        View::Buffer {
+                            data: &decoy,
+                            stride: Stride::Raw,
+                        },
                     ],
                     samplers: &[],
                     groups: [1, 1, 1],
@@ -861,7 +896,11 @@ fn a_picked_views_address_comes_from_the_hosts_table() {
             )
             .unwrap_or_else(|e| panic!("{label}: dispatch failed: {e}"));
         for t in 0..THREADS as usize {
-            assert_eq!(out[0][2 * t..2 * t + 2], [0x1234_5600, 0x42], "{label} thread {t}");
+            assert_eq!(
+                out[0][2 * t..2 * t + 2],
+                [0x1234_5600, 0x42],
+                "{label} thread {t}"
+            );
         }
         ran += 1;
     }
@@ -917,7 +956,9 @@ fn mask_operations_on_a_joined_number_give_the_number() {
         let (root, pso) = match host.compute_pipeline(&shader) {
             Ok(x) => x,
             Err(e) => {
-                eprintln!("the {label} device does not take this program (waves of 64?): {e}; not run");
+                eprintln!(
+                    "the {label} device does not take this program (waves of 64?): {e}; not run"
+                );
                 continue;
             }
         };
@@ -934,7 +975,13 @@ fn mask_operations_on_a_joined_number_give_the_number() {
                     &pso,
                     &Dispatch {
                         roots: vec![(0, Root::Constants([&constants[..], &[0, 0]].concat()))],
-                        views: &[View::Buffer { data: &unused, stride: Stride::Raw }, View::RawUav(4 * THREADS)],
+                        views: &[
+                            View::Buffer {
+                                data: &unused,
+                                stride: Stride::Raw,
+                            },
+                            View::RawUav(4 * THREADS),
+                        ],
                         samplers: &[],
                         groups: [1, 1, 1],
                     },

@@ -43,7 +43,11 @@ pub fn init(default_level: &str) {
         };
         let mut tries = 0;
         loop {
-            match std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            match std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
                 Ok(file) => return Some(file),
                 Err(e) if tries < 20 && held(&e) && !std::path::Path::new(path).is_dir() => {
                     tries += 1;

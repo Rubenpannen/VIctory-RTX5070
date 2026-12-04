@@ -38,8 +38,16 @@ fn main() {
     for path in &all {
         println!("cargo:rerun-if-changed={}", path.display());
         // Names and line endings as they are in every checkout.
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let bytes: Vec<u8> = std::fs::read(path).unwrap_or_default().into_iter().filter(|&b| b != 13).collect();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let bytes: Vec<u8> = std::fs::read(path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&b| b != 13)
+            .collect();
         hash.update(name.as_bytes());
         hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(&bytes);
@@ -48,11 +56,16 @@ fn main() {
     let lock_path = root.join("Cargo.lock");
     println!("cargo:rerun-if-changed={}", lock_path.display());
     println!("cargo:rerun-if-changed=lockfile.rs");
-    let lock = std::fs::read_to_string(&lock_path).unwrap_or_default().replace('\r', "");
+    let lock = std::fs::read_to_string(&lock_path)
+        .unwrap_or_default()
+        .replace('\r', "");
     let packages = built_from(&lock, "victory-shader");
     hash.update(b"Cargo.lock: the translator's packages");
     hash.update(&(packages.len() as u64).to_le_bytes());
     hash.update(packages.as_bytes());
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rustc-env=VICTORY_TRANSLATOR={}", hash.finalize().to_hex());
+    println!(
+        "cargo:rustc-env=VICTORY_TRANSLATOR={}",
+        hash.finalize().to_hex()
+    );
 }

@@ -259,10 +259,16 @@ pub(crate) fn view(d: &D3D12_RESOURCE_DESC) -> Option<DXGI_FORMAT> {
 /// 101Leafy.)
 fn composer_aside_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("VICTORY_COMPOSER_ASIDE").ok().as_deref().map(str::trim) {
-        Some("1") => true,
-        Some("0") => false,
-        _ => std::env::var("VICTORY_FRAMEGEN").is_ok_and(|v| v.trim() == "1"),
+    *ON.get_or_init(|| {
+        match std::env::var("VICTORY_COMPOSER_ASIDE")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("1") => true,
+            Some("0") => false,
+            _ => std::env::var("VICTORY_FRAMEGEN").is_ok_and(|v| v.trim() == "1"),
+        }
     })
 }
 
@@ -297,7 +303,9 @@ fn composer_aside(format: DXGI_FORMAT) -> Option<Result<Composer, String>> {
         _ => {
             *slot = Some((format.0, None));
             drop(slot);
-            let _ = std::thread::Builder::new().name("victory-composer".into()).spawn(make);
+            let _ = std::thread::Builder::new()
+                .name("victory-composer".into())
+                .spawn(make);
             None
         }
     }

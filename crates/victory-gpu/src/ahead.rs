@@ -69,7 +69,10 @@ const DEFAULT: usize = 4096;
 
 /// [`first`] of the switch's value.
 fn asked(value: Option<&str>) -> usize {
-    value.and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(DEFAULT).min(16384)
+    value
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT)
+        .min(16384)
 }
 
 /// Starts the thread that makes the buffers, once. Called when the first title buffer of any
@@ -88,7 +91,11 @@ pub(crate) fn start() {
     }
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        if std::thread::Builder::new().name("victory-ahead".into()).spawn(fill).is_err() {
+        if std::thread::Builder::new()
+            .name("victory-ahead".into())
+            .spawn(fill)
+            .is_err()
+        {
             tracing::warn!(
                 "no thread for the buffers made ahead: each is made when it is asked for"
             );
@@ -185,14 +192,21 @@ fn fill() {
         // is not filled again and is cut to [`SHARED_PRESSURE_FLOOR`], with
         // commit critically short to none ([`ahead_pressure`]).
         let (pressured, critical) = if ahead_pressure() {
-            (crate::residency::commit_close(), crate::residency::critical_commit())
+            (
+                crate::residency::commit_close(),
+                crate::residency::critical_commit(),
+            )
         } else {
             (false, false)
         };
         let (shared, dropped) = {
             let mut pool = SHARED.lock().unwrap_or_else(|e| e.into_inner());
             let target = shared_trim_len(pool.len(), pressured, critical);
-            let dropped: Vec<_> = if target < pool.len() { pool.drain(target..).collect() } else { Vec::new() };
+            let dropped: Vec<_> = if target < pool.len() {
+                pool.drain(target..).collect()
+            } else {
+                Vec::new()
+            };
             (pool.len(), dropped)
         };
         if !dropped.is_empty() {
@@ -218,8 +232,10 @@ fn fill() {
             && host
                 .video_memory()
                 .is_none_or(|[budget, used, ..]| used + SIZE <= budget / 100 * 70);
-        let (more_shared, more_card) =
-            (should_refill_shared(shared, want, pressured, critical), card < want && card_room);
+        let (more_shared, more_card) = (
+            should_refill_shared(shared, want, pressured, critical),
+            card < want && card_room,
+        );
         if !more_shared && !more_card {
             if !said && shared >= want && (card >= want || !card_room) && card_wanted {
                 said = true;
@@ -240,17 +256,18 @@ fn fill() {
             continue;
         }
         let mut made = false;
-        if more_shared
-            && let Some((buffer, data)) = host.shared_buffer_now(SIZE)
-        {
+        if more_shared && let Some((buffer, data)) = host.shared_buffer_now(SIZE) {
             let made_ahead = Shared(buffer, data as usize);
-            SHARED.lock().unwrap_or_else(|e| e.into_inner()).push(made_ahead);
+            SHARED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(made_ahead);
             made = true;
         }
-        if more_card
-            && let Some(buffer) = host.uav_buffer_now(SIZE)
-        {
-            CARD.lock().unwrap_or_else(|e| e.into_inner()).push(Card(buffer));
+        if more_card && let Some(buffer) = host.uav_buffer_now(SIZE) {
+            CARD.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(Card(buffer));
             made = true;
         }
         if !made {

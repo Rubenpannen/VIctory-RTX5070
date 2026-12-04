@@ -6,7 +6,8 @@
 use std::collections::HashSet;
 
 use super::{
-    Attr, Bin, EXEC, Fields, Lower, Operand, Program, Reg, StageIo, Structured, V, Value, flags, lds_order, pred,
+    Attr, Bin, EXEC, Fields, Lower, Operand, Program, Reg, StageIo, Structured, V, Value, flags,
+    lds_order, pred,
 };
 
 /// `VICTORY_LDS_FIRST_INIT=1`: the group's first thread always sets up the shared memory
@@ -155,7 +156,8 @@ impl Lower<'_> {
     /// loop ([`looped`]).
     pub(super) fn lds_fence(&mut self) {
         let (fence, void) = (self.s.m.i32(8), self.s.t.void);
-        self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[fence]);
+        self.s
+            .op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[fence]);
     }
 
     /// With `VICTORY_LDS_FIRST_INIT=1` ([`first_init_on`]): an LDS write (instruction `i` of
@@ -223,7 +225,9 @@ impl Lower<'_> {
         let p = self.x.p;
         let insts = &p.blocks[b].insts;
         // the compare that left EXEC as it is at the write
-        let j = (0..i).rev().find(|&j| insts[j].write(Reg::S(EXEC)).is_some())?;
+        let j = (0..i)
+            .rev()
+            .find(|&j| insts[j].write(Reg::S(EXEC)).is_some())?;
         let Fields::Valu(cmp) = &insts[j].fields else {
             return None;
         };
@@ -231,9 +235,8 @@ impl Lower<'_> {
             return None;
         }
         let place = match cmp.src.as_slice() {
-            [Operand::Const(128), Operand::Vector { reg, .. }] | [Operand::Vector { reg, .. }, Operand::Const(128)] => {
-                insts[j].read(Reg::V(*reg))?
-            }
+            [Operand::Const(128), Operand::Vector { reg, .. }]
+            | [Operand::Vector { reg, .. }, Operand::Const(128)] => insts[j].read(Reg::V(*reg))?,
             _ => return None,
         };
         // ... of the thread's place: its x, or x | y (| z), as the program entered with them
@@ -250,7 +253,11 @@ impl Lower<'_> {
                 parts.push(c);
                 continue;
             }
-            let made = p.blocks.iter().flat_map(|blk| &blk.insts).find(|k| k.writes.iter().any(|w| w.1 == v))?;
+            let made = p
+                .blocks
+                .iter()
+                .flat_map(|blk| &blk.insts)
+                .find(|k| k.writes.iter().any(|w| w.1 == v))?;
             let Fields::Valu(or) = &made.fields else {
                 return None;
             };
@@ -276,7 +283,9 @@ impl Lower<'_> {
             let Operand::Vector { reg, .. } = *op else {
                 return None;
             };
-            let k = (j + 1..i).rev().find(|&k| insts[k].write(Reg::V(reg)).is_some())?;
+            let k = (j + 1..i)
+                .rev()
+                .find(|&k| insts[k].write(Reg::V(reg)).is_some())?;
             let Fields::Valu(mov) = &insts[k].fields else {
                 return None;
             };
@@ -307,7 +316,14 @@ impl Lower<'_> {
             self.console_thread()
         } else {
             let (e, i32t) = (self.s.entry, self.s.t.i32);
-            self.s.op(e, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[])
+            self.s.op(
+                e,
+                "flattenedThreadIdInGroup.i32",
+                Attr::ReadNone,
+                i32t,
+                96,
+                &[],
+            )
         };
         let (c, zero) = (self.cur, self.s.m.i32(0));
         Some((self.s.m.cmp(c, pred::EQ, flat, zero), out))

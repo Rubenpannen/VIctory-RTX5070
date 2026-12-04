@@ -231,8 +231,10 @@ pub(crate) fn record(list: &HostList, roots: [u32; 3], what: Launch) -> bool {
     // set; the record and the budget are live buffers the list keeps.
     unsafe {
         list.list.SetGraphicsRoot32BitConstant(roots[0], direct, 0);
-        list.list.SetGraphicsRootShaderResourceView(roots[1], record);
-        list.list.SetGraphicsRootUnorderedAccessView(roots[2], budget);
+        list.list
+            .SetGraphicsRootShaderResourceView(roots[1], record);
+        list.list
+            .SetGraphicsRootUnorderedAccessView(roots[2], budget);
         l6.DispatchMesh(1, 1, 1);
     }
     LAUNCHED[usize::from(matches!(what, Launch::Direct(_)))].fetch_add(1, Ordering::Relaxed);
@@ -246,7 +248,10 @@ fn each_second() {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     static SECOND: AtomicU64 = AtomicU64::new(0);
     static FRAME: AtomicU64 = AtomicU64::new(0);
-    let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs();
+    let now = START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs();
     let last = SECOND.load(Ordering::Relaxed);
     if now > last
         && SECOND
@@ -254,7 +259,9 @@ fn each_second() {
             .is_ok()
     {
         let frame = crate::frame::current();
-        let frames = frame.saturating_sub(FRAME.swap(frame, Ordering::Relaxed)).max(1) as f64;
+        let frames = frame
+            .saturating_sub(FRAME.swap(frame, Ordering::Relaxed))
+            .max(1) as f64;
         let [records, direct] = [0, 1].map(|i| LAUNCHED[i].swap(0, Ordering::Relaxed));
         tracing::info!(
             "mesh draws launched by the card per frame: {:.0} records read where the title wrote \

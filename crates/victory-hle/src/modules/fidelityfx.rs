@@ -244,7 +244,12 @@ extern "C" fn ffxCreateContext(
     // exist (for its queries and our bookkeeping): it is made at a size its
     // shipping tables accept, and DLSS gets the sizes the title asked for.
     let shipping = streamline::upscaling()
-        .then(|| fitted((asked.max_render, asked.max_output), SHIPPING.get().copied()))
+        .then(|| {
+            fitted(
+                (asked.max_render, asked.max_output),
+                SHIPPING.get().copied(),
+            )
+        })
         .flatten();
     let clamped = shipping.is_some();
     let code = if let Some((render, output)) = shipping {
@@ -545,9 +550,15 @@ mod tests {
         let up = upscale(&dispatch([2000, 1000]), &created, 0xabc);
         assert_eq!(up.context, 0xabc);
         assert_eq!(up.list as usize, 0x1000);
-        assert_eq!(up.resources[streamline::COLOUR], (0x10 as *const Object, 0xc));
+        assert_eq!(
+            up.resources[streamline::COLOUR],
+            (0x10 as *const Object, 0xc)
+        );
         assert_eq!(up.resources[streamline::EXPOSURE].0 as usize, 0);
-        assert_eq!(up.resources[streamline::OUTPUT], (0x70 as *const Object, 0x2));
+        assert_eq!(
+            up.resources[streamline::OUTPUT],
+            (0x70 as *const Object, 0x2)
+        );
         assert_eq!(up.camera.render, [1500, 750]);
         assert_eq!(up.camera.output, [2000, 1000]);
         assert_eq!(up.camera.flags, 0x29);
@@ -604,7 +615,10 @@ mod tests {
                 provenance: Provenance::Title
             }
         );
-        assert_eq!(interposed.resolve("other.dll", &name("ffxDispatch")), Resolution::Missing);
+        assert_eq!(
+            interposed.resolve("other.dll", &name("ffxDispatch")),
+            Resolution::Missing
+        );
         assert_eq!(interpose("ffxGetVersion", 1), None);
         assert!(interpose("ffxQuery", 0x5678).is_some());
         assert_eq!(original(3), Some(0x5678 as *const ()));

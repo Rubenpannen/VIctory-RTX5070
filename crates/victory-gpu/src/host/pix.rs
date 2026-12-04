@@ -57,9 +57,8 @@ pub(super) fn load() {
         return;
     };
     // SAFETY: the export's signature, as PIX's own header calls it.
-    let f = unsafe {
-        std::mem::transmute::<unsafe extern "system" fn() -> isize, CaptureNextFrame>(f)
-    };
+    let f =
+        unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, CaptureNextFrame>(f) };
     let _ = CAPTURE.set(f);
     tracing::info!(
         dll = %dll.display(),

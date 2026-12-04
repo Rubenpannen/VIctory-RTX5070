@@ -113,7 +113,11 @@ impl Asked {
         // (`VICTORY_FSR_PATH=1`, read by the program, takes the mode's scale.)
         let mode_used = always || dlss || framegen || on("VICTORY_FSR_PATH");
         // Frame generation alone keeps the scene at the output's size.
-        let default_mode = if framegen && !dlss { Mode::Dlaa } else { Mode::Quality };
+        let default_mode = if framegen && !dlss {
+            Mode::Dlaa
+        } else {
+            Mode::Quality
+        };
         // `VICTORY_DLSS_MODE`: dlaa (native), quality (the default),
         // balanced, performance, ultraperformance.
         let mode = match var("VICTORY_DLSS_MODE") {
@@ -543,7 +547,9 @@ fn load_and_init(asked: &Asked, for_title: bool) -> Result<Available, String> {
         Some("it needs DLSS (VICTORY_DLSS=1); frame generation alone crashed at 1440p")
     } else if for_title && !ui_plane_asked() {
         // The colour without the interface is our scene plane.
-        Some("it needs the interface plane (VICTORY_PLANES not 0, and a VICTORY_OUTPUT smaller than 3840x2160)")
+        Some(
+            "it needs the interface plane (VICTORY_PLANES not 0, and a VICTORY_OUTPUT smaller than 3840x2160)",
+        )
     } else {
         None
     };
@@ -1298,7 +1304,9 @@ pub fn upscale(up: &Upscale) -> Taken {
     // DLSS given up: the title's own upscaling alone, as in a start without NVIDIA's files.
     // Nothing is noted for frame generation (turned off with it, `ngx_evaluate_failed`).
     if DLSS_GIVEN_UP.load(Relaxed) {
-        return Taken::No("the driver refused DLSS's upscalings (DLSS and frame generation are off for the run)");
+        return Taken::No(
+            "the driver refused DLSS's upscalings (DLSS and frame generation are off for the run)",
+        );
     }
     let plan = PLAN.get();
     let dlss = plan.is_some_and(|p| p.dlss) && DLSS_READY.load(Acquire);
@@ -1606,7 +1614,10 @@ fn record(
             "DLSS: slDLSSGetOptimalSettings"
         );
         let sizes = (code == 0 && settings.optimal_render_width > 0).then_some([
-            [settings.optimal_render_width, settings.optimal_render_height],
+            [
+                settings.optimal_render_width,
+                settings.optimal_render_height,
+            ],
             [settings.render_width_min, settings.render_height_min],
             [settings.render_width_max, settings.render_height_max],
         ]);
@@ -1625,7 +1636,10 @@ fn record(
     let optimal = |calls: &mut Calls, mode: u32| -> Option<[u32; 2]> {
         let [opt, min, max] = answered(calls, mode)?;
         let smaller = opt[0] < render[0] || opt[1] < render[1];
-        let held = min[0] <= render[0] && min[1] <= render[1] && max[0] >= render[0] && max[1] >= render[1];
+        let held = min[0] <= render[0]
+            && min[1] <= render[1]
+            && max[0] >= render[0]
+            && max[1] >= render[1];
         if range && smaller && held {
             once!(
                 info,
@@ -1652,7 +1666,10 @@ fn record(
         // 36171a2f).
         if let Some(fixed) = plan::one_size_for_all(&sizes) {
             let hint = plan::Mode::of_size(fixed, output).map_or_else(String::new, |m| {
-                format!(", or render the scene at that size: VICTORY_DLSS_MODE={}", m.name())
+                format!(
+                    ", or render the scene at that size: VICTORY_DLSS_MODE={}",
+                    m.name()
+                )
             });
             once!(
                 warn,
@@ -1662,8 +1679,10 @@ fn record(
                 camera.render
             );
         } else {
-            let answered: Vec<(&str, Option<[u32; 2]>)> =
-                sizes.iter().map(|&(m, size)| (plan::sl_mode_name(m), size)).collect();
+            let answered: Vec<(&str, Option<[u32; 2]>)> = sizes
+                .iter()
+                .map(|&(m, size)| (plan::sl_mode_name(m), size))
+                .collect();
             once!(
                 warn,
                 render = ?camera.render,
@@ -2188,7 +2207,11 @@ pub(crate) fn framegen_live() -> bool {
 /// (From VIctory-NVIDIA 22c6be2, trustno1-coder.)
 pub(crate) fn set_framegen(times: u32) {
     FG_WANTED.store(asked_times(times), Relaxed);
-    tracing::info!(times, live = framegen_live(), "frame generation: asked from the settings menu");
+    tracing::info!(
+        times,
+        live = framegen_live(),
+        "frame generation: asked from the settings menu"
+    );
 }
 
 /// For the stats panel: frames shown for each one rendered (1 without frame

@@ -255,7 +255,10 @@ fn main() -> Result<()> {
             warm,
         } => {
             // `VICTORY_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
-            if let Some(n) = std::env::var("VICTORY_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
+            if let Some(n) = std::env::var("VICTORY_VIEW_LIMIT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+            {
                 victory_shader::emit::set_view_heap_limit(n);
             }
             // As for this PC's card, or `VICTORY_HOST_WAVE`.
@@ -270,7 +273,13 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs, list } => translate::precompile(paths, jobs, list),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm {
+            jobs,
+            limit,
+            again,
+            used,
+            these,
+        } => warm::run(jobs, limit, again, used, these),
         Command::Run {
             exe,
             unimplemented,
@@ -286,7 +295,11 @@ fn main() -> Result<()> {
         Command::Replay(options) => replay::run(options),
         Command::Config => show_config(),
         #[cfg(windows)]
-        Command::UpscalerCheck { output, device, present } => upscaler_check(&output, device, present),
+        Command::UpscalerCheck {
+            output,
+            device,
+            present,
+        } => upscaler_check(&output, device, present),
     }
 }
 
@@ -300,8 +313,14 @@ fn upscaler_check(output: &str, device: bool, present: bool) -> Result<()> {
         .and_then(|(w, h)| Some([w.trim().parse().ok()?, h.trim().parse().ok()?]))
         .ok_or_else(|| anyhow::anyhow!("--output {output}: not <width>x<height>"))?;
     let cfg = victory_core::Config::load()?;
-    let folder = cfg.data_dir.join("nvidia-sdk").join("Streamline").join("bin").join("x64");
-    let asked = victory_hle::streamline::Asked::from_env(folder, true).map_err(anyhow::Error::msg)?;
+    let folder = cfg
+        .data_dir
+        .join("nvidia-sdk")
+        .join("Streamline")
+        .join("bin")
+        .join("x64");
+    let asked =
+        victory_hle::streamline::Asked::from_env(folder, true).map_err(anyhow::Error::msg)?;
     for line in victory_hle::streamline::check(asked, size, device || present, present) {
         println!("{line}");
     }

@@ -99,7 +99,17 @@ mod tests {
         assert_ne!(hash_of(&0u32), hash_of(&1u32));
         // A string is its bytes and a terminator: neither a prefix of another nor one with
         // zeros after it hashes alike.
-        let names = ["", "a", "a\0", "a\0\0", "ab", "abcdefgh", "abcdefgh\0", "abcdefghi", "abcdefgh12345678"];
+        let names = [
+            "",
+            "a",
+            "a\0",
+            "a\0\0",
+            "ab",
+            "abcdefgh",
+            "abcdefgh\0",
+            "abcdefghi",
+            "abcdefgh12345678",
+        ];
         for (i, a) in names.iter().enumerate() {
             for b in &names[i + 1..] {
                 assert_ne!(hash_of(*a), hash_of(*b), "{a:?} and {b:?}");
@@ -127,7 +137,10 @@ mod tests {
             }
             let mean = n as f64 / 4096.0;
             let most = f64::from(*buckets.iter().max().unwrap());
-            assert!(most <= 3.0 * mean, "{name}: a bucket of {most} against a mean of {mean}");
+            assert!(
+                most <= 3.0 * mean,
+                "{name}: a bucket of {most} against a mean of {mean}"
+            );
             let (low, high) = (*tags.iter().min().unwrap(), *tags.iter().max().unwrap());
             let tag_mean = n as f64 / 128.0;
             assert!(
@@ -137,19 +150,33 @@ mod tests {
         }
         let n = 1u32 << 17;
         check("0..n", &(0..n).map(|i| hash_of(&i)).collect::<Vec<_>>());
-        check("i * 4096", &(0..n).map(|i| hash_of(&(i << 12))).collect::<Vec<_>>());
-        check("i * 65536 as u64", &(0..n).map(|i| hash_of(&(u64::from(i) << 16))).collect::<Vec<_>>());
+        check(
+            "i * 4096",
+            &(0..n).map(|i| hash_of(&(i << 12))).collect::<Vec<_>>(),
+        );
+        check(
+            "i * 65536 as u64",
+            &(0..n)
+                .map(|i| hash_of(&(u64::from(i) << 16)))
+                .collect::<Vec<_>>(),
+        );
         check(
             "(i % 512, i / 512)",
-            &(0..n).map(|i| hash_of(&(i % 512, i / 512))).collect::<Vec<_>>(),
+            &(0..n)
+                .map(|i| hash_of(&(i % 512, i / 512)))
+                .collect::<Vec<_>>(),
         );
         check(
             "(tag, i)",
-            &(0..n).map(|i| hash_of(&(u8::try_from(i % 5).unwrap(), i / 5))).collect::<Vec<_>>(),
+            &(0..n)
+                .map(|i| hash_of(&(u8::try_from(i % 5).unwrap(), i / 5)))
+                .collect::<Vec<_>>(),
         );
         check(
             "(u8, i, i + 1)",
-            &(0..n).map(|i| hash_of(&(1u8, i, i + 1))).collect::<Vec<_>>(),
+            &(0..n)
+                .map(|i| hash_of(&(1u8, i, i + 1)))
+                .collect::<Vec<_>>(),
         );
     }
 

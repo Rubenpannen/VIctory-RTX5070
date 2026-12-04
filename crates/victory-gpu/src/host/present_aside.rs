@@ -102,7 +102,10 @@ pub(crate) fn hand(job: Job) {
     let mut jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
     if jobs.is_none() {
         let (sender, receiver) = std::sync::mpsc::channel::<Job>();
-        if let Err(e) = std::thread::Builder::new().name("victory-present".into()).spawn(move || presenter(receiver)) {
+        if let Err(e) = std::thread::Builder::new()
+            .name("victory-present".into())
+            .spawn(move || presenter(receiver))
+        {
             // No thread: this present (and the next, which try again) on this thread, and no
             // job counted, so `wait` does not wait for one that never ends.
             static SAID: std::sync::Once = std::sync::Once::new();
@@ -113,18 +116,27 @@ pub(crate) fn hand(job: Job) {
             done(job);
             return;
         }
-        tracing::info!("the swap chain's Present is called by a thread of its own (VICTORY_PRESENT_ASIDE)");
+        tracing::info!(
+            "the swap chain's Present is called by a thread of its own (VICTORY_PRESENT_ASIDE)"
+        );
         *jobs = Some(sender);
     }
     COUNT.lock().unwrap_or_else(|e| e.into_inner()).0 += 1;
     if jobs.as_ref().is_some_and(|s| s.send(job).is_err()) {
-        fail(format_args!("the presenting thread is gone (VICTORY_PRESENT_ASIDE)"));
+        fail(format_args!(
+            "the presenting thread is gone (VICTORY_PRESENT_ASIDE)"
+        ));
     }
 }
 
 /// Presents `job` and notes what it answered ([`SHOWN`], [`TEARING_REFUSED`]).
 fn done(job: Job) {
-    let Job { swap_chain, mut tearing, presenting, keep } = job;
+    let Job {
+        swap_chain,
+        mut tearing,
+        presenting,
+        keep,
+    } = job;
     let was = tearing;
     let shown = present(&swap_chain, &mut tearing, presenting);
     if was && !tearing {
@@ -139,7 +151,9 @@ fn done(job: Job) {
 }
 
 fn presenter(jobs: std::sync::mpsc::Receiver<Job>) {
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
     // SAFETY: this thread's own priority.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
     crate::cores::keep_on_fast_cores("victory-present");
@@ -147,7 +161,9 @@ fn presenter(jobs: std::sync::mpsc::Receiver<Job>) {
     for job in jobs {
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| done(job)));
         if ended.is_err() {
-            fail(format_args!("the presenting thread panicked (VICTORY_PRESENT_ASIDE)"));
+            fail(format_args!(
+                "the presenting thread panicked (VICTORY_PRESENT_ASIDE)"
+            ));
         }
         COUNT.lock().unwrap_or_else(|e| e.into_inner()).1 += 1;
         MOVED.notify_all();
@@ -157,9 +173,17 @@ fn presenter(jobs: std::sync::mpsc::Receiver<Job>) {
 /// The Present call with frame generation's timing and closing markers; a
 /// present that may tear and is refused is made again at the next refresh, and
 /// `tearing` is false from then on.
-pub(crate) fn present(swap_chain: &IDXGISwapChain3, tearing: &mut bool, presenting: Option<crate::streamline::Presenting>) -> Shown {
+pub(crate) fn present(
+    swap_chain: &IDXGISwapChain3,
+    tearing: &mut bool,
+    presenting: Option<crate::streamline::Presenting>,
+) -> Shown {
     let called = crate::streamline::present_called(&presenting);
-    let asked = if *tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) };
+    let asked = if *tearing {
+        DXGI_PRESENT_ALLOW_TEARING
+    } else {
+        DXGI_PRESENT(0)
+    };
     // SAFETY: our swap chain; its back buffer's copy is on the queue.
     let mut status = unsafe { swap_chain.Present(0, asked) };
     let (first, mut retried) = (status, false);
@@ -174,7 +198,11 @@ pub(crate) fn present(swap_chain: &IDXGISwapChain3, tearing: &mut bool, presenti
     }
     crate::streamline::present_returned(called);
     crate::streamline::present_ends(presenting);
-    Shown { status, first, retried }
+    Shown {
+        status,
+        first,
+        retried,
+    }
 }
 
 #[cfg(test)]

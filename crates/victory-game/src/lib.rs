@@ -3,7 +3,7 @@
 //! offsets or byte-pattern signatures). What may and may not be stored here
 
 // Patches of the title's code, applied at load before it runs. They hold the
-// bytes of each place they change, compared before patching 
+// bytes of each place they change, compared before patching
 #[cfg(windows)]
 pub mod descriptor_sites;
 pub mod frame_rate;

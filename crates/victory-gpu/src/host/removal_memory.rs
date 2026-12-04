@@ -41,11 +41,16 @@ const ROWS: usize = 16;
 /// `VICTORY_VIDEO_LOOK`: 0 off, 1 on (the default), 2 with a line a row.
 fn video_look() -> u8 {
     static ON: OnceLock<u8> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("VICTORY_VIDEO_LOOK").as_deref().map(str::trim) {
-        Ok("0") => 0,
-        // (A line a row: diagnostics builds.)
-        Ok("2") if cfg!(feature = "diagnostics") => 2,
-        _ => 1,
+    *ON.get_or_init(|| {
+        match std::env::var("VICTORY_VIDEO_LOOK")
+            .as_deref()
+            .map(str::trim)
+        {
+            Ok("0") => 0,
+            // (A line a row: diagnostics builds.)
+            Ok("2") if cfg!(feature = "diagnostics") => 2,
+            _ => 1,
+        }
     })
 }
 
@@ -166,8 +171,12 @@ pub(super) fn say(host: Option<&Host>) {
         limit >> 20,
         row_text(&[now_ms(), peak[0], peak[1], peak[2], commit, peak[3]])
     );
-    let rows: Vec<[u64; 6]> =
-        HISTORY.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+    let rows: Vec<[u64; 6]> = HISTORY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .copied()
+        .collect();
     for row in &rows {
         tracing::error!("memory before the removal, {}", row_text(row));
     }

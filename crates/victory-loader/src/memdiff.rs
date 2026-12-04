@@ -69,7 +69,10 @@ pub fn memdiff_on_keys(base: usize, regions: Vec<Region>, dir: PathBuf) {
         return;
     }
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("VIctory: memdiff: not started, {} could not be made: {e}", dir.display());
+        eprintln!(
+            "VIctory: memdiff: not started, {} could not be made: {e}",
+            dir.display()
+        );
         return;
     }
     let total: usize = regions.iter().map(|r| r.len).sum();
@@ -78,40 +81,45 @@ pub fn memdiff_on_keys(base: usize, regions: Vec<Region>, dir: PathBuf) {
         total >> 20,
         dir.display()
     );
-    let _ = std::thread::Builder::new().name("memdiff".into()).spawn(move || {
-        let mut groups: [Vec<Vec<Snapshot>>; 2] = [Vec::new(), Vec::new()];
-        let mut was = [false; 2];
-        loop {
-            std::thread::sleep(Duration::from_millis(20));
-            let mut process = 0;
-            // SAFETY: plain queries; room for the answer.
-            unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
-            let ours = process == std::process::id();
-            for (g, vk) in [VK_F8, VK_F9].into_iter().enumerate() {
-                // SAFETY: a plain query.
-                let down = ours && unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
-                if down && !was[g] {
-                    let copies: Vec<Snapshot> = regions
-                        .iter()
-                        // SAFETY: the regions are sections of the mapped
-                        // image, which stays mapped while the title runs.
-                        .map(|r| unsafe { copy_region(base + r.rva, r.len) })
-                        .collect();
-                    let label = ["a", "b"][g];
-                    let n = groups[g].len() + 1;
-                    for (r, c) in regions.iter().zip(&copies) {
-                        let file = dir.join(format!("{label}-{n}-{}.bin", r.name.trim_start_matches('.')));
-                        if let Err(e) = std::fs::write(&file, &c.bytes) {
-                            eprintln!("VIctory: memdiff: {} not written: {e}", file.display());
+    let _ = std::thread::Builder::new()
+        .name("memdiff".into())
+        .spawn(move || {
+            let mut groups: [Vec<Vec<Snapshot>>; 2] = [Vec::new(), Vec::new()];
+            let mut was = [false; 2];
+            loop {
+                std::thread::sleep(Duration::from_millis(20));
+                let mut process = 0;
+                // SAFETY: plain queries; room for the answer.
+                unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+                let ours = process == std::process::id();
+                for (g, vk) in [VK_F8, VK_F9].into_iter().enumerate() {
+                    // SAFETY: a plain query.
+                    let down = ours && unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+                    if down && !was[g] {
+                        let copies: Vec<Snapshot> = regions
+                            .iter()
+                            // SAFETY: the regions are sections of the mapped
+                            // image, which stays mapped while the title runs.
+                            .map(|r| unsafe { copy_region(base + r.rva, r.len) })
+                            .collect();
+                        let label = ["a", "b"][g];
+                        let n = groups[g].len() + 1;
+                        for (r, c) in regions.iter().zip(&copies) {
+                            let file = dir.join(format!(
+                                "{label}-{n}-{}.bin",
+                                r.name.trim_start_matches('.')
+                            ));
+                            if let Err(e) = std::fs::write(&file, &c.bytes) {
+                                eprintln!("VIctory: memdiff: {} not written: {e}", file.display());
+                            }
                         }
+                        groups[g].push(copies);
+                        report(&dir, &regions, &groups, label, n);
                     }
-                    groups[g].push(copies);
-                    report(&dir, &regions, &groups, label, n);
+                    was[g] = down;
                 }
-                was[g] = down;
             }
-        }
-    });
+        });
 }
 
 /// Writes `diff.txt` for the copies so far and says in the log what it holds.
@@ -146,9 +154,19 @@ fn report(dir: &Path, regions: &[Region], groups: &[Vec<Vec<Snapshot>>; 2], labe
         runs.len()
     );
     for (rva, run) in runs.iter().take(MAX_LINES) {
-        let hex = |v: &[u8]| v.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ");
+        let hex = |v: &[u8]| {
+            v.iter()
+                .map(|x| format!("{x:02x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let mark = if run.looks_like_flag() { "  flag" } else { "" };
-        text += &format!("{rva:#x}  {}  A: {}  B: {}{mark}\n", run.a.len(), hex(run.a.as_slice()), hex(run.b.as_slice()));
+        text += &format!(
+            "{rva:#x}  {}  A: {}  B: {}{mark}\n",
+            run.a.len(),
+            hex(run.a.as_slice()),
+            hex(run.b.as_slice())
+        );
     }
     if runs.len() > MAX_LINES {
         text += &format!("# {} more runs left out\n", runs.len() - MAX_LINES);
@@ -181,12 +199,18 @@ unsafe fn copy_region(at: usize, len: usize) -> Snapshot {
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a plain query with room for the answer.
         let got = unsafe {
-            VirtualQuery(here as *const _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>())
+            VirtualQuery(
+                here as *const _,
+                &mut info,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
         };
         if got == 0 {
             break;
         }
-        let next = (info.BaseAddress as usize + info.RegionSize).min(end).max(here + 1);
+        let next = (info.BaseAddress as usize + info.RegionSize)
+            .min(end)
+            .max(here + 1);
         let ok = info.State == MEM_COMMIT
             && info.Protect != 0
             && info.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0;
@@ -214,7 +238,10 @@ pub fn differences(a: &[&Snapshot], b: &[&Snapshot]) -> Vec<(usize, u8, u8)> {
     let len = first_a.bytes.len();
     let same = |group: &[&Snapshot], at: usize| -> Option<u8> {
         let v = group[0].byte(at)?;
-        group[1..].iter().all(|c| c.byte(at) == Some(v)).then_some(v)
+        group[1..]
+            .iter()
+            .all(|c| c.byte(at) == Some(v))
+            .then_some(v)
     };
     (0..len)
         .filter(|&at| first_a.bytes[at] != first_b.bytes[at])
@@ -250,7 +277,11 @@ pub fn group_runs(diffs: &[(usize, u8, u8)]) -> Vec<Run> {
                 run.a.push(x);
                 run.b.push(y);
             }
-            _ => runs.push(Run { at, a: vec![x], b: vec![y] }),
+            _ => runs.push(Run {
+                at,
+                a: vec![x],
+                b: vec![y],
+            }),
         }
     }
     runs
@@ -261,7 +292,10 @@ mod tests {
     use super::*;
 
     fn snapshot(bytes: &[u8]) -> Snapshot {
-        Snapshot { bytes: bytes.to_vec(), readable: vec![true; bytes.len().div_ceil(PAGE)] }
+        Snapshot {
+            bytes: bytes.to_vec(),
+            readable: vec![true; bytes.len().div_ceil(PAGE)],
+        }
     }
 
     #[test]
@@ -277,7 +311,14 @@ mod tests {
         let runs = group_runs(&d);
         assert_eq!(runs.len(), 2);
         assert!(runs[0].looks_like_flag());
-        assert_eq!(runs[1], Run { at: 3, a: vec![0x10, 0x20], b: vec![0x11, 0x21] });
+        assert_eq!(
+            runs[1],
+            Run {
+                at: 3,
+                a: vec![0x10, 0x20],
+                b: vec![0x11, 0x21]
+            }
+        );
         assert!(!runs[1].looks_like_flag());
     }
 

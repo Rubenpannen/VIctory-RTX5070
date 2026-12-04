@@ -449,7 +449,9 @@ impl Module {
         for to in 0..self.blocks.len() {
             for k in 0..self.blocks[to].phis.len() {
                 let i = self.blocks[to].phis[k] as usize;
-                let Op::Phi(incoming) = &self.insts[i].op else { continue };
+                let Op::Phi(incoming) = &self.insts[i].op else {
+                    continue;
+                };
                 let incoming: Vec<(V, usize)> = incoming
                     .iter()
                     .map(|&(v, from)| {
@@ -594,7 +596,10 @@ impl Module {
     /// VIctory-NVIDIA PR 1939, itself Marvisak/VIctory PR 3619 by notquiteog;
     /// the settling and the chains are this tree's.)
     pub(crate) fn atomic_subtracts(&mut self) -> usize {
-        let any = self.blocks.iter().any(|b| b.body.iter().any(|&i| self.is_atomic_subtract(i)));
+        let any = self
+            .blocks
+            .iter()
+            .any(|b| b.body.iter().any(|&i| self.is_atomic_subtract(i)));
         if !any {
             return 0;
         }
@@ -602,7 +607,10 @@ impl Module {
         let mut done = 0;
         let mut b = 0;
         while b < self.blocks.len() {
-            let found = self.blocks[b].body.iter().position(|&i| self.is_atomic_subtract(i));
+            let found = self.blocks[b]
+                .body
+                .iter()
+                .position(|&i| self.is_atomic_subtract(i));
             let Some(at) = found else {
                 b += 1;
                 continue;

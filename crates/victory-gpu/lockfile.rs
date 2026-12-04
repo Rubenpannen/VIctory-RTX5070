@@ -19,7 +19,11 @@ fn packages(lock: &str) -> Vec<Package<'_>> {
             block
                 .lines()
                 .find_map(|l| {
-                    l.trim().strip_prefix(key)?.trim_start().strip_prefix('=').map(|v| v.trim().trim_matches('"'))
+                    l.trim()
+                        .strip_prefix(key)?
+                        .trim_start()
+                        .strip_prefix('=')
+                        .map(|v| v.trim().trim_matches('"'))
                 })
                 .unwrap_or("")
         };
@@ -27,7 +31,12 @@ fn packages(lock: &str) -> Vec<Package<'_>> {
         if let Some(at) = block.find("dependencies = [") {
             let rest = &block[at + "dependencies = [".len()..];
             let end = rest.find(']').unwrap_or(rest.len());
-            deps.extend(rest[..end].split(',').map(|d| d.trim().trim_matches('"')).filter(|d| !d.is_empty()));
+            deps.extend(
+                rest[..end]
+                    .split(',')
+                    .map(|d| d.trim().trim_matches('"'))
+                    .filter(|d| !d.is_empty()),
+            );
         }
         out.push(Package {
             name: value("name"),
@@ -49,7 +58,8 @@ pub(crate) fn built_from(lock: &str, root: &str) -> String {
         let mut words = dep.split_whitespace();
         let name = words.next().unwrap_or("");
         let version = words.next();
-        all.iter().position(|p| p.name == name && version.is_none_or(|v| p.version == v))
+        all.iter()
+            .position(|p| p.name == name && version.is_none_or(|v| p.version == v))
     };
     let mut seen = vec![false; all.len()];
     let mut todo: Vec<usize> = find(root).into_iter().collect();

@@ -28,7 +28,8 @@ thread_local! {
 /// ([`VIEWS`]) likewise. Only waits are counted: a lock taken at once costs
 /// nothing here (`try_lock` first). (From VIctory-NVIDIA 0b651fa,
 /// readmet3xt-lab.)
-pub(crate) static LOCK_WAITS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+pub(crate) static LOCK_WAITS: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// A wait for lock `which` (0: the texture queue's, 1: the views table's)
 /// that began at `started` is over: counted in [`LOCK_WAITS`]. Returns its
@@ -242,7 +243,9 @@ fn sync_on() -> bool {
 #[cfg(windows)]
 fn sync_aside() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| sync_on() && std::env::var_os("VICTORY_HEAP_SYNC_ASIDE").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| {
+        sync_on() && std::env::var_os("VICTORY_HEAP_SYNC_ASIDE").is_none_or(|v| v != "0")
+    })
 }
 
 /// How long that thread waits for a submission before it makes a round of its
@@ -254,14 +257,18 @@ fn sync_aside() -> bool {
 fn sync_early() -> Option<std::time::Duration> {
     static EVERY: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
     *EVERY.get_or_init(|| {
-        let ms = std::env::var("VICTORY_HEAP_SYNC_EARLY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(4u64);
+        let ms = std::env::var("VICTORY_HEAP_SYNC_EARLY")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(4u64);
         (ms > 0).then(|| std::time::Duration::from_millis(ms))
     })
 }
 
 /// The thread's work: rounds asked for, rounds done.
 #[cfg(windows)]
-static SYNC_ROUNDS: (std::sync::Mutex<(u64, u64)>, std::sync::Condvar) = (std::sync::Mutex::new((0, 0)), std::sync::Condvar::new());
+static SYNC_ROUNDS: (std::sync::Mutex<(u64, u64)>, std::sync::Condvar) =
+    (std::sync::Mutex::new((0, 0)), std::sync::Condvar::new());
 
 /// [`sync_heaps`], begun; done when it is dropped (with [`sync_aside`]), or
 /// when this returns.
@@ -277,48 +284,57 @@ pub(crate) fn begin_sync_heaps() -> SyncedHeaps {
     static STARTED: std::sync::Once = std::sync::Once::new();
     static THREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     STARTED.call_once(|| {
-        let made = std::thread::Builder::new().name("victory-heap-sync".into()).spawn(|| {
-            crate::cores::keep_on_fast_cores("victory-heap-sync");
-            // (The submitting thread waits for its rounds.)
-            let mut priority = crate::cores::Priority::new();
-            let rounds = || SYNC_ROUNDS.0.lock().unwrap_or_else(|e| e.into_inner());
-            /// A round is over, however it ends.
-            struct Over;
-            impl Drop for Over {
-                fn drop(&mut self) {
-                    SYNC_ROUNDS.0.lock().unwrap_or_else(|e| e.into_inner()).1 += 1;
-                    SYNC_ROUNDS.1.notify_all();
-                }
-            }
-            // Between the rounds asked for, while submissions come.
-            let mut last = std::time::Instant::now();
-            loop {
-                let mut r = rounds();
-                let mut asked = r.0 != r.1;
-                while !asked {
-                    let Some(every) = sync_early().filter(|_| last.elapsed().as_millis() < 500) else {
-                        r = SYNC_ROUNDS.1.wait(r).unwrap_or_else(|e| e.into_inner());
-                        asked = r.0 != r.1;
-                        continue;
-                    };
-                    let (back, over) = SYNC_ROUNDS.1.wait_timeout(r, every).unwrap_or_else(|e| e.into_inner());
-                    r = back;
-                    asked = r.0 != r.1;
-                    if over.timed_out() {
-                        break;
+        let made = std::thread::Builder::new()
+            .name("victory-heap-sync".into())
+            .spawn(|| {
+                crate::cores::keep_on_fast_cores("victory-heap-sync");
+                // (The submitting thread waits for its rounds.)
+                let mut priority = crate::cores::Priority::new();
+                let rounds = || SYNC_ROUNDS.0.lock().unwrap_or_else(|e| e.into_inner());
+                /// A round is over, however it ends.
+                struct Over;
+                impl Drop for Over {
+                    fn drop(&mut self) {
+                        SYNC_ROUNDS.0.lock().unwrap_or_else(|e| e.into_inner()).1 += 1;
+                        SYNC_ROUNDS.1.notify_all();
                     }
                 }
-                drop(r);
-                priority.keep();
-                let _over = asked.then(|| {
-                    last = std::time::Instant::now();
-                    Over
-                });
-                let _round =
-                    crate::timeline::span(if asked { "the heaps' records, for a submission" } else { "the heaps' records, early" });
-                let _ = std::panic::catch_unwind(sync_heaps);
-            }
-        });
+                // Between the rounds asked for, while submissions come.
+                let mut last = std::time::Instant::now();
+                loop {
+                    let mut r = rounds();
+                    let mut asked = r.0 != r.1;
+                    while !asked {
+                        let Some(every) = sync_early().filter(|_| last.elapsed().as_millis() < 500)
+                        else {
+                            r = SYNC_ROUNDS.1.wait(r).unwrap_or_else(|e| e.into_inner());
+                            asked = r.0 != r.1;
+                            continue;
+                        };
+                        let (back, over) = SYNC_ROUNDS
+                            .1
+                            .wait_timeout(r, every)
+                            .unwrap_or_else(|e| e.into_inner());
+                        r = back;
+                        asked = r.0 != r.1;
+                        if over.timed_out() {
+                            break;
+                        }
+                    }
+                    drop(r);
+                    priority.keep();
+                    let _over = asked.then(|| {
+                        last = std::time::Instant::now();
+                        Over
+                    });
+                    let _round = crate::timeline::span(if asked {
+                        "the heaps' records, for a submission"
+                    } else {
+                        "the heaps' records, early"
+                    });
+                    let _ = std::panic::catch_unwind(sync_heaps);
+                }
+            });
         THREAD.store(made.is_ok(), std::sync::atomic::Ordering::Release);
     });
     if !THREAD.load(std::sync::atomic::Ordering::Acquire) {
@@ -342,10 +358,16 @@ impl Drop for SyncedHeaps {
         let began = std::time::Instant::now();
         let mut rounds = SYNC_ROUNDS.0.lock().unwrap_or_else(|e| e.into_inner());
         while rounds.1 < mine {
-            rounds = SYNC_ROUNDS.1.wait(rounds).unwrap_or_else(|e| e.into_inner());
+            rounds = SYNC_ROUNDS
+                .1
+                .wait(rounds)
+                .unwrap_or_else(|e| e.into_inner());
         }
         drop(rounds);
-        SYNCED[6].fetch_add(began.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        SYNCED[6].fetch_add(
+            began.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 }
 
@@ -365,7 +387,8 @@ pub(crate) fn sync_heaps() {
         return;
     }
     let started = std::time::Instant::now();
-    let (mut pages, mut looked, mut mirrored, mut tabled, mut later) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut pages, mut looked, mut mirrored, mut tabled, mut later) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
     let (mut views, mut bytes) = (0u64, 0u64);
     let mut spent = [0u64; 3];
     let since = |at: std::time::Instant| at.elapsed().as_nanos() as u64;
@@ -419,7 +442,8 @@ pub(crate) fn sync_heaps() {
             // Renderer port #2: the slots the title's patched stores and our
             // calls marked, in place of the changed pages; and a few of the
             // pages the watch says were written, looked at whole.
-            let phase = crate::timeline::span("the heaps' records: the marks taken (renderer port 2)");
+            let phase =
+                crate::timeline::span("the heaps' records: the marks taken (renderer port 2)");
             told = crate::port_descriptors::take(start).unwrap_or_default();
             for &(first, n) in &told {
                 let from = start as usize + first as usize * step as usize;
@@ -428,14 +452,20 @@ pub(crate) fn sync_heaps() {
             phase.end();
             if crate::port_descriptors::ask_due(frame) {
                 let began = std::time::Instant::now();
-                let phase = crate::timeline::span("the heaps' records: asking (renderer port 2's fallback)");
+                let phase = crate::timeline::span(
+                    "the heaps' records: asking (renderer port 2's fallback)",
+                );
                 let taken = written.take(start as usize, end as usize);
                 phase.end();
                 spent[0] += since(began);
                 crate::port_descriptors::asked(&taken);
             }
             for page in crate::port_descriptors::to_check(frame) {
-                parts.push((page.max(start as usize), (page + crate::watch::PAGE).min(end as usize), true));
+                parts.push((
+                    page.max(start as usize),
+                    (page + crate::watch::PAGE).min(end as usize),
+                    true,
+                ));
             }
         } else {
             let began = std::time::Instant::now();
@@ -446,14 +476,22 @@ pub(crate) fn sync_heaps() {
             for (range_from, range_end) in taken {
                 let mut page = range_from & !(crate::watch::PAGE - 1);
                 while page < range_end {
-                    parts.push((page.max(range_from), (page + crate::watch::PAGE).min(range_end), false));
+                    parts.push((
+                        page.max(range_from),
+                        (page + crate::watch::PAGE).min(range_end),
+                        false,
+                    ));
                     page += crate::watch::PAGE;
                 }
             }
         }
         let told = told;
         // The marks' runs are short: more of them a job.
-        let pages_a_job = if port { pages_a_job.max(parts.len() / 48) } else { pages_a_job };
+        let pages_a_job = if port {
+            pages_a_job.max(parts.len() / 48)
+        } else {
+            pages_a_job
+        };
         // A few pages a thread at a time: read, compared with what was last
         // seen there and sorted out, beside one another (14 ms a frame of one
         // thread at 160 pages, run faults-6).
@@ -463,7 +501,10 @@ pub(crate) fn sync_heaps() {
         // Title slots past the host heap's share (`heap_share`).
         let capped = !samplers && mirrored_count < heap.desc.count;
         let in_place = sync_in_place() && step == 32 && crate::safecopy::on();
-        let found: Vec<std::sync::Mutex<SyncPart>> = parts.chunks(pages_a_job).map(|_| Default::default()).collect();
+        let found: Vec<std::sync::Mutex<SyncPart>> = parts
+            .chunks(pages_a_job)
+            .map(|_| Default::default())
+            .collect();
         let phase = crate::timeline::span("the heaps' records: pages read and compared");
         crate::land::each_view(true, found.len(), &|n| {
             let mut out = SyncPart::default();
@@ -483,7 +524,9 @@ pub(crate) fn sync_heaps() {
                 }
                 // A record that straddles the range's ends is left
                 // to the range that holds its first byte.
-                let first = ((from - start as usize) as u64).div_ceil(step).max(slots.start);
+                let first = ((from - start as usize) as u64)
+                    .div_ceil(step)
+                    .max(slots.start);
                 let lead = (start + first * step) as usize;
                 // Renderer port #2's fallback: what the page's slots held
                 // when last seen, kept before the compare puts the new
@@ -492,17 +535,28 @@ pub(crate) fn sync_heaps() {
                 before.clear();
                 if check {
                     // SAFETY: this part's records alone, as for the compare below.
-                    before.extend_from_slice(unsafe { copied.seen(first as u32, to.saturating_sub(lead) / step as usize) });
+                    before.extend_from_slice(unsafe {
+                        copied.seen(first as u32, to.saturating_sub(lead) / step as usize)
+                    });
                 }
                 let records: &[u8] = if in_place {
                     // Read where they are, each record once, and compared
                     // as it is read (`host::Copied::changes_in_place`).
                     let at = std::time::Instant::now();
-                    let count = (to.saturating_sub(lead) as u64 / step).min(slots.end.saturating_sub(first));
+                    let count = (to.saturating_sub(lead) as u64 / step)
+                        .min(slots.end.saturating_sub(first));
                     changed.clear();
                     // SAFETY: as below; title memory is read by a copy that
                     // fails where a page is not there.
-                    let whole = unsafe { copied.changes_in_place(first as u32, lead as *const u8, count as usize, &mut bits, &mut changed) };
+                    let whole = unsafe {
+                        copied.changes_in_place(
+                            first as u32,
+                            lead as *const u8,
+                            count as usize,
+                            &mut bits,
+                            &mut changed,
+                        )
+                    };
                     out.ns[1] += since(at);
                     // (A run of marked slots is no page; nor does it ask the guards.)
                     if !port || check {
@@ -541,7 +595,13 @@ pub(crate) fn sync_heaps() {
                     let at = std::time::Instant::now();
                     // SAFETY: the parts are ranges of the heap apart from one
                     // another, and only records that lie whole in one are its.
-                    unsafe { copied.changes(first as u32, &records[..(count * step) as usize], &mut changed) };
+                    unsafe {
+                        copied.changes(
+                            first as u32,
+                            &records[..(count * step) as usize],
+                            &mut changed,
+                        )
+                    };
                     out.ns[1] += since(at);
                     records
                 };
@@ -563,12 +623,32 @@ pub(crate) fn sync_heaps() {
                         // (The view is a record's first three words; the
                         // title's allocator gives the slot's other bytes out
                         // again while an old record still lies in it.)
-                        let same = before.get(at..at + 12).is_some_and(|old| records.get(at..at + 12) == Some(old));
-                        let _untold = crate::port_descriptors::missed(index, start + u64::from(index) * step, !samplers && word(0) == VIEW_TAG, host.copied_tabled(index, frame), told_now, same);
+                        let same = before
+                            .get(at..at + 12)
+                            .is_some_and(|old| records.get(at..at + 12) == Some(old));
+                        let _untold = crate::port_descriptors::missed(
+                            index,
+                            start + u64::from(index) * step,
+                            !samplers && word(0) == VIEW_TAG,
+                            host.copied_tabled(index, frame),
+                            told_now,
+                            same,
+                        );
                         #[cfg(feature = "diagnostics")]
                         {
-                            if let (true, true, Some(old), Some(new)) = (_untold, crate::port_descriptors::trace(), before.get(at..at + 32), records.get(at..at + 32)) {
-                                crate::port_descriptors::traced(index, old, new, word(2) >> KIND_SHIFT, host.shows_none(index));
+                            if let (true, true, Some(old), Some(new)) = (
+                                _untold,
+                                crate::port_descriptors::trace(),
+                                before.get(at..at + 32),
+                                records.get(at..at + 32),
+                            ) {
+                                crate::port_descriptors::traced(
+                                    index,
+                                    old,
+                                    new,
+                                    word(2) >> KIND_SHIFT,
+                                    host.shows_none(index),
+                                );
                             }
                         }
                     }
@@ -583,7 +663,8 @@ pub(crate) fn sync_heaps() {
                         // slot from this anyway, they wait for a draw
                         // or a pass: noted some frames on, unless a
                         // draw's table turns out to hold them.
-                        if matches!(word(2) >> KIND_SHIFT, CONSTANT | PLACED) && host.copied_waits() {
+                        if matches!(word(2) >> KIND_SHIFT, CONSTANT | PLACED) && host.copied_waits()
+                        {
                             out.wait.push(index);
                             continue;
                         }
@@ -651,11 +732,17 @@ pub(crate) fn sync_heaps() {
     }
     drop(heaps);
     let micros = started.elapsed().as_micros() as u64;
-    for (count, n) in SYNCED.iter().zip([pages, looked, mirrored, micros, tabled, later]) {
+    for (count, n) in SYNCED
+        .iter()
+        .zip([pages, looked, mirrored, micros, tabled, later])
+    {
         count.fetch_add(n, Relaxed);
     }
     let [taking, reading, making] = spent;
-    for (count, n) in SYNC_SPLIT.iter().zip([views, bytes, taking, reading, making]) {
+    for (count, n) in SYNC_SPLIT
+        .iter()
+        .zip([views, bytes, taking, reading, making])
+    {
         count.fetch_add(n, Relaxed);
     }
     for (count, n) in SYNCED_KINDS.iter().zip(kinds) {
@@ -700,13 +787,14 @@ fn sync_in_place() -> bool {
 /// nanoseconds reading pages, comparing them with what was last seen, and
 /// sorting out the records that changed.
 #[cfg(windows)]
-static SYNC_JOBS_NS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
-
+static SYNC_JOBS_NS: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// Of those mirrored, since the last frame line: no view, a view of an object,
 /// another, a sampler; waited and no draw came.
 #[cfg(windows)]
-static SYNCED_KINDS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+static SYNCED_KINDS: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 
 /// What a thread found on its pages of a heap, for [`sync_heaps`].
 #[cfg(windows)]
@@ -747,13 +835,15 @@ const SYNC_AT_A_TIME: usize = 64;
 /// records that waited for one ([`host::HostHeap::copied_wait`]); and the
 /// microseconds submissions waited for it ([`sync_aside`]).
 #[cfg(windows)]
-pub(crate) static SYNCED: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+pub(crate) static SYNCED: [std::sync::atomic::AtomicU64; 7] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 7];
 
 /// The same, of [`SYNCED`]'s pages: those in view memory that was guarded;
 /// bytes read; nanoseconds asking what was written, reading it and comparing
 /// it with what was last seen, making views.
 #[cfg(windows)]
-static SYNC_SPLIT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+static SYNC_SPLIT: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 
 /// With the frame line: what [`sync_heaps`] did per frame over `frames`.
 /// Nothing while no heap page changed.
@@ -778,11 +868,18 @@ pub(crate) fn sync_line(frames: f64) {
             lost as f64 / frames
         );
     }
-    let [pages, looked, mirrored, micros, tabled, later, waited] = [0, 1, 2, 3, 4, 5, 6].map(|i| SYNCED[i].swap(0, std::sync::atomic::Ordering::Relaxed));
-    let split = [0, 1, 2, 3, 4].map(|i| SYNC_SPLIT[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64);
-    let kinds = [0, 1, 2, 3, 4].map(|i| SYNCED_KINDS[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
-    let jobs = [0, 1, 2].map(|i| SYNC_JOBS_NS[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / frames);
-    let quick = [0, 1].map(|i| host::SPANS_QUICK[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
+    let [pages, looked, mirrored, micros, tabled, later, waited] =
+        [0, 1, 2, 3, 4, 5, 6].map(|i| SYNCED[i].swap(0, std::sync::atomic::Ordering::Relaxed));
+    let split =
+        [0, 1, 2, 3, 4].map(|i| SYNC_SPLIT[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64);
+    let kinds = [0, 1, 2, 3, 4]
+        .map(|i| SYNCED_KINDS[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
+    let jobs = [0, 1, 2].map(|i| {
+        SYNC_JOBS_NS[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / frames
+    });
+    let quick = [0, 1].map(|i| {
+        host::SPANS_QUICK[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames
+    });
     let short = SYNC_SHORT.swap(0, std::sync::atomic::Ordering::Relaxed);
     if pages == 0 {
         return;
@@ -853,7 +950,10 @@ fn past_cut_line() {
     static LAST: Mutex<Looked> = Mutex::new(None);
     const BAND: u32 = 1 << 16;
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if last.as_ref().is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(5)) {
+    if last
+        .as_ref()
+        .is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(5))
+    {
         return;
     }
     let mut seen = last.take().map(|(_, seen)| seen).unwrap_or_default();
@@ -869,15 +969,21 @@ fn past_cut_line() {
                 let heap = unsafe { &*(at as *const Heap) };
                 let host = heap.host.get()?.as_ref()?;
                 let step = increment(heap.desc.kind)?;
-                (!heap.samplers() && host.count() < heap.desc.count)
-                    .then_some((heap.start, heap.desc.count, host.count(), u64::from(step)))
+                (!heap.samplers() && host.count() < heap.desc.count).then_some((
+                    heap.start,
+                    heap.desc.count,
+                    host.count(),
+                    u64::from(step),
+                ))
             })
             .collect()
     };
     let mut keep = HashMap::new();
     for (start, count, cut, step) in capped {
         let began = std::time::Instant::now();
-        let before = seen.remove(&start).filter(|b| b.len() == (count - cut) as usize);
+        let before = seen
+            .remove(&start)
+            .filter(|b| b.len() == (count - cut) as usize);
         let mut now = vec![[0u32; 3]; (count - cut) as usize];
         let (mut views, mut live, mut changed, mut unread) = (0u64, 0u64, 0u64, 0u64);
         let mut highest: Option<u32> = None;
@@ -920,9 +1026,16 @@ fn past_cut_line() {
             }
             first += n;
         }
-        let bands = bands.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
-        let changed =
-            if before.is_some() { changed.to_string() } else { "- (first look)".to_owned() };
+        let bands = bands
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let changed = if before.is_some() {
+            changed.to_string()
+        } else {
+            "- (first look)".to_owned()
+        };
         let highest = highest.map_or_else(|| "none".to_owned(), |s| s.to_string());
         tracing::info!(
             "the title's views past the host heap's own slots (diagnostics; a shader picking one by index reads a per-draw table's slot or null, not it): \
@@ -979,7 +1092,10 @@ pub(crate) fn lent_heap() -> Option<usize> {
 pub(crate) fn with_heap<T>(heap: usize, f: impl FnOnce(&Heap) -> T) -> Option<T> {
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
     // SAFETY: registered heaps are live (removed when dropped).
-    heaps.iter().any(|&(_, _, h)| h == heap).then(|| f(unsafe { &*(heap as *const Heap) }))
+    heaps
+        .iter()
+        .any(|&(_, _, h)| h == heap)
+        .then(|| f(unsafe { &*(heap as *const Heap) }))
 }
 
 /// Gives back dynamic slots of the host heap behind the title heap at
@@ -1403,7 +1519,8 @@ fn inline() -> bool {
 
 /// Views named whole in their records since the start: constant buffer
 /// views, views of placed memory (for the memory line).
-static NAMED_WHOLE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static NAMED_WHOLE: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// The two record words of the 62 bits `payload` of kind `kind`.
 fn kind_words(kind: u32, payload: u64) -> [u32; 2] {
@@ -1431,14 +1548,21 @@ fn constant_words(address: u64, size: u32) -> Option<[u32; 2]> {
     } else {
         return None;
     };
-    Some(kind_words(CONSTANT, code << CONSTANT_ADDRESS_BITS | address))
+    Some(kind_words(
+        CONSTANT,
+        code << CONSTANT_ADDRESS_BITS | address,
+    ))
 }
 
 /// The constant buffer view [`constant_words`] named.
 fn constant_of(i: u32, generation: u32) -> View {
     let payload = payload(i, generation);
     let code = (payload >> CONSTANT_ADDRESS_BITS) as u32;
-    let size = if code >> 14 == 0 { code } else { (code & 0x3fff) << 8 };
+    let size = if code >> 14 == 0 {
+        code
+    } else {
+        (code & 0x3fff) << 8
+    };
     View::Constant(payload & ((1 << CONSTANT_ADDRESS_BITS) - 1), size)
 }
 
@@ -1512,7 +1636,8 @@ impl Views {
     /// [`entry`](Self::entry), keeping at most `cap` entries of views
     /// without a resource (0: all).
     fn entry_kept(&mut self, view: View, cap: usize) -> [u32; 2] {
-        let ownerless = view.resources() == [0, 0] && matches!(view, View::Constant(..) | View::Placed(..));
+        let ownerless =
+            view.resources() == [0, 0] && matches!(view, View::Constant(..) | View::Placed(..));
         let fresh = !self.index.contains_key(&view);
         let words = self.entry_made(view);
         if ownerless && fresh {
@@ -1754,15 +1879,20 @@ fn from_copy<K: Copy + PartialEq, V: Copy>(
 fn cached_shape_id(shape: &Shape) -> Option<u32> {
     use std::hash::BuildHasher;
     let slot = std::hash::BuildHasherDefault::<FxHasher>::new().hash_one(shape) as usize % CACHED;
-    from_copy(&NUMBERS_BY_SHAPE, slot, *shape, |shapes| shapes.shape_index.get(shape).copied())
+    from_copy(&NUMBERS_BY_SHAPE, slot, *shape, |shapes| {
+        shapes.shape_index.get(shape).copied()
+    })
 }
 
 /// Shape number `number` of [`ViewShapes`], if there is one: the thread's
 /// copy first, else the table.
 fn cached_shape(number: u32) -> Option<Shape> {
-    from_copy(&SHAPES_BY_NUMBER, number as usize % CACHED, number, |shapes| {
-        shapes.shapes.get(number as usize).copied()
-    })
+    from_copy(
+        &SHAPES_BY_NUMBER,
+        number as usize % CACHED,
+        number,
+        |shapes| shapes.shapes.get(number as usize).copied(),
+    )
 }
 
 /// For the memory line: the distinct views kept ([`Views`]), those of them
@@ -1919,7 +2049,10 @@ pub(crate) fn make_waiting() {
             // there.)
             // (The heap stays while the lock is held: `mirror`.)
             let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
-            let Some(&(_, _, at)) = heaps.iter().find(|&&(start, end, _)| (start..end).contains(&handle)) else {
+            let Some(&(_, _, at)) = heaps
+                .iter()
+                .find(|&&(start, end, _)| (start..end).contains(&handle))
+            else {
                 continue;
             };
             // SAFETY: a registered heap, live while the lock is held.
@@ -1959,9 +2092,14 @@ pub(crate) fn evictable_slots(
     raws: &std::collections::HashMap<usize, usize>,
     frame: u64,
     cutoff: u64,
-) -> (std::collections::HashMap<usize, Vec<(usize, u32)>>, u64, u64) {
+) -> (
+    std::collections::HashMap<usize, Vec<(usize, u32)>>,
+    u64,
+    u64,
+) {
     let set: std::collections::HashSet<usize> = raws.keys().copied().collect();
-    let mut by_texture: std::collections::HashMap<usize, Vec<(usize, u32)>> = std::collections::HashMap::new();
+    let mut by_texture: std::collections::HashMap<usize, Vec<(usize, u32)>> =
+        std::collections::HashMap::new();
     let mut blocked = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
     {
@@ -1987,7 +2125,10 @@ pub(crate) fn evictable_slots(
     let kept = seen.iter().filter(|raw| !blocked.contains(raw)).count() as u64;
     by_texture.retain(|raw, _| !blocked.contains(raw) && !seen.contains(raw));
     (
-        by_texture.into_iter().filter_map(|(raw, slots)| Some((*raws.get(&raw)?, slots))).collect(),
+        by_texture
+            .into_iter()
+            .filter_map(|(raw, slots)| Some((*raws.get(&raw)?, slots)))
+            .collect(),
         kept,
         blocked.len() as u64,
     )
@@ -2106,7 +2247,11 @@ fn view_at(i: u32, generation: u32) -> Option<View> {
             use std::sync::atomic::Ordering::Acquire;
             let now = FORGOTTEN.load(Acquire);
             let known = VIEWS_SEEN.with_borrow(|(at, seen)| {
-                if *at == now { seen.get(&(i, generation)).cloned() } else { None }
+                if *at == now {
+                    seen.get(&(i, generation)).cloned()
+                } else {
+                    None
+                }
             });
             if let Some(found) = known {
                 return found;
@@ -2117,7 +2262,8 @@ fn view_at(i: u32, generation: u32) -> Option<View> {
                 // here is the table's.)
                 let now = FORGOTTEN.load(Acquire);
                 let entry = views.list.get(i as usize);
-                let found = entry.and_then(|(view, current)| (*current == generation).then(|| view.clone()));
+                let found = entry
+                    .and_then(|(view, current)| (*current == generation).then(|| view.clone()));
                 (now, found, entry.is_some())
             };
             // (An entry past the table's end can be added by a push, which
@@ -2274,7 +2420,10 @@ pub(crate) extern "system" fn create_placed_srv(
     desc: *const [u32; 16],
     handle: u64,
 ) {
-    if let (Some(resource), Some(desc)) = (placed_resource_words(resource), placed_view_words(desc, false)) {
+    if let (Some(resource), Some(desc)) = (
+        placed_resource_words(resource),
+        placed_view_words(desc, false),
+    ) {
         record(handle, View::Placed(false, resource, desc));
     }
 }
@@ -2285,7 +2434,10 @@ pub(crate) extern "system" fn create_placed_uav(
     desc: *const [u32; 16],
     handle: u64,
 ) {
-    if let (Some(resource), Some(desc)) = (placed_resource_words(resource), placed_view_words(desc, true)) {
+    if let (Some(resource), Some(desc)) = (
+        placed_resource_words(resource),
+        placed_view_words(desc, true),
+    ) {
         record(handle, View::Placed(true, resource, desc));
     }
 }
@@ -2513,8 +2665,9 @@ mod tests {
             (desc[0], desc[1]) = (0x7e57_0000 | n, n.rotate_left(7));
             (n.is_multiple_of(3), desc, [n; 14])
         };
-        let ids: Vec<u32> =
-            (0..3 * CACHED as u32).map(|n| with_shapes_mut(|shapes| shapes.shape(shape(n))).unwrap()).collect();
+        let ids: Vec<u32> = (0..3 * CACHED as u32)
+            .map(|n| with_shapes_mut(|shapes| shapes.shape(shape(n))).unwrap())
+            .collect();
         for _ in 0..2 {
             for (n, &id) in ids.iter().enumerate() {
                 assert_eq!(cached_shape_id(&shape(n as u32)), Some(id));
@@ -2568,8 +2721,16 @@ mod tests {
     #[cfg(windows)]
     pub(crate) fn with_test_view_heap(run: impl FnOnce(&Heap)) {
         let mut this = std::ptr::null();
-        let desc = HeapDesc { kind: VIEWS_KIND, count: 4, flags: SHADER_VISIBLE, nodes: 0 };
-        let placement = Placement { address: 0, size: 0 };
+        let desc = HeapDesc {
+            kind: VIEWS_KIND,
+            count: 4,
+            flags: SHADER_VISIBLE,
+            nodes: 0,
+        };
+        let placement = Placement {
+            address: 0,
+            size: 0,
+        };
         assert_eq!(create(desc, placement, &mut this), S_OK);
         struct TestHeap(This);
         impl Drop for TestHeap {
@@ -2717,12 +2878,20 @@ mod tests {
         let resource = [1, 0, 0, 0, 0x4000, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0];
         // A structured buffer view: words 4-5 first element, 6 count, 7
         // stride, 8 flags; 3 and 9 are not used.
-        let srv = [0, 1, 0x1688, 0, 16, 0, 64, 16, 0, 0, 0x1000, 0x6, 0, 0, 0, 0];
+        let srv = [
+            0, 1, 0x1688, 0, 16, 0, 64, 16, 0, 0, 0x1000, 0x6, 0, 0, 0, 0,
+        ];
         // An unordered buffer view: words 2-3 first element, 4 count, 5
         // stride, 6-7 counter offset, 8 flags; 9 is not used.
         let uav = [0, 1, 16, 0, 64, 16, 0, 0, 0, 0, 0x1000, 0x6, 0, 0, 0, 0];
         for (unordered, create, desc, unused, used) in [
-            (false, create_placed_srv as extern "system" fn(_, _, _, _), srv, [3usize, 9], 6usize),
+            (
+                false,
+                create_placed_srv as extern "system" fn(_, _, _, _),
+                srv,
+                [3usize, 9],
+                6usize,
+            ),
             (true, create_placed_uav, uav, [9, 9], 4),
         ] {
             create(null, &resource, &desc, handle);
@@ -2740,7 +2909,9 @@ mod tests {
             assert_ne!(slot, first, "a used word counts");
         }
         // A 2D texture view uses four words of the union (4-7): 8 and 9 go.
-        let mut tex = [28, 4, 0x1688, 0x77, 0, 1, 0, 0, 0x55, 0x66, 0x2000, 0x6, 0, 0, 0, 0];
+        let mut tex = [
+            28, 4, 0x1688, 0x77, 0, 1, 0, 0, 0x55, 0x66, 0x2000, 0x6, 0, 0, 0, 0,
+        ];
         create_placed_srv(null, &resource, &tex, handle);
         tex[3] = 0;
         (tex[8], tex[9]) = (0, 0);
@@ -2816,15 +2987,44 @@ mod tests {
     #[test]
     fn constant_views_fit_their_records() {
         let top = (1u64 << CONSTANT_ADDRESS_BITS) - 1;
-        for address in [0u64, 0x100, 0x2602_0000, 0xd_6b60_0000, 0x7ffd_a34f_0000, top] {
-            for size in [0u32, 1, 255, 256, 4000, (1 << 14) - 1, 1 << 14, 65536, (1 << 22) - 256] {
+        for address in [
+            0u64,
+            0x100,
+            0x2602_0000,
+            0xd_6b60_0000,
+            0x7ffd_a34f_0000,
+            top,
+        ] {
+            for size in [
+                0u32,
+                1,
+                255,
+                256,
+                4000,
+                (1 << 14) - 1,
+                1 << 14,
+                65536,
+                (1 << 22) - 256,
+            ] {
                 let [i, generation] = constant_words(address, size).expect("fits");
                 assert_eq!(generation >> KIND_SHIFT, CONSTANT);
-                assert_eq!(view_at(i, generation), Some(View::Constant(address, size)), "{address:#x} {size}");
+                assert_eq!(
+                    view_at(i, generation),
+                    Some(View::Constant(address, size)),
+                    "{address:#x} {size}"
+                );
             }
         }
-        assert_eq!(constant_words(top + 1, 256), None, "an address past 47 bits");
-        assert_eq!(constant_words(0x1000, (1 << 14) + 1), None, "16 KiB or more, no multiple of 256");
+        assert_eq!(
+            constant_words(top + 1, 256),
+            None,
+            "an address past 47 bits"
+        );
+        assert_eq!(
+            constant_words(0x1000, (1 << 14) + 1),
+            None,
+            "16 KiB or more, no multiple of 256"
+        );
         assert_eq!(constant_words(0x1000, 1 << 22), None, "4 MiB");
         // Different views never share their words.
         assert_ne!(constant_words(0x1000, 256), constant_words(0x1000, 512));
@@ -2847,13 +3047,23 @@ mod tests {
         };
         let placed = |n: u32| View::Placed(false, [n; 14], [n; 16]);
         let named = |views: &Views, words: [u32; 2], view: &View| {
-            views.list.get(words[0] as usize).is_some_and(|(v, g)| *g == words[1] && v == view)
+            views
+                .list
+                .get(words[0] as usize)
+                .is_some_and(|(v, g)| *g == words[1] && v == view)
         };
         let words: Vec<[u32; 2]> = (0..10).map(|n| views.entry_kept(placed(n), 4)).collect();
         assert_eq!(views.index.len(), 4, "four kept");
-        assert!(views.list.len() <= 5, "entries reused, not added: {}", views.list.len());
+        assert!(
+            views.list.len() <= 5,
+            "entries reused, not added: {}",
+            views.list.len()
+        );
         for n in 0..6 {
-            assert!(!named(&views, words[n], &placed(n as u32)), "entry {n} stale");
+            assert!(
+                !named(&views, words[n], &placed(n as u32)),
+                "entry {n} stale"
+            );
         }
         for n in 6..10 {
             assert!(named(&views, words[n], &placed(n as u32)), "entry {n} kept");
@@ -2888,15 +3098,30 @@ mod tests {
         let at = slots.as_ptr() as u64;
         // A resource description and a view no other test uses; words 1 and
         // 13 are the description's padding, which placed views keep as zero.
-        let resource: [u32; 14] = std::array::from_fn(|k| if k == 1 || k == 13 { 0 } else { 0x5ee0_0000 + k as u32 });
+        let resource: [u32; 14] = std::array::from_fn(|k| {
+            if k == 1 || k == 13 {
+                0
+            } else {
+                0x5ee0_0000 + k as u32
+            }
+        });
         let mut desc: [u32; 16] = std::array::from_fn(|k| 0x7a70_0000 + k as u32);
         let mine = |v: &View| match v {
             View::Constant(address, _) => (0x6_0000_0000..0x6_1000_0000).contains(address),
             View::Placed(_, r, _) => *r == resource,
             _ => false,
         };
-        let entries = || VIEWS.read().unwrap().list.iter().filter(|(v, _)| mine(v)).count();
-        let shapes = || with_shapes(|shapes| shapes.shapes.iter().filter(|s| s.1 == resource).count());
+        let entries = || {
+            VIEWS
+                .read()
+                .unwrap()
+                .list
+                .iter()
+                .filter(|(v, _)| mine(v))
+                .count()
+        };
+        let shapes =
+            || with_shapes(|shapes| shapes.shapes.iter().filter(|s| s.1 == resource).count());
         for n in 0..20_000u64 {
             let address = 0x6_0000_0000 + n * 0x100;
             create_cbv(null, &[address as u32, (address >> 32) as u32, 512, 0], at);

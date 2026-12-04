@@ -43,23 +43,34 @@
 //! switches are in the shader cache's key (`KEYED` in `victory-gpu`).
 
 /// The container of `GenerateTiles`, its program's length and the hash of its bytes (FNV-1a).
-const TILES: [u8; 16] = [0xf5, 0xd1, 0x0c, 0xde, 0x74, 0x33, 0x37, 0x82, 0xf3, 0x0f, 0x9b, 0xb5, 0x56, 0xc0, 0x73, 0xd4];
+const TILES: [u8; 16] = [
+    0xf5, 0xd1, 0x0c, 0xde, 0x74, 0x33, 0x37, 0x82, 0xf3, 0x0f, 0x9b, 0xb5, 0x56, 0xc0, 0x73, 0xd4,
+];
 const TILES_BYTES: usize = 2112;
 const TILES_ID: u64 = 0x377a_8d97_4fb8_631f;
 
 /// The containers of `_Tiled` and `_Tiled_LocalLights`, and their programs' lengths.
-const TILED: [u8; 16] = [0x24, 0x12, 0x6c, 0x14, 0xdc, 0x76, 0x19, 0xb0, 0x82, 0xef, 0x57, 0x12, 0x96, 0x03, 0x88, 0x90];
+const TILED: [u8; 16] = [
+    0x24, 0x12, 0x6c, 0x14, 0xdc, 0x76, 0x19, 0xb0, 0x82, 0xef, 0x57, 0x12, 0x96, 0x03, 0x88, 0x90,
+];
 const TILED_BYTES: usize = 14528;
-const LOCAL_LIGHTS: [u8; 16] =
-    [0x70, 0x99, 0xa5, 0x7f, 0xde, 0xd1, 0x42, 0x61, 0x3b, 0x44, 0xf4, 0x10, 0x46, 0x3d, 0x6b, 0xe6];
+const LOCAL_LIGHTS: [u8; 16] = [
+    0x70, 0x99, 0xa5, 0x7f, 0xde, 0xd1, 0x42, 0x61, 0x3b, 0x44, 0xf4, 0x10, 0x46, 0x3d, 0x6b, 0xe6,
+];
 const LOCAL_LIGHTS_BYTES: usize = 22592;
 
 /// (offset, the instruction there, what it becomes): `s_and_saveexec_b64 sD, sM` ->
 /// `s_mov_b64 sD, exec`.
-const TILED_SITES: [(usize, u32, u32); 3] =
-    [(0x2da4, 0xBE86_2406, 0xBE86_047E), (0x31c0, 0xBE98_2400, 0xBE98_047E), (0x3644, 0xBE98_2400, 0xBE98_047E)];
-const LOCAL_SITES: [(usize, u32, u32); 3] =
-    [(0x4d20, 0xBE86_244A, 0xBE86_047E), (0x5128, 0xBE98_244A, 0xBE98_047E), (0x55a8, 0xBE98_244A, 0xBE98_047E)];
+const TILED_SITES: [(usize, u32, u32); 3] = [
+    (0x2da4, 0xBE86_2406, 0xBE86_047E),
+    (0x31c0, 0xBE98_2400, 0xBE98_047E),
+    (0x3644, 0xBE98_2400, 0xBE98_047E),
+];
+const LOCAL_SITES: [(usize, u32, u32); 3] = [
+    (0x4d20, 0xBE86_244A, 0xBE86_047E),
+    (0x5128, 0xBE98_244A, 0xBE98_047E),
+    (0x55a8, 0xBE98_244A, 0xBE98_047E),
+];
 
 /// The class test of `GenerateTiles`, `v_cmpx_eq_u32 exec, 0, v10` (the lanes whose tile has
 /// no local light take the plain list), and what it becomes, `v_cmpx_eq_u32 exec, v10, v10`:
@@ -86,7 +97,11 @@ fn local_plain() -> bool {
 /// `VICTORY_WATER_LOCAL_PLAIN=1` alone (20:52) left them.
 fn all_write() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_WATER_ALL_WRITE").ok().is_none_or(|v| v.trim() != "0"))
+    *ON.get_or_init(|| {
+        std::env::var("VICTORY_WATER_ALL_WRITE")
+            .ok()
+            .is_none_or(|v| v.trim() != "0")
+    })
 }
 
 /// The translator's hook (`victory_shader::emit::set_program_rewrite`): the machine code
@@ -134,8 +149,9 @@ fn rewrite_with(digest: &[u8; 16], code: &mut [u8], append: bool, plain: bool, a
 /// `VICTORY_WATER_TILE_APPEND`: the two appends of `GenerateTiles`, a slot per lane. Only on
 /// the program whose bytes hash to [`TILES_ID`].
 fn append_per_lane(code: &mut [u8]) {
-    let fingerprint =
-        code.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    let fingerprint = code.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
     if fingerprint != TILES_ID {
         return;
     }
@@ -147,8 +163,20 @@ fn append_per_lane(code: &mut [u8]) {
     let mut unit_move = [code[0x6c4], code[0x6c5], code[0x6c6], code[0x6c7]];
     unit_move[0] |= 1;
     let nop = [code[0x6d8], code[0x6d9], code[0x6da], code[0x6db]];
-    inline_append(code, 0x6a8..0x704, unit_move, nop, &[0x6dc..0x6e4, 0x6f0..0x6f4]);
-    inline_append(code, 0x70c..0x774, unit_move, nop, &[0x740..0x748, 0x74c..0x754, 0x75c..0x760, 0x770..0x774]);
+    inline_append(
+        code,
+        0x6a8..0x704,
+        unit_move,
+        nop,
+        &[0x6dc..0x6e4, 0x6f0..0x6f4],
+    );
+    inline_append(
+        code,
+        0x70c..0x774,
+        unit_move,
+        nop,
+        &[0x740..0x748, 0x74c..0x754, 0x75c..0x760, 0x770..0x774],
+    );
 }
 
 fn inline_append(
@@ -192,7 +220,11 @@ mod tests {
         rewrite_with(&TILED, &mut code, true, true, false);
         assert_eq!(code, as_built, "not asked for");
         rewrite_with(&TILED, &mut code, false, false, true);
-        assert!(TILED_SITES.iter().all(|&(at, _, now)| word(&code, at) == now));
+        assert!(
+            TILED_SITES
+                .iter()
+                .all(|&(at, _, now)| word(&code, at) == now)
+        );
         // Another program of the same container's name: one word is not the expected one.
         let mut other = tiled(LOCAL_LIGHTS_BYTES, &LOCAL_SITES);
         other[LOCAL_SITES[1].0] ^= 1;
@@ -215,6 +247,10 @@ mod tests {
         assert_eq!(word(&code, at), was);
         rewrite_with(&TILES, &mut code, true, true, false);
         assert_eq!(word(&code, at), now);
-        assert!(code.iter().enumerate().all(|(i, &b)| (at..at + 4).contains(&i) || b == 0));
+        assert!(
+            code.iter()
+                .enumerate()
+                .all(|(i, &b)| (at..at + 4).contains(&i) || b == 0)
+        );
     }
 }

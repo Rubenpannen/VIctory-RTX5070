@@ -18,21 +18,18 @@
 #[cfg(windows)]
 mod ahead;
 #[cfg(windows)]
-mod pooled;
-#[cfg(windows)]
 mod ambient;
 #[cfg(windows)]
 mod lightprobe;
+#[cfg(windows)]
+mod pooled;
 #[cfg(windows)]
 mod texlate;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod texmiss;
 // (Without the feature: the same names, doing nothing.)
-#[cfg(all(windows, not(feature = "diagnostics")))]
-#[path = "texmiss_off.rs"]
-mod texmiss;
-#[cfg(windows)]
-mod texstore;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod book;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
 #[cfg(windows)]
@@ -42,8 +39,6 @@ mod compose;
 pub mod console;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod faultbook;
 #[cfg(windows)]
 mod cores;
 pub mod descriptor;
@@ -53,37 +48,42 @@ mod draw;
 pub mod dxgi;
 #[cfg(windows)]
 mod external;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod faultbook;
 pub mod fence;
 #[cfg(windows)]
 pub(crate) mod fetchmem;
 pub mod frame;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod book;
 #[cfg(windows)]
 mod heap_share;
 #[cfg(windows)]
 mod host;
+mod hot;
 #[cfg(windows)]
 mod indirect;
 #[cfg(windows)]
 mod inplace;
 #[cfg(windows)]
-mod launch;
-#[cfg(windows)]
-pub mod port_descriptors;
-#[cfg(windows)]
 mod land;
 #[cfg(windows)]
 mod laps;
+#[cfg(windows)]
+mod launch;
 pub mod list;
+#[cfg(windows)]
+mod loopcuts;
+#[cfg(windows)]
+mod memory;
 pub mod object;
-pub mod pipeline;
 #[cfg(windows)]
 mod picked;
+pub mod pipeline;
 #[cfg(windows)]
 mod pool;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod popwatch;
+#[cfg(windows)]
+pub mod port_descriptors;
 #[cfg(windows)]
 mod primitive;
 pub mod query;
@@ -101,23 +101,25 @@ mod sampler;
 #[cfg(windows)]
 pub mod shader_cache;
 #[cfg(windows)]
-mod loopcuts;
-#[cfg(windows)]
-mod memory;
-#[cfg(windows)]
 mod shadow;
+pub mod signature;
 #[cfg(windows)]
 pub mod streamline;
+mod switch;
+#[cfg(all(windows, not(feature = "diagnostics")))]
+#[path = "texmiss_off.rs"]
+mod texmiss;
+#[cfg(windows)]
+mod texstore;
 #[cfg(windows)]
 mod tiles;
-pub mod signature;
-mod switch;
-mod hot;
 // Also in builds with the `ab` feature alone (A/B in a release build; from VIctory-NVIDIA 30576a42, Sadounet01).
 #[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]
 mod ab;
 #[cfg(windows)]
 mod tdr;
+#[cfg(windows)]
+mod texback;
 #[cfg(windows)]
 mod texture;
 pub mod timeline;
@@ -127,8 +129,6 @@ pub mod titlewrite;
 mod upload;
 #[cfg(windows)]
 mod watch;
-#[cfg(windows)]
-mod texback;
 
 #[cfg(windows)]
 pub use host::on_failure;
@@ -181,8 +181,14 @@ pub(crate) fn world_frame(drawn: u64) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static LAST: AtomicU64 = AtomicU64::new(0);
     let before = LAST.swap(drawn, Relaxed);
-    if WORLD_SINCE.get().is_none() && world_reached(before, drawn) && WORLD_SINCE.set(std::time::Instant::now()).is_ok() {
-        tracing::info!(frames = frames_begun(), "the world: the first frame of 500 draws or more");
+    if WORLD_SINCE.get().is_none()
+        && world_reached(before, drawn)
+        && WORLD_SINCE.set(std::time::Instant::now()).is_ok()
+    {
+        tracing::info!(
+            frames = frames_begun(),
+            "the world: the first frame of 500 draws or more"
+        );
     }
 }
 
@@ -192,15 +198,17 @@ fn world_reached(before: u64, drawn: u64) -> bool {
 }
 
 #[cfg(windows)]
-pub use inplace::{title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view};
+pub use inplace::{
+    title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view,
+};
 #[cfg(windows)]
 pub use shadow::{card_may_have_written, title_memory_write_combined};
 #[cfg(windows)]
 pub use watch::{
     kernel_writing, title_memory_allocated, title_memory_decommitted, title_memory_freed,
-    title_memory_freeing_span, title_memory_notes_gathered, title_memory_protecting, title_memory_reading,
-    title_memory_remapped, title_memory_remapping, title_memory_splitting, title_memory_unmapping,
-    title_memory_written, writing as kernel_will_write,
+    title_memory_freeing_span, title_memory_notes_gathered, title_memory_protecting,
+    title_memory_reading, title_memory_remapped, title_memory_remapping, title_memory_splitting,
+    title_memory_unmapping, title_memory_written, writing as kernel_will_write,
 };
 
 #[cfg(test)]
@@ -281,8 +289,14 @@ checksum = "dd"
             .replace(" \"anyhow\",\n", " \"anyhow\",\n \"victory-shader\",\n")
             .replace("checksum = \"dd\"", "checksum = \"ee\"");
         assert_ne!(added, LOCK);
-        assert_eq!(super::lockfile::built_from(&added, "victory-shader"), before);
+        assert_eq!(
+            super::lockfile::built_from(&added, "victory-shader"),
+            before
+        );
         let changed = LOCK.replace("checksum = \"cc\"", "checksum = \"ff\"");
-        assert_ne!(super::lockfile::built_from(&changed, "victory-shader"), before);
+        assert_ne!(
+            super::lockfile::built_from(&changed, "victory-shader"),
+            before
+        );
     }
 }

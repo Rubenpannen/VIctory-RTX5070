@@ -125,7 +125,13 @@ impl<'a> Lower<'a> {
             .sampler_loads
             .get_or_init(|| {
                 let mut loads = FxHashSet::default();
-                for d in self.x.res.descriptors.iter().filter(|d| d.role == Role::Sampler) {
+                for d in self
+                    .x
+                    .res
+                    .descriptors
+                    .iter()
+                    .filter(|d| d.role == Role::Sampler)
+                {
                     d.source.for_each_leaf(&mut |leaf| {
                         if let Source::Loaded { load, .. } = *leaf {
                             loads.insert(load);
@@ -270,7 +276,11 @@ mod tests {
                 answers.insert(("number", number));
                 for depth in 0..=6 {
                     let computed = l.computed_with(v, depth);
-                    assert_eq!(computed, computed_by_scan(&p, v, depth), "{v:?}, {depth} moves");
+                    assert_eq!(
+                        computed,
+                        computed_by_scan(&p, v, depth),
+                        "{v:?}, {depth} moves"
+                    );
                     answers.insert(("computed", computed));
                 }
             }
@@ -295,9 +305,15 @@ mod tests {
                 assert_eq!(l.computed_with(s4, depth), depth >= 2, "s4, {depth} moves");
             }
             let one = written(p, "s_mov_b32", 7);
-            assert!(l.read_as_number(one) && !l.computed_with(one, 6), "the 1 the join reads");
+            assert!(
+                l.read_as_number(one) && !l.computed_with(one, 6),
+                "the 1 the join reads"
+            );
             let s8 = written(p, "s_mov_b32", 8);
-            assert!(!l.read_as_number(s8) && !l.computed_with(s8, 6), "s8, read by nothing");
+            assert!(
+                !l.read_as_number(s8) && !l.computed_with(s8, 6),
+                "s8, read by nothing"
+            );
         });
         let (layout, used) = texture_tables();
         agree(WATERFALL_PICKED_WAVE32, layout, used, |p, l| {
@@ -405,24 +421,37 @@ mod tests {
             (WATERFALL_JOINED_WAVE32, texture_and_uav_tables()),
             (WATERFALL_JOINED_MIXED_WAVE32, texture_and_uav_tables()),
         ] {
-            held(words, layout, used, |_| vec![], |p, res, l| {
-                for (b, block) in p.blocks.iter().enumerate() {
-                    for i in 0..block.insts.len() {
-                        let site = (b, i);
-                        let uses: Vec<_> = l.load_uses(site).collect();
-                        assert_eq!(uses, uses_by_scan(res, site), "uses of the load at {site:?}");
-                        assert_eq!(
-                            l.is_sampler_load(site),
-                            sampler_by_scan(res, site),
-                            "{site:?} a sampler's load"
-                        );
-                        with_uses += usize::from(!uses.is_empty());
-                        samplers += usize::from(l.is_sampler_load(site));
+            held(
+                words,
+                layout,
+                used,
+                |_| vec![],
+                |p, res, l| {
+                    for (b, block) in p.blocks.iter().enumerate() {
+                        for i in 0..block.insts.len() {
+                            let site = (b, i);
+                            let uses: Vec<_> = l.load_uses(site).collect();
+                            assert_eq!(
+                                uses,
+                                uses_by_scan(res, site),
+                                "uses of the load at {site:?}"
+                            );
+                            assert_eq!(
+                                l.is_sampler_load(site),
+                                sampler_by_scan(res, site),
+                                "{site:?} a sampler's load"
+                            );
+                            with_uses += usize::from(!uses.is_empty());
+                            samplers += usize::from(l.is_sampler_load(site));
+                        }
                     }
-                }
-            });
+                },
+            );
         }
-        assert!(with_uses > 0 && samplers > 0, "{with_uses} loads used, {samplers} samplers'");
+        assert!(
+            with_uses > 0 && samplers > 0,
+            "{with_uses} loads used, {samplers} samplers'"
+        );
 
         // Descriptors made up: three loads, and a value for the sources that name one.
         let (l1, l2, l3, l4) = ((0, 1), (0, 2), (0, 3), (0, 4));
@@ -431,8 +460,16 @@ mod tests {
             let v = Value(0);
             let load = |load: Site, first: u8| Source::Loaded { load, first };
             let at = |n: usize| (1, n);
-            let resource = |n: usize, source: Source| Descriptor { site: at(n), role: Role::Resource, source };
-            let sampler = |n: usize, source: Source| Descriptor { site: at(n), role: Role::Sampler, source };
+            let resource = |n: usize, source: Source| Descriptor {
+                site: at(n),
+                role: Role::Resource,
+                source,
+            };
+            let sampler = |n: usize, source: Source| Descriptor {
+                site: at(n),
+                role: Role::Sampler,
+                source,
+            };
             vec![
                 resource(0, load(l1, 0)),
                 // Names l1 twice (the first, dword 2, is the use), l2 once, a constant and a
@@ -458,12 +495,21 @@ mod tests {
                         mask: v,
                         args: vec![
                             Source::Fetched { load: l1, first: 0 },
-                            Source::LanePhi { block: 0, args: vec![None, Some(load(l2, 1))] },
+                            Source::LanePhi {
+                                block: 0,
+                                args: vec![None, Some(load(l2, 1))],
+                            },
                         ],
                     },
                 ),
                 sampler(3, load(l3, 0)),
-                sampler(4, Source::Phi { block: 0, args: vec![load(l1, 0), load(l3, 2)] }),
+                sampler(
+                    4,
+                    Source::Phi {
+                        block: 0,
+                        args: vec![load(l1, 0), load(l3, 2)],
+                    },
+                ),
             ]
         };
         held(&words, vec![], vec![], more, |_, res, l| {
@@ -478,7 +524,11 @@ mod tests {
             assert!(!l.is_sampler_load(l2) && !l.is_sampler_load(l4));
             for site in [l1, l2, l3, l4, (0, 5), (7, 7)] {
                 assert_eq!(uses(site), uses_by_scan(res, site), "{site:?}");
-                assert_eq!(l.is_sampler_load(site), sampler_by_scan(res, site), "{site:?}");
+                assert_eq!(
+                    l.is_sampler_load(site),
+                    sampler_by_scan(res, site),
+                    "{site:?}"
+                );
             }
         });
     }

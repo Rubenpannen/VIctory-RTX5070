@@ -140,7 +140,9 @@ pub fn intersect(words: &[u32; 28], kind: u32, ray: &Ray, sort: bool) -> [u32; 4
 /// readmet3xt-lab, after bigsplash 424090e0, SloppyBro; here without `VICTORY_USER_NODE`.)
 pub fn user_node() -> [u32; 4] {
     static ANSWER: std::sync::OnceLock<[u32; 4]> = std::sync::OnceLock::new();
-    *ANSWER.get_or_init(|| user_node_for(std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1")))
+    *ANSWER.get_or_init(|| {
+        user_node_for(std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1"))
+    })
 }
 
 /// [`user_node`] with the builder on or off (`built`). Only with the builder on: without it the
@@ -148,7 +150,11 @@ pub fn user_node() -> [u32; 4] {
 /// instance would send the walk on through pointers read from it, perhaps without end; a miss
 /// ends the walk there.
 pub fn user_node_for(built: bool) -> [u32; 4] {
-    if built { [u32::MAX; 4] } else { MISS.map(f32::to_bits) }
+    if built {
+        [u32::MAX; 4]
+    } else {
+        MISS.map(f32::to_bits)
+    }
 }
 
 /// A box node's four child pointers.
@@ -316,9 +322,17 @@ pub(crate) mod tests {
     fn an_empty_slot_is_never_entered() {
         let inside = |x: f32| [x - 1.0, -1.0, -1.0, x + 1.0, 1.0, 1.0];
         let (up, down) = (f32::INFINITY, f32::NEG_INFINITY);
-        let bounds = [inside(30.0), [up, up, up, down, down, down], inside(10.0), [up, up, up, down, down, down]];
+        let bounds = [
+            inside(30.0),
+            [up, up, up, down, down, down],
+            inside(10.0),
+            [up, up, up, down, down, down],
+        ];
         let ray = Ray::new([0.0; 3], [1.0, 0.0, 0.0], 100.0);
-        assert_eq!(boxes(&[8, NONE, 16, NONE], &bounds, &ray, true), [16, 8, NONE, NONE]);
+        assert_eq!(
+            boxes(&[8, NONE, 16, NONE], &bounds, &ray, true),
+            [16, 8, NONE, NONE]
+        );
     }
 
     /// The smallest 16-bit float not below `x` (`up`) or not above it.

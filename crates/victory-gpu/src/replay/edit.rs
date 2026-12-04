@@ -202,10 +202,12 @@ pub fn find_clamps(cmds: &[Cmd], psos: &HashSet<u32>, next: &mut u64) -> Vec<Cla
             } => to = Some(*res),
             Cmd::Dispatch { .. } if psos.contains(&bound) => {
                 if let Some(scratch) = to {
-                    let split = constants[0] == 2 && constants[4] & crate::indirect::SPLIT_FLAG != 0;
+                    let split =
+                        constants[0] == 2 && constants[4] & crate::indirect::SPLIT_FLAG != 0;
                     let mut bytes = u64::from(constants[1]) * u64::from(constants[2]);
                     if split {
-                        let Some(both) = bytes.checked_mul(2).filter(|&n| u32::try_from(n).is_ok()) else {
+                        let Some(both) = bytes.checked_mul(2).filter(|&n| u32::try_from(n).is_ok())
+                        else {
                             continue;
                         };
                         bytes = both;
@@ -455,8 +457,7 @@ pub fn batch_clamps(
                     (source, offset + u64::from(constants[3]), constants[0]),
                 );
                 // What it was clamped for follows: a batch is open by then.
-                let full =
-                    |o: &Batch| !o.sources.contains(&source) && o.sources.len() == SOURCES;
+                let full = |o: &Batch| !o.sources.contains(&source) && o.sources.len() == SOURCES;
                 if dirty && (constants[0] != DISPATCH || careful) || open.as_ref().is_some_and(full)
                 {
                     open = None;
@@ -473,7 +474,10 @@ pub fn batch_clamps(
                             flags: 0,
                             res: NONE,
                         },
-                        moved(if readable { INDIRECT_ARGUMENT } else { 0 }, UNORDERED_ACCESS),
+                        moved(
+                            if readable { INDIRECT_ARGUMENT } else { 0 },
+                            UNORDERED_ACCESS,
+                        ),
                     ],
                 });
                 readable = true;
@@ -1015,7 +1019,9 @@ mod tests {
 
         // A split dispatch reads both records written by one clamp.
         let mut wide = clamp(5, 12, 1);
-        let Cmd::Constants { values, .. } = &mut wide[2] else { unreachable!() };
+        let Cmd::Constants { values, .. } = &mut wide[2] else {
+            unreachable!()
+        };
         values[0] = 2;
         values[4] = crate::indirect::SPLIT_FLAG;
         wide.extend([pso(1), run(5, 0), run(5, 12)]);
@@ -1025,14 +1031,29 @@ mod tests {
         assert!(found[0].split);
         assert_eq!(found[0].bytes, 24);
         let kept = keep_clamped(wide.clone(), &found).unwrap();
-        assert!(kept.iter().any(|c| matches!(c, Cmd::CopyBuffer { len: 24, .. })));
+        assert!(
+            kept.iter()
+                .any(|c| matches!(c, Cmd::CopyBuffer { len: 24, .. }))
+        );
         let skipped = skip_clamps(wide.clone(), &found);
-        assert!(matches!(&skipped[skipped.len() - 2..], [
-            Cmd::Indirect { args: RESULTS, at: 0, .. },
-            Cmd::Indirect { args: RESULTS, at: 12, .. },
-        ]));
+        assert!(matches!(
+            &skipped[skipped.len() - 2..],
+            [
+                Cmd::Indirect {
+                    args: RESULTS,
+                    at: 0,
+                    ..
+                },
+                Cmd::Indirect {
+                    args: RESULTS,
+                    at: 12,
+                    ..
+                },
+            ]
+        ));
         let mut jobs = Vec::new();
-        let (batched, status) = batch_clamps(wide.clone(), &psos, &HashSet::new(), 8, true, &mut jobs);
+        let (batched, status) =
+            batch_clamps(wide.clone(), &psos, &HashSet::new(), 8, true, &mut jobs);
         assert_eq!(batched, wide);
         assert_eq!(status.split_lists, 1);
         assert!(jobs.is_empty());
@@ -1095,9 +1116,16 @@ mod tests {
         for (careful, batches) in [(false, 3), (true, 4)] {
             let mut jobs = Vec::new();
             let (out, done) = batch_clamps(list.clone(), &clamps, &compute, 99, careful, &mut jobs);
-            assert_eq!((done.clamps, done.batches, done.jobs), (5, batches, 6), "careful {careful}");
+            assert_eq!(
+                (done.clamps, done.batches, done.jobs),
+                (5, batches, 6),
+                "careful {careful}"
+            );
             assert_eq!(jobs.len(), table * batches as usize);
-            let passes = out.iter().filter(|c| matches!(c, Cmd::Pipeline { pso: BATCH })).count();
+            let passes = out
+                .iter()
+                .filter(|c| matches!(c, Cmd::Pipeline { pso: BATCH }))
+                .count();
             assert_eq!(passes, batches as usize);
             // Nothing of the clamps is left; the title's wait is.
             assert!(!out.contains(&pso(9)) && out.contains(&barriers(&[uav(0)])));
@@ -1131,7 +1159,11 @@ mod tests {
             let sources: Vec<u32> = out
                 .iter()
                 .filter_map(|c| match c {
-                    Cmd::RootView { param: 1, va: Va::At { res, .. }, .. } => Some(*res),
+                    Cmd::RootView {
+                        param: 1,
+                        va: Va::At { res, .. },
+                        ..
+                    } => Some(*res),
                     _ => None,
                 })
                 .collect();
@@ -1141,7 +1173,8 @@ mod tests {
         }
         // A list without clamps is left as it is.
         let plain = vec![pso(1), go(), barriers(&[uav(0)])];
-        let (out, done) = batch_clamps(plain.clone(), &clamps, &compute, 99, false, &mut Vec::new());
+        let (out, done) =
+            batch_clamps(plain.clone(), &clamps, &compute, 99, false, &mut Vec::new());
         assert_eq!((out, done), (plain, Batched::default()));
     }
 }

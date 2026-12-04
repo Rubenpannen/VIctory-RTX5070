@@ -38,14 +38,22 @@ impl<'a> Lower<'a> {
             let i32t = self.s.t.i32;
             let res_i32 = self.s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
             let at = self.begin_guarded(guard);
-            let prev = self.s.op(self.cur, "bufferLoad.i32", Attr::ReadOnly, res_i32, 68, &[h_int, element, iu]);
+            let prev = self.s.op(
+                self.cur,
+                "bufferLoad.i32",
+                Attr::ReadOnly,
+                res_i32,
+                68,
+                &[h_int, element, iu],
+            );
             let mut args = vec![h_int, element, iu];
             args.extend(vals);
             for ch in count..4 {
                 args.push(self.s.m.extract(self.cur, prev, ch));
             }
             args.push(mask_all);
-            self.s.op(self.cur, "bufferStore.i32", Attr::NoUnwind, void, 69, &args);
+            self.s
+                .op(self.cur, "bufferStore.i32", Attr::NoUnwind, void, 69, &args);
             self.end_guarded(at, &[]);
             return Ok(());
         }

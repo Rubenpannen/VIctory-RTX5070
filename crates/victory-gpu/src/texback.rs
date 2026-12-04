@@ -52,7 +52,10 @@ fn kinds() -> &'static [(u64, u32, u32)] {
             })
             .collect();
         if !kinds.is_empty() {
-            tracing::info!(?kinds, "textures of these kinds are copied back into title memory (VICTORY_TEXTURE_BACK)");
+            tracing::info!(
+                ?kinds,
+                "textures of these kinds are copied back into title memory (VICTORY_TEXTURE_BACK)"
+            );
         }
         kinds
     })
@@ -94,7 +97,12 @@ static TICKETS: Mutex<Vec<Weak<Ticket>>> = Mutex::new(Vec::new());
 static TRACKING: AtomicBool = AtomicBool::new(false);
 
 fn track(owner: usize, at: usize, end: usize) -> Arc<Ticket> {
-    let ticket = Arc::new(Ticket { owner, at, end, valid: AtomicBool::new(true) });
+    let ticket = Arc::new(Ticket {
+        owner,
+        at,
+        end,
+        valid: AtomicBool::new(true),
+    });
     let mut tickets = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
     tickets.retain(|weak| weak.strong_count() != 0);
     tickets.push(Arc::downgrade(&ticket));
@@ -106,13 +114,18 @@ fn invalidate(matches: impl Fn(&Ticket) -> bool) {
     if !TRACKING.load(Ordering::Relaxed) {
         return;
     }
-    TICKETS.lock().unwrap_or_else(|e| e.into_inner()).retain(|weak| {
-        let Some(ticket) = weak.upgrade() else { return false };
-        if matches(&ticket) {
-            ticket.valid.store(false, Ordering::Release);
-        }
-        true
-    });
+    TICKETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|weak| {
+            let Some(ticket) = weak.upgrade() else {
+                return false;
+            };
+            if matches(&ticket) {
+                ticket.valid.store(false, Ordering::Release);
+            }
+            true
+        });
 }
 
 pub(crate) fn released(owner: usize) {
@@ -147,14 +160,22 @@ impl Target {
         let (layout, at, size) = crate::resource::title_texture(resource)?;
         let end = at.checked_add(size).filter(|&end| at != 0 && end > at)?;
         let ticket = track(resource as usize, at, end);
-        Some(Self { copy, layout, ticket })
+        Some(Self {
+            copy,
+            layout,
+            ticket,
+        })
     }
 
-    pub(crate) fn owner(&self) -> usize { self.ticket.owner }
+    pub(crate) fn owner(&self) -> usize {
+        self.ticket.owner
+    }
 
     /// Whether the ticket is still valid: the texture's memory has not been
     /// reused or remapped since it was registered.
-    pub(crate) fn fresh(&self) -> bool { self.ticket.valid.load(Ordering::Acquire) }
+    pub(crate) fn fresh(&self) -> bool {
+        self.ticket.valid.load(Ordering::Acquire)
+    }
 }
 
 /// A list wants `resource` copied back when it closes: added to `wanted`
@@ -163,7 +184,10 @@ impl Target {
 /// one of memory the texture no longer holds (the ocean's height map was read
 /// back as nothing). (From fxceless/victory-fork 86d446b7.)
 pub(crate) fn want(wanted: &mut Vec<Target>, resource: This) {
-    match wanted.iter_mut().find(|target| target.owner() == resource as usize) {
+    match wanted
+        .iter_mut()
+        .find(|target| target.owner() == resource as usize)
+    {
         Some(entry) if !entry.fresh() => {
             if let Some(target) = Target::new(resource) {
                 *entry = target;
@@ -317,18 +341,30 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
             // SAFETY: a borrowed pointer the location never releases.
             pResource: unsafe { std::mem::transmute_copy(&buffer) },
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: *footprint },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: *footprint,
+            },
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: as above.
             pResource: unsafe { std::mem::transmute_copy(texture) },
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: i as u32 },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: i as u32,
+            },
         };
         // SAFETY: an open list; the texture is in the copy-source state.
         unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
-    Some(Back { buffer, size: total, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
+    Some(Back {
+        buffer,
+        size: total,
+        footprints,
+        rows,
+        mips,
+        layout: target.layout,
+        ticket: target.ticket,
+    })
 }
 
 /// Whether texture read-backs are written into title memory by a thread of
@@ -376,7 +412,10 @@ pub(crate) fn land(back: &Back) {
         .footprints
         .iter()
         .zip(&back.rows)
-        .map(|(f, &rows)| f.Offset as usize + f.Footprint.RowPitch as usize * rows as usize * f.Footprint.Depth as usize)
+        .map(|(f, &rows)| {
+            f.Offset as usize
+                + f.Footprint.RowPitch as usize * rows as usize * f.Footprint.Depth as usize
+        })
         .max()
         .unwrap_or(0);
     let mut mapped = std::ptr::null_mut();
@@ -408,7 +447,10 @@ fn stale() {
     static STALE: AtomicU64 = AtomicU64::new(0);
     let skipped = STALE.fetch_add(1, Ordering::Relaxed) + 1;
     if skipped.is_power_of_two() {
-        tracing::info!(skipped, "skipping texture readbacks whose title allocation changed");
+        tracing::info!(
+            skipped,
+            "skipping texture readbacks whose title allocation changed"
+        );
     }
 }
 
@@ -440,7 +482,11 @@ fn write(landing: &Landing) {
         let pitch = f.RowPitch as usize;
         let from = footprint.Offset as usize;
         let linear = &landing.data[from..from + pitch * rows as usize * f.Depth as usize];
-        if let Err(e) = landing.layout.tile(&mut tiled, mip, slice, linear, pitch, pitch * rows as usize) {
+        if let Err(e) =
+            landing
+                .layout
+                .tile(&mut tiled, mip, slice, linear, pitch, pitch * rows as usize)
+        {
             // Counted, not said once: a texture that never lands is one the
             // title's CPU keeps reading stale, after every list that writes
             // it. (From foxhound c040802, readmet3xt-lab, after VIctory-xmem
@@ -464,9 +510,16 @@ fn write(landing: &Landing) {
             return;
         }
     }
-    let (from, to) = title.as_deref().map_or((0, size), |title| changed_span(&tiled, title));
+    let (from, to) = title
+        .as_deref()
+        .map_or((0, size), |title| changed_span(&tiled, title));
     if to > from {
-        crate::host::copy_mapped((at + from) as *mut u8, tiled[from..].as_ptr(), to - from, true);
+        crate::host::copy_mapped(
+            (at + from) as *mut u8,
+            tiled[from..].as_ptr(),
+            to - from,
+            true,
+        );
     }
     PUT.fetch_add((to - from) as u64, Ordering::Relaxed);
     if to == from {
@@ -513,7 +566,16 @@ fn same() -> bool {
 /// (of the same length); `(0, 0)` where none does.
 fn changed_span(tiled: &[u8], title: &[u8]) -> (usize, usize) {
     match tiled.iter().zip(title).position(|(a, b)| a != b) {
-        Some(first) => (first, tiled.len() - tiled.iter().zip(title).rev().position(|(a, b)| a != b).unwrap_or(0)),
+        Some(first) => (
+            first,
+            tiled.len()
+                - tiled
+                    .iter()
+                    .zip(title)
+                    .rev()
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(0),
+        ),
         None => (0, 0),
     }
 }

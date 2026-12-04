@@ -86,43 +86,43 @@ mod container;
 mod cube_lod_tests;
 #[cfg(all(test, windows))]
 mod diff_tests;
-#[cfg(all(test, windows))]
-mod intersect_tests;
 #[cfg(all(windows, any(test, feature = "host")))]
 pub mod host;
+#[cfg(all(test, windows))]
+mod intersect_tests;
 #[cfg(all(test, windows))]
 mod lane_order_tests;
 mod lower;
 mod own_bits;
 #[cfg(all(test, windows))]
 mod permlane_tests;
+#[cfg(all(test, windows))]
+mod probe_tests;
 mod rect;
 mod sampler;
 mod shader;
+#[cfg(all(test, windows))]
+mod size_tests;
 mod threading;
 #[cfg(windows)]
 pub mod validator;
-#[cfg(all(test, windows))]
-mod probe_tests;
-#[cfg(all(test, windows))]
-mod size_tests;
 #[cfg(all(test, windows))]
 mod valu_tests;
 #[cfg(all(test, windows))]
 mod water_tiles_tests;
 #[cfg(all(test, windows))]
 mod waterfall_tests;
+mod wave;
 #[cfg(all(test, windows))]
 mod wave64_tests;
-mod wave;
 
 use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use bitcode::census;
-pub use sampler::StaticSampler;
 pub use lower::{host_settings, set_host_max_wave, set_host_nvidia, set_thread_max_wave};
+pub use sampler::StaticSampler;
 
 /// Whether a host wave notes each page without a copy once (`VICTORY_FAULT_NOTES_WAVE`, on;
 /// `=0`: each lane its own; `Lower::memory_entry`). Part of the translation: the shader cache
@@ -147,18 +147,23 @@ pub fn fault_notes_wave() -> bool {
 /// Marvisak/VIctory PR 3619 by notquiteog.)
 pub fn atomic_sub_loops() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    let asked = *ASKED.get_or_init(|| match std::env::var("VICTORY_ATOMIC_SUB_LOOP").as_deref() {
-        Ok("1") => Some(true),
-        Ok("0") => Some(false),
-        _ => None,
-    });
+    let asked = *ASKED.get_or_init(
+        || match std::env::var("VICTORY_ATOMIC_SUB_LOOP").as_deref() {
+            Ok("1") => Some(true),
+            Ok("0") => Some(false),
+            _ => None,
+        },
+    );
     asked.unwrap_or_else(lower::host_is_nvidia)
 }
 pub use rect::rect_list_gs;
 pub use shader::{
-    LAUNCH_SPACE, LOOP_CUT_CELLS, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_LOOP_CUTS, SLOT_MEMORY, SLOT_STRIDES,
-    SLOT_STRIDES_BYTES, SLOT_STRIDES_COUNT, VIEW_ADDRESSES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_GROUP_BASE, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
-    mesh_payload_bytes, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
+    LAUNCH_SPACE, LOOP_CUT_CELLS, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE,
+    SAMPLER_SPACE, SLOT_FAULTS, SLOT_LOOP_CUTS, SLOT_MEMORY, SLOT_STRIDES, SLOT_STRIDES_BYTES,
+    SLOT_STRIDES_COUNT, USER_DATA_SPACE, USER_DISPATCH_THREADS_X, USER_GROUP_BASE,
+    USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_ADDRESSES,
+    VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, mesh_payload_bytes, raw_views, set_raw_views,
+    set_view_heap_limit, view_heap_limit,
 };
 
 /// The loop limit without an override: 2^20.
@@ -196,7 +201,8 @@ pub fn loop_limit() -> u32 {
 pub fn loop_cuts() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics") && std::env::var("VICTORY_LOOP_CUTS").is_ok_and(|v| v.trim() == "1")
+        cfg!(feature = "diagnostics")
+            && std::env::var("VICTORY_LOOP_CUTS").is_ok_and(|v| v.trim() == "1")
     })
 }
 
@@ -234,10 +240,16 @@ pub fn helper_own() -> bool {
 /// does).
 pub fn group_sync() -> u8 {
     static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("VICTORY_GROUP_SYNC").ok().as_deref().map(str::trim) {
-        Some("0") => 0,
-        Some("1") => 1,
-        _ => 2,
+    *MODE.get_or_init(|| {
+        match std::env::var("VICTORY_GROUP_SYNC")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("0") => 0,
+            Some("1") => 1,
+            _ => 2,
+        }
     })
 }
 
@@ -506,7 +518,12 @@ pub fn rewrite_program(c: &Container, native: &mut NativeProgram) {
     if native.stage == HwStage::Cs
         && let Some(rewrite) = PROGRAM_REWRITE.get()
     {
-        rewrite(&c.digest, native.wave64, lower::host_max_wave(), &mut native.code);
+        rewrite(
+            &c.digest,
+            native.wave64,
+            lower::host_max_wave(),
+            &mut native.code,
+        );
     }
 }
 
@@ -588,7 +605,9 @@ pub fn emit(
             if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
                 eprintln!("WAVE-LOOPS left out: the program translates without them");
             }
-            shader.inexact.push(LOOPS_PER_LANE.to_owned() + " (it translates only without VICTORY_LOOPS_WAVE)");
+            shader.inexact.push(
+                LOOPS_PER_LANE.to_owned() + " (it translates only without VICTORY_LOOPS_WAVE)",
+            );
             Ok(shader)
         }
         Err(_) => first,
@@ -713,95 +732,230 @@ const WIDE_HANGS: [&str; 2] = ["2561af9577c47289", "c06aa62112ffba4c"];
 /// 7688f3f, srmoon.)
 const EXACT_WIDE: &[[u8; 16]] = &[
     // `DistantObjects:CS_HorizonVehicleLightCulling` (wave-wide branches)
-    [0x8d, 0x4b, 0xef, 0xcc, 0xef, 0x09, 0x89, 0xda, 0x2a, 0x93, 0x13, 0xb1, 0xd8, 0xf5, 0x6d, 0xe7],
+    [
+        0x8d, 0x4b, 0xef, 0xcc, 0xef, 0x09, 0x89, 0xda, 0x2a, 0x93, 0x13, 0xb1, 0xd8, 0xf5, 0x6d,
+        0xe7,
+    ],
     // `DistantObjects:CS_HorizonVehicleLightOcclusionCulling` (wave-wide branches)
-    [0xb1, 0x54, 0x47, 0xe4, 0x59, 0xa9, 0x8d, 0x5c, 0xef, 0x0e, 0x93, 0x99, 0x4d, 0xfb, 0x84, 0x7d],
+    [
+        0xb1, 0x54, 0x47, 0xe4, 0x59, 0xa9, 0x8d, 0x5c, 0xef, 0x0e, 0x93, 0x99, 0x4d, 0xfb, 0x84,
+        0x7d,
+    ],
     // `GpuParticleCollision:CS_CollisionDepthBased` (wave-wide branches)
-    [0x13, 0xe0, 0x05, 0xe9, 0x93, 0x9b, 0x88, 0x48, 0xe2, 0x7a, 0x25, 0x87, 0xe4, 0xdf, 0xf6, 0x7b],
+    [
+        0x13, 0xe0, 0x05, 0xe9, 0x93, 0x9b, 0x88, 0x48, 0xe2, 0x7a, 0x25, 0x87, 0xe4, 0xdf, 0xf6,
+        0x7b,
+    ],
     // `GpuParticleCollision:CS_CollisionRaytraced` (wave-wide branches)
-    [0xd3, 0x2c, 0xbc, 0xbf, 0xff, 0x6a, 0x0c, 0x04, 0x80, 0xb5, 0x06, 0xd8, 0xf7, 0xd6, 0x58, 0xf9],
+    [
+        0xd3, 0x2c, 0xbc, 0xbf, 0xff, 0x6a, 0x0c, 0x04, 0x80, 0xb5, 0x06, 0xd8, 0xf7, 0xd6, 0x58,
+        0xf9,
+    ],
     // `InstanceCulling:CS_Tree_BatchCull_ImposterOnly` (wave-wide branches)
-    [0x6a, 0xc0, 0x3a, 0x0d, 0xa9, 0xb6, 0x80, 0x0d, 0xac, 0x87, 0x42, 0x32, 0x9d, 0x4f, 0x84, 0x82],
+    [
+        0x6a, 0xc0, 0x3a, 0x0d, 0xa9, 0xb6, 0x80, 0x0d, 0xac, 0x87, 0x42, 0x32, 0x9d, 0x4f, 0x84,
+        0x82,
+    ],
     // `InstanceCulling:CS_Prop_BatchCull` (wave-wide branches)
-    [0x9b, 0x0f, 0x76, 0x21, 0xf9, 0x8d, 0xab, 0x77, 0x11, 0xc0, 0x2e, 0xac, 0xd7, 0xbc, 0x2d, 0xe1],
+    [
+        0x9b, 0x0f, 0x76, 0x21, 0xf9, 0x8d, 0xab, 0x77, 0x11, 0xc0, 0x2e, 0xac, 0xd7, 0xbc, 0x2d,
+        0xe1,
+    ],
     // `InstanceCulling:CS_Prop_BatchCull_ValidateInstInv` (wave-wide branches)
-    [0x9e, 0xb8, 0x64, 0xcf, 0xb6, 0x37, 0x69, 0xf0, 0xd9, 0x5d, 0xab, 0x6e, 0x08, 0xca, 0x7f, 0x0a],
+    [
+        0x9e, 0xb8, 0x64, 0xcf, 0xb6, 0x37, 0x69, 0xf0, 0xd9, 0x5d, 0xab, 0x6e, 0x08, 0xca, 0x7f,
+        0x0a,
+    ],
     // `InstanceCulling:CS_Prop_BatchNoCull` (wave-wide branches)
-    [0x0d, 0xd5, 0x5b, 0x09, 0x66, 0x8a, 0xe3, 0x55, 0x44, 0x36, 0x1e, 0x93, 0x52, 0x8c, 0x9f, 0x7a],
+    [
+        0x0d, 0xd5, 0x5b, 0x09, 0x66, 0x8a, 0xe3, 0x55, 0x44, 0x36, 0x1e, 0x93, 0x52, 0x8c, 0x9f,
+        0x7a,
+    ],
     // `InstanceCulling:CS_Prop_BatchCullReflect` (wave-wide branches)
-    [0x2a, 0xd2, 0xd0, 0x45, 0xbd, 0xd8, 0x32, 0x29, 0x19, 0x65, 0x9e, 0xdb, 0xf8, 0xa2, 0xf6, 0xf8],
+    [
+        0x2a, 0xd2, 0xd0, 0x45, 0xbd, 0xd8, 0x32, 0x29, 0x19, 0x65, 0x9e, 0xdb, 0xf8, 0xa2, 0xf6,
+        0xf8,
+    ],
     // `InstanceCulling:CS_Prop_BatchCull_ValidateInst` (wave-wide branches)
-    [0x8c, 0x66, 0xa1, 0x67, 0xce, 0xe6, 0xfb, 0xca, 0xb0, 0xfb, 0x61, 0x30, 0x62, 0x21, 0x49, 0x82],
+    [
+        0x8c, 0x66, 0xa1, 0x67, 0xce, 0xe6, 0xfb, 0xca, 0xb0, 0xfb, 0x61, 0x30, 0x62, 0x21, 0x49,
+        0x82,
+    ],
     // `InstanceCulling:CS_Tree_BatchCull` (wave-wide branches)
-    [0xc0, 0xf4, 0xa2, 0x3c, 0xaa, 0xa3, 0xe2, 0x34, 0xdc, 0xac, 0x7c, 0x40, 0x4c, 0x57, 0x48, 0x57],
+    [
+        0xc0, 0xf4, 0xa2, 0x3c, 0xaa, 0xa3, 0xe2, 0x34, 0xdc, 0xac, 0x7c, 0x40, 0x4c, 0x57, 0x48,
+        0x57,
+    ],
     // `InstanceCulling:CS_Tree_BatchNoCull` (wave-wide branches)
-    [0x17, 0xb4, 0xcc, 0xe8, 0x08, 0x65, 0xb0, 0x43, 0xe9, 0x6b, 0xe7, 0xf5, 0x9e, 0x8a, 0x54, 0xf6],
+    [
+        0x17, 0xb4, 0xcc, 0xe8, 0x08, 0x65, 0xb0, 0x43, 0xe9, 0x6b, 0xe7, 0xf5, 0x9e, 0x8a, 0x54,
+        0xf6,
+    ],
     // `InstanceCulling:CS_Tree_BatchCullReflect` (wave-wide branches)
-    [0x77, 0x1a, 0x56, 0x9d, 0xd5, 0x28, 0x1d, 0x34, 0x2a, 0x08, 0x2f, 0x0c, 0xe3, 0xd1, 0xee, 0x51],
+    [
+        0x77, 0x1a, 0x56, 0x9d, 0xd5, 0x28, 0x1d, 0x34, 0x2a, 0x08, 0x2f, 0x0c, 0xe3, 0xd1, 0xee,
+        0x51,
+    ],
     // `InstanceCulling:CS_Tree_BatchCull_ValidateInst` (wave-wide branches)
-    [0xcc, 0x6a, 0x32, 0x5b, 0xc3, 0x17, 0xec, 0x87, 0x16, 0xde, 0xe7, 0x3f, 0x03, 0xd0, 0x2d, 0xf8],
+    [
+        0xcc, 0x6a, 0x32, 0x5b, 0xc3, 0x17, 0xec, 0x87, 0x16, 0xde, 0xe7, 0x3f, 0x03, 0xd0, 0x2d,
+        0xf8,
+    ],
     // `InstanceCulling:CS_Tree_BatchCull_ValidateInstInv` (wave-wide branches)
-    [0xa2, 0xa8, 0x3b, 0x0c, 0x51, 0x01, 0xd1, 0xfe, 0x9e, 0xd2, 0x14, 0xd3, 0x3f, 0xb6, 0x76, 0xff],
+    [
+        0xa2, 0xa8, 0x3b, 0x0c, 0x51, 0x01, 0xd1, 0xfe, 0x9e, 0xd2, 0x14, 0xd3, 0x3f, 0xb6, 0x76,
+        0xff,
+    ],
     // `shadowmask:CS_DilateDenoiseInfo` (without skips, scalars followed)
-    [0x08, 0xc5, 0x70, 0x25, 0x40, 0x1f, 0x97, 0xf0, 0xdc, 0x5b, 0x9b, 0xaf, 0x17, 0x41, 0xcd, 0x8f],
+    [
+        0x08, 0xc5, 0x70, 0x25, 0x40, 0x1f, 0x97, 0xf0, 0xdc, 0x5b, 0x9b, 0xaf, 0x17, 0x41, 0xcd,
+        0x8f,
+    ],
     // `scattering_transmittance_system:CS_GatherDensityAreaForReadBack` (wave-wide branches)
-    [0x0f, 0xc5, 0xf6, 0xc6, 0x55, 0x90, 0x4e, 0x08, 0x63, 0x97, 0x5f, 0x9e, 0x38, 0x80, 0x90, 0xd7],
+    [
+        0x0f, 0xc5, 0xf6, 0xc6, 0x55, 0x90, 0x4e, 0x08, 0x63, 0x97, 0x5f, 0x9e, 0x38, 0x80, 0x90,
+        0xd7,
+    ],
     // `scattering_transmittance_system:CS_GatherDiffusion` (wave-wide branches)
-    [0x87, 0xf6, 0xd1, 0x6d, 0x1b, 0x30, 0xf8, 0x31, 0x9d, 0x5f, 0xa7, 0xcc, 0x13, 0x6b, 0x96, 0xfc],
+    [
+        0x87, 0xf6, 0xd1, 0x6d, 0x1b, 0x30, 0xf8, 0x31, 0x9d, 0x5f, 0xa7, 0xcc, 0x13, 0x6b, 0x96,
+        0xfc,
+    ],
     // `shader_binning_utils:CS_GenerateShaderBinOffsets` (wave-wide branches)
-    [0x91, 0x9f, 0xa8, 0xda, 0x66, 0xa6, 0xee, 0xe0, 0x3b, 0xbc, 0xa0, 0x43, 0x85, 0xf0, 0xfc, 0x36],
+    [
+        0x91, 0x9f, 0xa8, 0xda, 0x66, 0xa6, 0xee, 0xe0, 0x3b, 0xbc, 0xa0, 0x43, 0x85, 0xf0, 0xfc,
+        0x36,
+    ],
     // `shadowmask:CS_TraceShadowRays_ScreenSpaceOnlyFullRes` (wave-wide branches)
-    [0xf9, 0xe7, 0x28, 0x96, 0xd5, 0xec, 0x69, 0x97, 0x28, 0xde, 0xc2, 0x1d, 0x78, 0x23, 0x99, 0xd2],
+    [
+        0xf9, 0xe7, 0x28, 0x96, 0xd5, 0xec, 0x69, 0x97, 0x28, 0xde, 0xc2, 0x1d, 0x78, 0x23, 0x99,
+        0xd2,
+    ],
     // `shadowmask:CS_RTConstantCostShadowsTileClassificationNormalCones` (wave-wide branches)
-    [0x35, 0xc6, 0x25, 0x36, 0x6c, 0x37, 0x97, 0xca, 0xda, 0xf3, 0x8f, 0xcb, 0x34, 0xa6, 0x4f, 0x96],
+    [
+        0x35, 0xc6, 0x25, 0x36, 0x6c, 0x37, 0x97, 0xca, 0xda, 0xf3, 0x8f, 0xcb, 0x34, 0xa6, 0x4f,
+        0x96,
+    ],
     // `scattering_transmittance_system:CS_Gather_Reference` (wave-wide branches)
-    [0xb4, 0x70, 0xf8, 0x49, 0x1c, 0xe7, 0x3d, 0xe2, 0x19, 0x3c, 0x05, 0xb5, 0x75, 0x02, 0x24, 0x58],
+    [
+        0xb4, 0x70, 0xf8, 0x49, 0x1c, 0xe7, 0x3d, 0xe2, 0x19, 0x3c, 0x05, 0xb5, 0x75, 0x02, 0x24,
+        0x58,
+    ],
     // `scattering_transmittance_system:CS_Gather` (wave-wide branches)
-    [0x69, 0x0d, 0xa8, 0x3a, 0x51, 0xef, 0x58, 0x67, 0x7c, 0x3a, 0xee, 0x10, 0x26, 0x0f, 0xcb, 0xcc],
+    [
+        0x69, 0x0d, 0xa8, 0x3a, 0x51, 0xef, 0x58, 0x67, 0x7c, 0x3a, 0xee, 0x10, 0x26, 0x0f, 0xcb,
+        0xcc,
+    ],
     // `shadowmask:CS_TraceShadowRays_Fullres` (wave-wide branches)
-    [0xff, 0x9a, 0xae, 0x55, 0xaa, 0x67, 0x30, 0x97, 0xeb, 0x8c, 0x23, 0xa0, 0xdc, 0x14, 0x5f, 0xe8],
+    [
+        0xff, 0x9a, 0xae, 0x55, 0xaa, 0x67, 0x30, 0x97, 0xeb, 0x8c, 0x23, 0xa0, 0xdc, 0x14, 0x5f,
+        0xe8,
+    ],
     // `shadowmask:CS_GenerateShadowMasks_Raytraced` (wave-wide branches)
-    [0x84, 0x6f, 0xb6, 0xfb, 0x5f, 0xa1, 0xe2, 0xc9, 0xd3, 0x09, 0x3c, 0x70, 0xd1, 0xb8, 0x7b, 0x38],
+    [
+        0x84, 0x6f, 0xb6, 0xfb, 0x5f, 0xa1, 0xe2, 0xc9, 0xd3, 0x09, 0x3c, 0x70, 0xd1, 0xb8, 0x7b,
+        0x38,
+    ],
     // `shadowmask:CS_GenerateShadowMasks_HairOnly` (wave-wide branches)
-    [0xee, 0x48, 0xbc, 0xb1, 0xaa, 0xc8, 0x5b, 0x7a, 0x51, 0xa6, 0x1c, 0x23, 0x7a, 0x4e, 0x10, 0x4b],
+    [
+        0xee, 0x48, 0xbc, 0xb1, 0xaa, 0xc8, 0x5b, 0x7a, 0x51, 0xa6, 0x1c, 0x23, 0x7a, 0x4e, 0x10,
+        0x4b,
+    ],
     // `shadowmask:CS_GenerateShadowMasks` (wave-wide branches)
-    [0x72, 0x62, 0x0b, 0xc8, 0x1c, 0xad, 0xde, 0xb3, 0x8d, 0xf9, 0x31, 0x9c, 0xdd, 0xcb, 0xd2, 0x9d],
+    [
+        0x72, 0x62, 0x0b, 0xc8, 0x1c, 0xad, 0xde, 0xb3, 0x8d, 0xf9, 0x31, 0x9c, 0xdd, 0xcb, 0xd2,
+        0x9d,
+    ],
     // `sr_tracing:CS_Tiling_Generate_Alpha` (wave-wide branches)
-    [0x0d, 0x98, 0x11, 0x41, 0x8e, 0xa6, 0x6c, 0x88, 0xaf, 0x87, 0x29, 0xd1, 0x04, 0x15, 0x04, 0xf8],
+    [
+        0x0d, 0x98, 0x11, 0x41, 0x8e, 0xa6, 0x6c, 0x88, 0xaf, 0x87, 0x29, 0xd1, 0x04, 0x15, 0x04,
+        0xf8,
+    ],
     // `sr_tracing:CS_RayPrePass_Water` (without skips, scalars followed)
-    [0x73, 0x68, 0x2c, 0x7e, 0x5b, 0xb2, 0x57, 0x4b, 0x4e, 0xf8, 0xf1, 0xa0, 0x91, 0xcc, 0x47, 0x32],
+    [
+        0x73, 0x68, 0x2c, 0x7e, 0x5b, 0xb2, 0x57, 0x4b, 0x4e, 0xf8, 0xf1, 0xa0, 0x91, 0xcc, 0x47,
+        0x32,
+    ],
     // `sr_tracing:CS_RayPrePass_Alpha_SSR` (without skips, scalars followed)
-    [0x44, 0xd0, 0x76, 0x5d, 0xe2, 0x09, 0xd0, 0x76, 0x7f, 0xe4, 0x83, 0xb2, 0x94, 0x8b, 0xcd, 0xdd],
+    [
+        0x44, 0xd0, 0x76, 0x5d, 0xe2, 0x09, 0xd0, 0x76, 0x7f, 0xe4, 0x83, 0xb2, 0x94, 0x8b, 0xcd,
+        0xdd,
+    ],
     // `sr_tracing:CS_ResolveVolumetrics` (wave-wide branches)
-    [0x8b, 0xa8, 0x96, 0x9c, 0x97, 0x0f, 0x97, 0x88, 0xd5, 0x66, 0xbb, 0x03, 0x4f, 0x44, 0x19, 0x8f],
+    [
+        0x8b, 0xa8, 0x96, 0x9c, 0x97, 0x0f, 0x97, 0x88, 0xd5, 0x66, 0xbb, 0x03, 0x4f, 0x44, 0x19,
+        0x8f,
+    ],
     // `sr_tracing:CS_DeferredFallbacksAlpha_SkyProbe` (wave-wide branches)
-    [0x20, 0xcb, 0xd0, 0xdb, 0xb1, 0xfd, 0x85, 0xfa, 0xd8, 0xd8, 0x37, 0x2e, 0xdd, 0xe8, 0x2c, 0x03],
+    [
+        0x20, 0xcb, 0xd0, 0xdb, 0xb1, 0xfd, 0x85, 0xfa, 0xd8, 0xd8, 0x37, 0x2e, 0xdd, 0xe8, 0x2c,
+        0x03,
+    ],
     // `sr_denoising:CS_TemporalResolve2_Opaque_FrameStatistics` (wave-wide branches)
-    [0x2b, 0x53, 0xca, 0x68, 0x7f, 0xa9, 0xa5, 0xe8, 0x68, 0xfc, 0x60, 0x03, 0x62, 0x7b, 0xc6, 0x0e],
+    [
+        0x2b, 0x53, 0xca, 0x68, 0x7f, 0xa9, 0xa5, 0xe8, 0x68, 0xfc, 0x60, 0x03, 0x62, 0x7b, 0xc6,
+        0x0e,
+    ],
     // `sr_denoising:CS_TemporalResolve1_Opaque_FrameStatistics` (wave-wide branches)
-    [0xdd, 0xbf, 0x5b, 0xcd, 0xd3, 0x27, 0x0c, 0x06, 0x03, 0x78, 0xec, 0xa4, 0x46, 0x4e, 0xe9, 0x20],
+    [
+        0xdd, 0xbf, 0x5b, 0xcd, 0xd3, 0x27, 0x0c, 0x06, 0x03, 0x78, 0xec, 0xa4, 0x46, 0x4e, 0xe9,
+        0x20,
+    ],
     // `sr_denoising:CS_TemporalResolveOpaque_FrameStatistics` (wave-wide branches)
-    [0xcd, 0x20, 0x65, 0xfd, 0xd2, 0x92, 0x7b, 0x7a, 0x24, 0x73, 0xaa, 0x25, 0xd6, 0x88, 0xcf, 0x14],
+    [
+        0xcd, 0x20, 0x65, 0xfd, 0xd2, 0x92, 0x7b, 0x7a, 0x24, 0x73, 0xaa, 0x25, 0xd6, 0x88, 0xcf,
+        0x14,
+    ],
     // `sr_denoising:CS_TemporalResolveOpaque2` (wave-wide branches)
-    [0x87, 0x75, 0xa4, 0x1c, 0x70, 0xb5, 0x0c, 0x9d, 0xce, 0xd6, 0x70, 0x73, 0x59, 0x8f, 0xda, 0xa5],
+    [
+        0x87, 0x75, 0xa4, 0x1c, 0x70, 0xb5, 0x0c, 0x9d, 0xce, 0xd6, 0x70, 0x73, 0x59, 0x8f, 0xda,
+        0xa5,
+    ],
     // `tiled_lighting:CS_ClusterLightsWorldSpaceIntensityBased` (wave-wide branches)
-    [0xaa, 0xae, 0x52, 0x57, 0xe0, 0xf7, 0x84, 0xe5, 0x1f, 0x3f, 0xb8, 0xc7, 0x34, 0x39, 0xf1, 0x92],
+    [
+        0xaa, 0xae, 0x52, 0x57, 0xe0, 0xf7, 0x84, 0xe5, 0x1f, 0x3f, 0xb8, 0xc7, 0x34, 0x39, 0xf1,
+        0x92,
+    ],
     // `tiled_lighting:CS_ClusterLightsWorldSpace` (wave-wide branches)
-    [0xdd, 0x60, 0x7f, 0x04, 0x36, 0xe0, 0xf3, 0x9e, 0x27, 0xc6, 0xad, 0xf6, 0xfe, 0x0c, 0xbf, 0x34],
+    [
+        0xdd, 0x60, 0x7f, 0x04, 0x36, 0xe0, 0xf3, 0x9e, 0x27, 0xc6, 0xad, 0xf6, 0xfe, 0x0c, 0xbf,
+        0x34,
+    ],
     // `vfx_proj_decal_trail:CS_SpawnLiquidTrail_RandomTriangle` (wave-wide branches)
-    [0x47, 0x87, 0xac, 0xa4, 0xbc, 0x3c, 0x4a, 0x6b, 0x68, 0x19, 0x0f, 0x58, 0x34, 0xdf, 0x12, 0x49],
+    [
+        0x47, 0x87, 0xac, 0xa4, 0xbc, 0x3c, 0x4a, 0x6b, 0x68, 0x19, 0x0f, 0x58, 0x34, 0xdf, 0x12,
+        0x49,
+    ],
     // `vfx_proj_decal_trail:CS_SpawnLiquidTrail_SampleDecalRaycastPrePass` (without skips, scalars followed)
-    [0x2b, 0xc2, 0xd8, 0x5e, 0x0a, 0x0d, 0x16, 0x8f, 0x55, 0x21, 0xcc, 0x88, 0x11, 0x23, 0x89, 0xe7],
+    [
+        0x2b, 0xc2, 0xd8, 0x5e, 0x0a, 0x0d, 0x16, 0x8f, 0x55, 0x21, 0xcc, 0x88, 0x11, 0x23, 0x89,
+        0xe7,
+    ],
     // `vfx_proj_decal_trail:CS_SpawnLiquidTrail_RandomTriangleSampleDecal` (wave-wide branches)
-    [0x7c, 0x35, 0x39, 0x71, 0x90, 0xcf, 0x39, 0x44, 0x01, 0x7a, 0x34, 0xf3, 0x34, 0x3f, 0x0e, 0xbc],
+    [
+        0x7c, 0x35, 0x39, 0x71, 0x90, 0xcf, 0x39, 0x44, 0x01, 0x7a, 0x34, 0xf3, 0x34, 0x3f, 0x0e,
+        0xbc,
+    ],
     // `vfx_proj_decal_trail:CS_SpawnLiquidTrail_RandomTriangle_Nodes` (wave-wide branches)
-    [0xbe, 0x2e, 0xd5, 0x26, 0x7e, 0xa5, 0xaf, 0xa0, 0x3c, 0xf2, 0xa1, 0x34, 0xaa, 0x07, 0xe3, 0xc9],
+    [
+        0xbe, 0x2e, 0xd5, 0x26, 0x7e, 0xa5, 0xaf, 0xa0, 0x3c, 0xf2, 0xa1, 0x34, 0xaa, 0x07, 0xe3,
+        0xc9,
+    ],
     // `vfx_proj_decal_trail:CS_SpawnLiquidTrail_RandomTriangleSampleDecal_Nodes` (wave-wide branches)
-    [0x9b, 0xe8, 0xc5, 0x31, 0xe7, 0x35, 0x18, 0xb1, 0xa0, 0xaa, 0x80, 0x72, 0xc9, 0xe5, 0x8e, 0xdd],
+    [
+        0x9b, 0xe8, 0xc5, 0x31, 0xe7, 0x35, 0x18, 0xb1, 0xa0, 0xaa, 0x80, 0x72, 0xc9, 0xe5, 0x8e,
+        0xdd,
+    ],
     // `water_interaction_foam:CS_DisturbersContribution` (wave-wide branches)
-    [0x41, 0x79, 0x94, 0x3d, 0xe4, 0x44, 0xc2, 0xfd, 0x55, 0xcc, 0xce, 0xf9, 0xd0, 0xce, 0xb7, 0x5b],
+    [
+        0x41, 0x79, 0x94, 0x3d, 0xe4, 0x44, 0xc2, 0xfd, 0x55, 0xcc, 0xce, 0xf9, 0xd0, 0xce, 0xb7,
+        0x5b,
+    ],
     // `vfx_proj_decal_vbuffer:CS_ProjDecalResolve_Vectorized` (wave-wide branches)
-    [0x40, 0xb3, 0x53, 0xb4, 0xa7, 0x49, 0x11, 0x95, 0x69, 0xf7, 0xad, 0x67, 0xd6, 0x7f, 0x29, 0x32],
+    [
+        0x40, 0xb3, 0x53, 0xb4, 0xa7, 0x49, 0x11, 0x95, 0x69, 0xf7, 0xad, 0x67, 0xd6, 0x7f, 0x29,
+        0x32,
+    ],
 ];
 
 /// Whether the program of `digest` tries its exact forms of the whole wave (the wave-wide
@@ -825,9 +979,16 @@ fn exact_elsewhere(digest: &[u8; 16]) -> bool {
     EXACT_WIDE.contains(digest)
         || matches!(
             digest,
-            [0x60, 0x86, 0xe1, 0x06, 0x75, 0x97, 0xff, 0x98, 0x67, 0x89, 0xdc, 0xc0, 0xd2, 0xb7, 0x3a, 0x0c]
-                | [0x12, 0x26, 0xdd, 0x44, 0x5b, 0x5f, 0x52, 0xdd, 0xc2, 0xad, 0x87, 0x69, 0x27, 0x8c, 0x31, 0x84]
-                | [0x05, 0x88, 0xa5, 0x45, 0x32, 0x26, 0xb3, 0xbd, 0x8a, 0x99, 0xd2, 0x58, 0x65, 0x1f, 0xe7, 0x7f]
+            [
+                0x60, 0x86, 0xe1, 0x06, 0x75, 0x97, 0xff, 0x98, 0x67, 0x89, 0xdc, 0xc0, 0xd2, 0xb7,
+                0x3a, 0x0c
+            ] | [
+                0x12, 0x26, 0xdd, 0x44, 0x5b, 0x5f, 0x52, 0xdd, 0xc2, 0xad, 0x87, 0x69, 0x27, 0x8c,
+                0x31, 0x84
+            ] | [
+                0x05, 0x88, 0xa5, 0x45, 0x32, 0x26, 0xb3, 0xbd, 0x8a, 0x99, 0xd2, 0x58, 0x65, 0x1f,
+                0xe7, 0x7f
+            ]
         )
 }
 
@@ -842,7 +1003,11 @@ fn loops_whole(digest: &[u8; 16]) -> bool {
     if *OFF.get_or_init(|| std::env::var_os("VICTORY_SUBMERGED_LOOPS").is_some_and(|v| v == "1")) {
         return false;
     }
-    digest == &[0xf1, 0xf1, 0x61, 0xe4, 0x7e, 0xef, 0xa3, 0x64, 0x69, 0x18, 0x39, 0xfd, 0x72, 0x06, 0xcc, 0xf6]
+    digest
+        == &[
+            0xf1, 0xf1, 0x61, 0xe4, 0x7e, 0xef, 0xa3, 0x64, 0x69, 0x18, 0x39, 0xfd, 0x72, 0x06,
+            0xcc, 0xf6,
+        ]
 }
 
 /// Whether the program being translated ([`with_program`]) is one of [`WIDE_HANGS`].
@@ -914,7 +1079,9 @@ fn emit_once(
             Ok(()) => true,
             Err((offset, what)) => {
                 if why {
-                    eprintln!("WAVE64-RETRY local waves: not the allocation idiom at {offset:#x}: {what}");
+                    eprintln!(
+                        "WAVE64-RETRY local waves: not the allocation idiom at {offset:#x}: {what}"
+                    );
                 }
                 false
             }
@@ -929,8 +1096,12 @@ fn emit_once(
                         eprintln!("WAVE64-FORM {stage}: {e}");
                     }
                 };
-                let st = structure::structure(&p).inspect_err(|e| failed("structure", e)).ok()?;
-                let io = io::raise(&p, native).inspect_err(|e| failed("io", e)).ok()?;
+                let st = structure::structure(&p)
+                    .inspect_err(|e| failed("structure", e))
+                    .ok()?;
+                let io = io::raise(&p, native)
+                    .inspect_err(|e| failed("io", e))
+                    .ok()?;
                 let res = resource::track(&p, &native.layout, native.stage, Some(&st))
                     .inspect_err(|e| failed("resource", e))
                     .ok()?;
@@ -1016,7 +1187,11 @@ fn emit_once(
                 // lane runs, where the two host waves can exchange.
                 // (`VICTORY_WAVE_DEEP_SKIPS=0` and `VICTORY_WAVE_WIDE=0` turn the two off.)
                 let deep_on = std::env::var_os("VICTORY_WAVE_DEEP_SKIPS").is_none_or(|v| v != "0");
-                let deep = if deep_on { form(ir::without_skips(p, true)) } else { None };
+                let deep = if deep_on {
+                    form(ir::without_skips(p, true))
+                } else {
+                    None
+                };
                 if let Some((p, st, io, res)) = &deep {
                     let again = emit_program(c, native, p, st, io, res);
                     report("without skips, scalars followed", &again);
@@ -1036,7 +1211,14 @@ fn emit_once(
                     ];
                     if let Some(base) = bases.into_iter().flatten().next() {
                         let again = widen(c, native, base, why, !wide_on, false);
-                        report(if wide_on { "wave-wide branches" } else { "wave-wide active-lane loop" }, &again);
+                        report(
+                            if wide_on {
+                                "wave-wide branches"
+                            } else {
+                                "wave-wide active-lane loop"
+                            },
+                            &again,
+                        );
                         if done(&again) {
                             return again.map(|(shader, _)| shader);
                         }
@@ -1099,7 +1281,9 @@ fn emit_once(
             // (an approximate translation says so: [`HostShader::inexact`])
             // (`is_idiom`: the form is the idiom, exact, also where [`exact_elsewhere`] takes it
             // after the exact forms of the whole wave)
-            let approximate = |r: Result<(HostShader, Option<u32>), ShaderError>, form: &str, is_idiom: bool| {
+            let approximate = |r: Result<(HostShader, Option<u32>), ShaderError>,
+                               form: &str,
+                               is_idiom: bool| {
                 r.map(|(mut shader, _)| {
                     if !is_idiom {
                         shader.inexact.push(format!(
@@ -1118,7 +1302,13 @@ fn emit_once(
                         continue;
                     }
                     let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
-                    report(&format!("local waves ({}), {name}", if is_idiom { "idiom" } else { "APPROXIMATE" }), &local);
+                    report(
+                        &format!(
+                            "local waves ({}), {name}",
+                            if is_idiom { "idiom" } else { "APPROXIMATE" }
+                        ),
+                        &local,
+                    );
                     if done(&local) {
                         return approximate(local, name, is_idiom);
                     }
@@ -1127,7 +1317,14 @@ fn emit_once(
             let is_idiom = idiom(p, st);
             if is_idiom == exact || later {
                 let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
-                report(if is_idiom { "local waves (idiom)" } else { "local waves (APPROXIMATE)" }, &local);
+                report(
+                    if is_idiom {
+                        "local waves (idiom)"
+                    } else {
+                        "local waves (APPROXIMATE)"
+                    },
+                    &local,
+                );
                 if done(&local) {
                     return approximate(local, "as the title has it", is_idiom);
                 }
@@ -1148,8 +1345,12 @@ fn emit_once(
                 };
                 for (name, f) in &forms {
                     if let Some((p, st, io, res)) = f {
-                        let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
-                        report(&format!("local waves (APPROXIMATE, any mask), {name}"), &local);
+                        let local =
+                            lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
+                        report(
+                            &format!("local waves (APPROXIMATE, any mask), {name}"),
+                            &local,
+                        );
                         if done(&local) {
                             return any(local, name);
                         }
@@ -1172,7 +1373,14 @@ fn emit_once(
                 && what == lower::LANE_MASK
                 && std::env::var_os("VICTORY_WAVE_WIDE").is_none_or(|v| v != "0") =>
         {
-            let again = widen(c, native, p, std::env::var_os("VICTORY_WAVE_WHY").is_some(), false, false);
+            let again = widen(
+                c,
+                native,
+                p,
+                std::env::var_os("VICTORY_WAVE_WHY").is_some(),
+                false,
+                false,
+            );
             match again {
                 Ok(_) => again,
                 Err(_) => emit_program(c, native, p, st, io, res),
@@ -1234,7 +1442,8 @@ fn widen(
     }
     // (pair meetings only where a group holds several console waves: one console wave meets
     // at group barriers, and its translation stays as it was)
-    let pairs = pairs && matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() > 64);
+    let pairs = pairs
+        && matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() > 64);
     let mut wide = std::collections::HashSet::new();
     loop {
         let st = structure::structure_wide(p, &wide)?;
@@ -1260,14 +1469,21 @@ fn widen(
         }
         // (with pair meetings, the lane regions they see: [`lower::with_pair_meetings`])
         let around = || lower::branches_around(&st, &needs);
-        let more: Vec<usize> = if pairs { lower::with_pair_meetings(around) } else { around() }
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|b| !wide.contains(b))
-            .collect();
+        let more: Vec<usize> = if pairs {
+            lower::with_pair_meetings(around)
+        } else {
+            around()
+        }
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|b| !wide.contains(b))
+        .collect();
         if more.is_empty() {
             if why {
-                eprintln!("WAVE64-WIDE stopped with {} branches wave-wide: a branch around it cannot be", wide.len());
+                eprintln!(
+                    "WAVE64-WIDE stopped with {} branches wave-wide: a branch around it cannot be",
+                    wide.len()
+                );
             }
             return r;
         }
@@ -1291,7 +1507,9 @@ fn widen(
                 )
             {
                 if why {
-                    eprintln!("WAVE64-WIDE not tried: not a single loop that runs until every lane is done");
+                    eprintln!(
+                        "WAVE64-WIDE not tried: not a single loop that runs until every lane is done"
+                    );
                 }
                 return r;
             }
@@ -1314,7 +1532,11 @@ fn loops_wave(native: &NativeProgram) -> bool {
     if native.stage != HwStage::Cs || LOOPS_OFF.get() {
         return false;
     }
-    match std::env::var("VICTORY_LOOPS_WAVE").ok().as_deref().map(str::trim) {
+    match std::env::var("VICTORY_LOOPS_WAVE")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
         Some("1") => native.wave64 && lower::host_max_wave() == 32,
         Some("2") => true,
         _ => false,
@@ -1370,9 +1592,7 @@ fn emit_program(
     // forget the blocks the first one named (`lower::take_needs`), by which [`widen`] goes
     // on to the branches it takes wave-wide.)
     let refused = |w: u32| w == 64 && lower::host_max_wave() == 32;
-    let taken = |r: &Result<(HostShader, Option<u32>), ShaderError>| {
-        matches!(r, Ok((_, Some(w))) if *w <= wave && !refused(*w))
-    };
+    let taken = |r: &Result<(HostShader, Option<u32>), ShaderError>| matches!(r, Ok((_, Some(w))) if *w <= wave && !refused(*w));
     let mut again = second(&loops);
     // (the loop branches the translation taken has per host wave)
     let mut branches = loops.len();
@@ -1388,7 +1608,9 @@ fn emit_program(
         let apart = lower::with_host_branches_apart(|| second(&loops));
         if taken(&apart) {
             if why {
-                eprintln!("WAVE-LOOPS taken with the loop branches apart from the halves' exchanges");
+                eprintln!(
+                    "WAVE-LOOPS taken with the loop branches apart from the halves' exchanges"
+                );
             }
             again = apart;
         } else {
@@ -1429,7 +1651,10 @@ fn emit_program(
                     Ok((_, w)) => format!("wave {w:?}"),
                     Err(e) => e.to_string(),
                 };
-                eprintln!("WAVE-LOOPS not taken ({} loop branches): {what}", loops.len());
+                eprintln!(
+                    "WAVE-LOOPS not taken ({} loop branches): {what}",
+                    loops.len()
+                );
             }
             lower::loops::set_needs(needs);
             // (a first translation the host runs keeps per-lane loop exits: it says so)
@@ -1599,7 +1824,9 @@ fn vertex_output_interpolation(
             continue;
         }
         if record[13] > 7 {
-            return Err(ShaderError::Malformed("invalid vertex output interpolation"));
+            return Err(ShaderError::Malformed(
+                "invalid vertex output interpolation",
+            ));
         }
         let first = u32::from(record[9]);
         let rows = first..first + u32::from(record[8]);
@@ -1727,7 +1954,8 @@ mod tests {
         // One file per call: tests that dump run on several threads at once.
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let file = std::env::temp_dir().join(format!("victory-interp-{}-{n}.dxil", std::process::id()));
+        let file =
+            std::env::temp_dir().join(format!("victory-interp-{}-{n}.dxil", std::process::id()));
         std::fs::write(&file, container).ok()?;
         let out = std::process::Command::new(dxc)
             .arg("-dumpbin")
@@ -1764,7 +1992,7 @@ mod tests {
             let [w0, w1] = p2(dst_high, omod, clamp);
             let words = [
                 0x7E06_0301u32, // v_mov_b32 v3, v1
-                0xC808_0000, // v_interp_p1_f32 v2, v0, attr0.x
+                0xC808_0000,    // v_interp_p1_f32 v2, v0, attr0.x
                 w0,
                 w1, // v_interp_p2_f16 v3, attr0, v1, v2
                 0xF800_180F,
@@ -2004,7 +2232,10 @@ mod tests {
             wave64: false,
             vgprs: 12,
             layout: vec![table(0, 0), table(1, 2)],
-            used: vec![range(ResourceType::Srv, 8, 0, 0), range(ResourceType::Sampler, 4, 1, 2)],
+            used: vec![
+                range(ResourceType::Srv, 8, 0, 0),
+                range(ResourceType::Sampler, 4, 1, 2),
+            ],
             io: StageIo::Ps {
                 inputs: vec![],
                 input_addr: 0,
@@ -2037,7 +2268,8 @@ mod tests {
         if let Ok(mut v) = super::validator::Validator::load(
             super::validator::Validator::default_path().as_deref(),
         ) {
-            v.validate(&mut out.dxil.clone()).expect("the level query validates");
+            v.validate(&mut out.dxil.clone())
+                .expect("the level query validates");
         }
     }
 
@@ -2540,19 +2772,16 @@ mod tests {
         // v2, v3: position x, y (input address: POS_X and POS_Y after the
         // two perspective barycentrics).
         let swizzle = |dst: u32, src: u32, pattern: u32| {
-            [
-                0xD800_0000 | 0x35 << 18 | 0x8000 | pattern,
-                dst << 24 | src,
-            ]
+            [0xD800_0000 | 0x35 << 18 | 0x8000 | pattern, dst << 24 | src]
         };
         let mut words = vec![0xBEFC_0380u32]; // s_mov_b32 m0, 0
         words.extend(swizzle(4, 2, 0xB1)); // lanes 1 0 3 2
         words.extend(swizzle(5, 3, 0x4E)); // lanes 2 3 0 1
         words.extend(swizzle(6, 2, 0xA0)); // lanes 0 0 2 2
         words.extend([
-            0x0808_0504,  // v_sub_f32 v4, v4, v2
-            0x080A_0705,  // v_sub_f32 v5, v5, v3
-            0x080C_0506,  // v_sub_f32 v6, v6, v2
+            0x0808_0504, // v_sub_f32 v4, v4, v2
+            0x080A_0705, // v_sub_f32 v5, v5, v3
+            0x080C_0506, // v_sub_f32 v6, v6, v2
             0xF800_180F,
             0x0302_0504, // exp mrt0 v4, v5, v2, v3 done vm
             0xBF81_0000,
@@ -2627,8 +2856,16 @@ mod tests {
                     },
                 )
                 .unwrap_or_else(|e| panic!("{label}: draw: {e}"));
-            let lit: Vec<(usize, &[f32; 4])> = texels.iter().enumerate().filter(|t| t.1[2] != 0.0).collect();
-            assert!((20..240).contains(&lit.len()), "{label}: {} texels lit", lit.len());
+            let lit: Vec<(usize, &[f32; 4])> = texels
+                .iter()
+                .enumerate()
+                .filter(|t| t.1[2] != 0.0)
+                .collect();
+            assert!(
+                (20..240).contains(&lit.len()),
+                "{label}: {} texels lit",
+                lit.len()
+            );
             let bad: Vec<_> = lit
                 .iter()
                 .filter(|(n, t)| {
@@ -2637,7 +2874,13 @@ mod tests {
                     (t[0], t[1]) != (x, y)
                 })
                 .collect();
-            assert!(bad.is_empty(), "{label}: {} of {} texels: {:?}", bad.len(), lit.len(), bad[0]);
+            assert!(
+                bad.is_empty(),
+                "{label}: {} of {} texels: {:?}",
+                bad.len(),
+                lit.len(),
+                bad[0]
+            );
         }
     }
 
@@ -2884,8 +3127,7 @@ mod tests {
             let c = super::Container::parse(&bytes).unwrap();
             let p = crate::ir::build(&native.patched_code(), native.wave64, native.vgprs).unwrap();
             let st = crate::structure::structure(&p).unwrap();
-            let res =
-                crate::resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+            let res = crate::resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
             let io = crate::io::raise(&p, &native).unwrap();
             let out = super::emit(&c, &native, &p, &st, &io, &res).unwrap();
             // dxil.dll, where there is one, checks PSV0 against the module.
@@ -3028,7 +3270,10 @@ mod tests {
                     slot: 1,
                 },
             ],
-            used: vec![table(crate::ResourceType::Srv, 0), table(crate::ResourceType::Uav, 8)],
+            used: vec![
+                table(crate::ResourceType::Srv, 0),
+                table(crate::ResourceType::Uav, 8),
+            ],
             io: crate::native::StageIo::Cs(crate::native::ComputeIo {
                 rsrc2: 5 << 1,
                 threads: [1, 1, 1],
@@ -3059,7 +3304,9 @@ mod tests {
         ) {
             v.validate(&mut dxil).unwrap();
         }
-        let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = super::valu_tests::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let Ok(host) = super::host::Host::new(true) else {
             eprintln!("no software adapter; the dispatch is skipped");
             return;
@@ -3079,9 +3326,15 @@ mod tests {
         };
         let (root, pso) = host.compute_pipeline(&cs).unwrap();
         // Twelve dwords: the loads below run across the view's end.
-        let data: Vec<u32> = (0..12u32).map(|i| 0x1111_1111u32.wrapping_mul(i + 1) ^ 0x8000_0000).collect();
+        let data: Vec<u32> = (0..12u32)
+            .map(|i| 0x1111_1111u32.wrapping_mul(i + 1) ^ 0x8000_0000)
+            .collect();
         let dword = |byte: u64| -> u32 {
-            if byte.is_multiple_of(4) && byte + 4 <= 4 * data.len() as u64 { data[(byte / 4) as usize] } else { 0 }
+            if byte.is_multiple_of(4) && byte + 4 <= 4 * data.len() as u64 {
+                data[(byte / 4) as usize]
+            } else {
+                0
+            }
         };
         for (s0, s1) in [(0u32, 0u32), (16, 0), (24, 4), (40, 28), (48, 44), (8, 12)] {
             let out = host
@@ -3107,8 +3360,15 @@ mod tests {
             for (&(_, n), start) in LOADS.iter().zip(starts) {
                 want.extend((0..u64::from(n)).map(|k| dword(start + 4 * k)));
             }
-            eprintln!("offsets {s0} and {s1}, four dwords a call: {wide}: {:x?}", &out[0][..28]);
-            assert_eq!(out[0][..28], want[..], "offsets {s0} and {s1}, four dwords a call: {wide}");
+            eprintln!(
+                "offsets {s0} and {s1}, four dwords a call: {wide}: {:x?}",
+                &out[0][..28]
+            );
+            assert_eq!(
+                out[0][..28],
+                want[..],
+                "offsets {s0} and {s1}, four dwords a call: {wide}"
+            );
         }
     }
 
@@ -3468,7 +3728,12 @@ mod tests {
                     )
                     .unwrap();
                 for (k, slot) in slots.into_iter().enumerate() {
-                    assert_eq!(out[0][slot], first + k as u32, "group {k} with the first at {first}: {:?}", &out[0][..16]);
+                    assert_eq!(
+                        out[0][slot],
+                        first + k as u32,
+                        "group {k} with the first at {first}: {:?}",
+                        &out[0][..16]
+                    );
                 }
             }
             eprintln!("checked translated group IDs at bases 0 and 65,535 on WARP");
@@ -3600,7 +3865,11 @@ mod barycentric_tests {
         pixel_with_inputs(words, input_addr, &[element("TEXCOORD", 0, 0)])
     }
 
-    fn pixel_with_inputs(words: &[u32], input_addr: u32, inputs: &[container::SigElement]) -> Result<HostShader, ShaderError> {
+    fn pixel_with_inputs(
+        words: &[u32],
+        input_addr: u32,
+        inputs: &[container::SigElement],
+    ) -> Result<HostShader, ShaderError> {
         let native = NativeProgram {
             stage: HwStage::Ps,
             wave64: false,
@@ -3642,8 +3911,15 @@ mod barycentric_tests {
         let [e0, e1] = exp_mrt0(3);
         // v_interp_mov_f32 v3, p0, attr0.z followed by exp mrt0.
         let words = [0xC80E_0202, e0, e1, 0xBF81_0000];
-        let xy = container::SigElement { cols: 2, ..element("TEXCOORD", 0, 0) };
-        let zw = container::SigElement { col: 2, cols: 2, ..element("NORMAL", 0, 0) };
+        let xy = container::SigElement {
+            cols: 2,
+            ..element("TEXCOORD", 0, 0)
+        };
+        let zw = container::SigElement {
+            col: 2,
+            cols: 2,
+            ..element("NORMAL", 0, 0)
+        };
         let shader = pixel_with_inputs(&words, PERSP_CENTER, &[xy, zw]).unwrap();
         let c = Container::parse(&shader.dxil).unwrap();
         let psv = c.part(FourCC::PSV0).unwrap().data;
@@ -3662,18 +3938,21 @@ mod barycentric_tests {
     fn a_pixel_first_lane_loop_serves_helper_lanes() {
         let shader = pixel(
             &[
-                0xD765_0000, 0x0001_00C1, // v_mbcnt_lo_u32_b32 v0, -1, 0
+                0xD765_0000,
+                0x0001_00C1, // v_mbcnt_lo_u32_b32 v0, -1, 0
                 0x7E02_0280, // v_mov_b32 v1, 0
                 0xBE97_037E, // s_mov_b32 s23, exec_lo
                 0x7E18_0500, // v_readfirstlane_b32 s12, v0
                 0x7D84_000C, // v_cmp_eq_u32 vcc, s12, v0
                 0xBE95_3C6A, // s_and_saveexec_b32 s21, vcc_lo
                 0xBF80_0000, // s_nop 0
-                0x7E02_02FF, 0x3F80_0000, // v_mov_b32 v1, 1.0
+                0x7E02_02FF,
+                0x3F80_0000, // v_mov_b32 v1, 1.0
                 0x897E_157E, // s_xor_b32 exec_lo, exec_lo, s21
                 0xBF89_FFF8, // s_cbranch_execnz loop
                 0xBEFE_0317, // s_mov_b32 exec_lo, s23
-                0xF800_180F, 0x0101_0101, // exp mrt0 v1 v1 v1 v1 done vm
+                0xF800_180F,
+                0x0101_0101, // exp mrt0 v1 v1 v1 v1 done vm
                 0xBF81_0000, // s_endpgm
             ],
             0,
@@ -4062,7 +4341,12 @@ mod early_depth_tests {
                 vgprs: 1,
                 layout: vec![],
                 used: vec![],
-                io: StageIo::Ps { inputs: vec![], input_addr: 0, db_shader_control: db, patches: vec![] },
+                io: StageIo::Ps {
+                    inputs: vec![],
+                    input_addr: 0,
+                    db_shader_control: db,
+                    patches: vec![],
+                },
                 code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
             };
             let osg1 = super::container::signature(&[out], false);
@@ -4080,13 +4364,21 @@ mod early_depth_tests {
         let late = emitted(&depth, el("SV_Depth", 17, 1), 0x51);
         let early = emitted(&depth, el("SV_Depth", 17, 1), 0x1051);
         assert_eq!(late, early, "early depth declared for a depth export");
-        let ps = |db| StageIo::Ps { inputs: vec![], input_addr: 0, db_shader_control: db, patches: vec![] };
+        let ps = |db| StageIo::Ps {
+            inputs: vec![],
+            input_addr: 0,
+            db_shader_control: db,
+            patches: vec![],
+        };
         assert!(super::lower::early_depth(&ps(0x1450), &[]));
         assert!(super::lower::early_depth(&ps(0x1010), &[]));
         assert!(!super::lower::early_depth(&ps(0x0450), &[]));
         assert!(!super::lower::early_depth(&ps(0x1012), &[]));
         assert!(!super::lower::early_depth(&ps(0x1150), &[]));
-        assert!(!super::lower::early_depth(&ps(0x1050), &[el("SV_StencilRef", 20, 1)]));
+        assert!(!super::lower::early_depth(
+            &ps(0x1050),
+            &[el("SV_StencilRef", 20, 1)]
+        ));
         assert!(!super::lower::early_depth(&StageIo::None, &[]));
     }
 }
@@ -4126,7 +4418,12 @@ mod picture_fix_tests {
                 user_data: 9,
                 slot: 0,
             }],
-            io: StageIo::Ps { inputs: vec![], input_addr: 0, db_shader_control: 0x50, patches: vec![] },
+            io: StageIo::Ps {
+                inputs: vec![],
+                input_addr: 0,
+                db_shader_control: 0x50,
+                patches: vec![],
+            },
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
         let out = SigElement {
@@ -4201,7 +4498,10 @@ mod picture_fix_tests {
             0xBF81_0000, // s_endpgm
         ];
         let Some(text) = dumped(&words) else { return };
-        assert!(text.contains("legacyF32ToF16"), "the d16 load is not converted at all:\n{text}");
+        assert!(
+            text.contains("legacyF32ToF16"),
+            "the d16 load is not converted at all:\n{text}"
+        );
         assert!(
             text.contains("65535") && text.contains("-32769"),
             "the d16 load's integer bits are converted as a float:\n{text}"

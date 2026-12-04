@@ -109,10 +109,14 @@ fn rays_left_out() -> bool {
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if rays_left_out() {
         if named(shaders, b"CS_RaytracingResolve") {
-            return Some("a ray-tracing resolve without the structure builder (VICTORY_RT_LEAVE_OUT=0 makes it)");
+            return Some(
+                "a ray-tracing resolve without the structure builder (VICTORY_RT_LEAVE_OUT=0 makes it)",
+            );
         }
         if named(shaders, b"CS_ScreenProbes_ActivateRays") {
-            return Some("ray activation without the structure builder (VICTORY_RT_LEAVE_OUT=0 makes it)");
+            return Some(
+                "ray activation without the structure builder (VICTORY_RT_LEAVE_OUT=0 makes it)",
+            );
         }
     }
     None
@@ -131,7 +135,13 @@ impl Pending {
             key.update(s.stage.as_bytes());
             key.update(s.hash.as_bytes());
         }
-        key.update(graphics.as_ref().map(|g| g.describe()).unwrap_or_default().as_bytes());
+        key.update(
+            graphics
+                .as_ref()
+                .map(|g| g.describe())
+                .unwrap_or_default()
+                .as_bytes(),
+        );
         let key = key.finalize().to_hex()[..32].to_owned();
         // (Named in warm-bad.txt: from foxhound 59ce361, after pull request 412 by kwaadrat.)
         let left_out = left_out(&shaders)
@@ -248,7 +258,8 @@ impl Pending {
                  {RETRY_AFTER_MS} ms later, its draws are dropped until then"
             );
         }
-        self.retry_at.store(crate::host::now_ms() + RETRY_AFTER_MS, Ordering::Relaxed);
+        self.retry_at
+            .store(crate::host::now_ms() + RETRY_AFTER_MS, Ordering::Relaxed);
         self.hurried.store(false, Ordering::Relaxed);
         self.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
         true
@@ -327,7 +338,11 @@ impl Completion {
             if rest.is_zero() {
                 break;
             }
-            held = self.done.wait_timeout(held, rest).unwrap_or_else(|e| e.into_inner()).0;
+            held = self
+                .done
+                .wait_timeout(held, rest)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 }
@@ -350,7 +365,10 @@ fn wait_budget() -> Duration {
 fn screen_budget() -> Duration {
     static BUDGET: OnceLock<Duration> = OnceLock::new();
     *BUDGET.get_or_init(|| {
-        let millis = std::env::var("VICTORY_SCREEN_WAIT_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(10_000);
+        let millis = std::env::var("VICTORY_SCREEN_WAIT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(10_000);
         Duration::from_millis(millis)
     })
 }
@@ -471,9 +489,14 @@ fn variants_on() -> bool {
 /// within the frame's budget, and the draw is dropped while it is not
 /// there ([`ready`]).
 #[cold]
-pub(crate) fn for_formats<'a>(p: &'a Arc<Pending>, bound: &TargetFormats) -> Option<&'a HostPipeline> {
+pub(crate) fn for_formats<'a>(
+    p: &'a Arc<Pending>,
+    bound: &TargetFormats,
+) -> Option<&'a HostPipeline> {
     match p.graphics.as_deref() {
-        Some(g) if variants_on() => ready(variant(p, g, &super::host::formats_for(&p.formats, bound))),
+        Some(g) if variants_on() => {
+            ready(variant(p, g, &super::host::formats_for(&p.formats, bound)))
+        }
         _ => ready(p),
     }
 }
@@ -582,7 +605,8 @@ fn wait(p: &Pending, frame: u64) {
     };
     // The frame the budget belongs to, and what was waited of it (or is
     // taken by a thread waiting now); for each budget.
-    static SPENT: [Mutex<(u64, Duration)>; 3] = [const { Mutex::new((u64::MAX, Duration::ZERO)) }; 3];
+    static SPENT: [Mutex<(u64, Duration)>; 3] =
+        [const { Mutex::new((u64::MAX, Duration::ZERO)) }; 3];
     let spent_of = &SPENT[kind];
     let shared = shared_budget();
     let left = {
@@ -603,12 +627,17 @@ fn wait(p: &Pending, frame: u64) {
     let waiting = crate::timeline::span("pipeline: first use waits for a host pipeline");
     let started = Instant::now();
     // (One put off for want of memory meanwhile is not made within this wait.)
-    p.completion.wait(started, left, || p.made.get().is_some() || p.retry_waits());
+    p.completion
+        .wait(started, left, || p.made.get().is_some() || p.retry_waits());
     let waited = started.elapsed().min(left);
     waiting.end();
     if wait_once() && p.made.get().is_none() {
-        let before = p.waited_us.fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
-        if Duration::from_micros(before) < budget && Duration::from_micros(before) + waited >= budget {
+        let before = p
+            .waited_us
+            .fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
+        if Duration::from_micros(before) < budget
+            && Duration::from_micros(before) + waited >= budget
+        {
             tracing::info!(
                 shaders = ?p.shaders,
                 ms = budget.as_millis() as u64,
@@ -661,7 +690,11 @@ fn slow_limit() -> usize {
         if std::env::var_os("VICTORY_PIPELINE_SLOW").is_some_and(|v| v == "0") {
             usize::MAX
         } else {
-            (worker_count(None, std::thread::available_parallelism().map_or(2, |n| n.get())) / 4).max(1)
+            (worker_count(
+                None,
+                std::thread::available_parallelism().map_or(2, |n| n.get()),
+            ) / 4)
+                .max(1)
         }
     })
 }
@@ -709,7 +742,11 @@ impl Queue {
     /// Queues an unrequested pipeline or promotes one queued at creation.
     /// Returns whether it is new to the queue, or `None` if nothing changed.
     fn push(&mut self, p: &Arc<Pending>, priority: u8) -> Option<bool> {
-        self.push_as(p, priority, slow_limit() != usize::MAX && super::library::slow(&p.key))
+        self.push_as(
+            p,
+            priority,
+            slow_limit() != usize::MAX && super::library::slow(&p.key),
+        )
     }
 
     fn push_as(&mut self, p: &Arc<Pending>, priority: u8, slow: bool) -> Option<bool> {
@@ -752,7 +789,8 @@ impl Queue {
     fn pop(&mut self, screens_only: bool, slow_limit: usize) -> Option<Arc<Pending>> {
         // An early entry can have been promoted and claimed already.
         let unclaimed = |list: &mut VecDeque<Arc<Pending>>| {
-            std::iter::from_fn(|| list.pop_front()).find(|p| p.queue_state.load(Ordering::Relaxed) == EARLY)
+            std::iter::from_fn(|| list.pop_front())
+                .find(|p| p.queue_state.load(Ordering::Relaxed) == EARLY)
         };
         let mut p = self.screen.pop_front();
         if p.is_none() && !screens_only {
@@ -791,7 +829,9 @@ fn newest(list: &mut VecDeque<Arc<Pending>>) -> Option<Arc<Pending>> {
         return list.pop_front();
     }
     let since = crate::frame::current().saturating_sub(1);
-    let at = list.iter().position(|p| p.asked_frame.load(Ordering::Relaxed) >= since);
+    let at = list
+        .iter()
+        .position(|p| p.asked_frame.load(Ordering::Relaxed) >= since);
     match at {
         Some(at) => list.remove(at),
         None => list.pop_front(),
@@ -816,7 +856,10 @@ fn start(p: &Arc<Pending>, priority: u8) {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(new) = queue.push(p, priority) {
         if new {
-            PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
+            PEAK.fetch_max(
+                WAITING.fetch_add(1, Ordering::Relaxed) + 1,
+                Ordering::Relaxed,
+            );
         }
         // (One woken could be a worker that takes passes over the screen
         // alone: it would leave the pipeline to nobody.)
@@ -850,7 +893,10 @@ fn hurry(p: &Pending) {
     if QUEUE.lock().unwrap_or_else(|e| e.into_inner()).hurry(p) {
         let n = HURRIED.fetch_add(1, Ordering::Relaxed) + 1;
         if n.is_power_of_two() && n >= 64 {
-            tracing::info!(n, "pipelines a draw waited for moved to the front of the queue so far");
+            tracing::info!(
+                n,
+                "pipelines a draw waited for moved to the front of the queue so far"
+            );
         }
     }
 }
@@ -899,11 +945,16 @@ fn workers() -> bool {
                     // Below the title's own threads (loading, recording),
                     // and the streaming one, which is below normal itself
                     // (`VICTORY_PIPELINE_LOWEST=0`: level with it, as before).
-                    let lowest = !screens_only && std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
+                    let lowest = !screens_only
+                        && std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
                     // SAFETY: a plain call on our own thread.
                     unsafe {
                         use windows::Win32::System::Threading::*;
-                        let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
+                        let priority = if lowest {
+                            THREAD_PRIORITY_LOWEST
+                        } else {
+                            THREAD_PRIORITY_BELOW_NORMAL
+                        };
                         let _ = SetThreadPriority(GetCurrentThread(), priority);
                     }
                     loop {
@@ -970,7 +1021,9 @@ mod tests {
         // Its waiters are woken, and a wait begun now ends at once.
         assert_eq!(p.completion.notifications.load(Ordering::Relaxed), 1);
         let began = Instant::now();
-        p.completion.wait(began, Duration::from_secs(5), || p.made.get().is_some() || p.retry_waits());
+        p.completion.wait(began, Duration::from_secs(5), || {
+            p.made.get().is_some() || p.retry_waits()
+        });
         assert!(began.elapsed() < Duration::from_secs(1));
         // A refusal for another reason is recorded.
         p.retry_at.store(0, Ordering::Relaxed);
@@ -1014,12 +1067,14 @@ mod tests {
             let wanted = &wanted;
             s.spawn(move || {
                 let mut entered = Some(entered);
-                wanted.completion.wait(Instant::now(), Duration::from_secs(5), || {
-                    if let Some(entered) = entered.take() {
-                        entered.send(()).unwrap();
-                    }
-                    wanted.made.get().is_some()
-                });
+                wanted
+                    .completion
+                    .wait(Instant::now(), Duration::from_secs(5), || {
+                        if let Some(entered) = entered.take() {
+                            entered.send(()).unwrap();
+                        }
+                        wanted.made.get().is_some()
+                    });
                 finished.send(wanted.made.get().is_some()).unwrap();
             });
             waiting.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1110,7 +1165,10 @@ mod tests {
         assert!(p.made.get().is_none());
         assert!(LEFT_OUT.load(Ordering::Relaxed) >= before + 2);
         #[cfg(feature = "diagnostics")]
-        assert_eq!(missing(&p).as_deref(), Some("left out on purpose: a test's"));
+        assert_eq!(
+            missing(&p).as_deref(),
+            Some("left out on purpose: a test's")
+        );
     }
 
     #[test]

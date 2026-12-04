@@ -145,7 +145,11 @@ fn default_path_from(env_override: Option<OsString>, kits: &Path) -> Option<Path
         .filter_map(Result::ok)
         .map(|e| e.path().join(r"x64\dxil.dll"))
         .filter(|p| p.exists())
-        .max_by(|a, b| sdk_version_key(a).cmp(&sdk_version_key(b)).then_with(|| a.cmp(b)))
+        .max_by(|a, b| {
+            sdk_version_key(a)
+                .cmp(&sdk_version_key(b))
+                .then_with(|| a.cmp(b))
+        })
 }
 
 impl Validator {
@@ -268,10 +272,8 @@ mod tests {
         fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "victory-validator-test-{}-{n}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("victory-validator-test-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -304,7 +306,10 @@ mod tests {
     fn empty_victory_dxil_falls_back_to_windows_kits() {
         let kits = TempDir::new();
         let newest = kits.add_sdk("10.0.26100.0");
-        assert_eq!(default_path_from(Some(OsString::new()), &kits.0), Some(newest));
+        assert_eq!(
+            default_path_from(Some(OsString::new()), &kits.0),
+            Some(newest)
+        );
     }
 
     #[test]
@@ -323,7 +328,13 @@ mod tests {
             Ok(_) => panic!("expected missing DLL load to fail"),
             Err(err) => err,
         };
-        assert!(err.contains("victory_nonexistent_dxil_99999.dll"), "{err:?}");
-        assert!(!err.contains('\0'), "unexpected trailing NUL in error: {err:?}");
+        assert!(
+            err.contains("victory_nonexistent_dxil_99999.dll"),
+            "{err:?}"
+        );
+        assert!(
+            !err.contains('\0'),
+            "unexpected trailing NUL in error: {err:?}"
+        );
     }
 }
