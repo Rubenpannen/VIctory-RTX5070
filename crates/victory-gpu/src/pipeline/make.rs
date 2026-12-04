@@ -181,9 +181,13 @@ impl Pending {
     ///
     /// One the driver refused for want of memory (`E_OUTOFMEMORY`) is not
     /// recorded as refused: it is put off and made again by the next ask a
-    /// second later ([`Pending::put_off`]), up to [`SHORT_TRIES`] times.
+    /// second later ([`Pending::put_off`]), up to [`SHORT_TRIES`] times. Its
+    /// waiters are woken all the same: nothing makes it before its pause is
+    /// over, and they stopped waiting only when their budget ran out (5 s for
+    /// a dispatch).
     fn make_with(&self, build: impl FnOnce() -> Option<HostPipeline>) {
-        let published = {
+        // A result published, or the pipeline put off: either ends the waits.
+        let woken = {
             let _one = self.building.lock().unwrap_or_else(|e| e.into_inner());
             if self.made.get().is_some() {
                 false
@@ -198,13 +202,13 @@ impl Pending {
                     }
                 };
                 if built.is_none() && short && self.put_off() {
-                    false
+                    true
                 } else {
                     self.made.set(built).is_ok()
                 }
             }
         };
-        if published {
+        if woken {
             self.completion.notify();
         }
     }
@@ -305,7 +309,8 @@ struct Completion {
 }
 
 impl Completion {
-    /// Called after publication. Serialised with the check a waiter makes
+    /// Called after publication, or after the pipeline was put off
+    /// ([`Pending::put_off`]). Serialised with the check a waiter makes
     /// just before it releases this lock and sleeps.
     fn notify(&self) {
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -597,7 +602,8 @@ fn wait(p: &Pending, frame: u64) {
     hurry(p);
     let waiting = crate::timeline::span("pipeline: first use waits for a host pipeline");
     let started = Instant::now();
-    p.completion.wait(started, left, || p.made.get().is_some());
+    // (One put off for want of memory meanwhile is not made within this wait.)
+    p.completion.wait(started, left, || p.made.get().is_some() || p.retry_waits());
     let waited = started.elapsed().min(left);
     waiting.end();
     if wait_once() && p.made.get().is_none() {
@@ -961,6 +967,11 @@ mod tests {
         assert!(p.made.get().is_none());
         assert!(p.retry_waits());
         assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+        // Its waiters are woken, and a wait begun now ends at once.
+        assert_eq!(p.completion.notifications.load(Ordering::Relaxed), 1);
+        let began = Instant::now();
+        p.completion.wait(began, Duration::from_secs(5), || p.made.get().is_some() || p.retry_waits());
+        assert!(began.elapsed() < Duration::from_secs(1));
         // A refusal for another reason is recorded.
         p.retry_at.store(0, Ordering::Relaxed);
         p.make_with(|| None);

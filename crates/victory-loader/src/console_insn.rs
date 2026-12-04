@@ -272,11 +272,16 @@ unsafe fn patch_sse4a(at: usize, code: &[u8], len: usize, what: Insn) -> bool {
     let stub = *place + *used;
     // SAFETY: inside the memory made for it, which nothing runs yet; then the title's code (no
     // thread is inside the instruction's other bytes: a thread is only ever at its start).
-    unsafe {
+    let patched = unsafe {
         std::ptr::copy_nonoverlapping(body.as_ptr(), stub as *mut u8, body.len());
-        *used += body.len().next_multiple_of(16);
         patch(at, [a, b, c, d, e], jump)
+    };
+    // The room is taken only when the jump to it is stored: a patch not made (another thread
+    // stored its own jump there first, its bytes no longer `code`'s) leaves it for the next.
+    if patched {
+        *used += body.len().next_multiple_of(16);
     }
+    patched
 }
 
 /// `jmp rel32` at `at` to `to`, if it reaches.
@@ -380,11 +385,15 @@ unsafe fn patch_clzero(at: usize, code: &[u8]) -> bool {
     let (place, used) = &mut stubs[i];
     let stub = *place + *used;
     // SAFETY: inside the memory made for it, which nothing runs yet; then the title's code.
-    unsafe {
+    let patched = unsafe {
         std::ptr::copy_nonoverlapping(body.as_ptr(), stub as *mut u8, body.len());
-        *used += body.len().next_multiple_of(16);
         patch(at, [a, b, c, d, e], jump)
+    };
+    // As in `patch_sse4a`: the room is taken only when the jump to it is stored.
+    if patched {
+        *used += body.len().next_multiple_of(16);
     }
+    patched
 }
 
 /// The aligned 16 bytes `word` around address `at` with the bytes at `at` replaced; `None`
@@ -758,8 +767,13 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
     let rip = ctx.Rip as usize;
     // The instruction's bytes: as many as can be read there, at most one instruction's worth.
     let Some(n) = code_len(rip) else { return 0 };
-    // SAFETY: `n` readable bytes of code at `rip`.
-    let code = unsafe { std::slice::from_raw_parts(rip as *const u8, n) };
+    // Read once: the bytes decoded and emulated are the ones a patch is told it replaces. Read
+    // again from the code, a patch another thread stored meanwhile was taken for the
+    // instruction, and its jump replaced by one to a second stub.
+    let mut seen = [0u8; MAX_INSN];
+    // SAFETY: `n` (at most `MAX_INSN`) readable bytes of code at `rip`.
+    unsafe { std::ptr::copy_nonoverlapping(rip as *const u8, seen.as_mut_ptr(), n) };
+    let code = &seen[..n];
     let decoded = decode::decode(code);
     // A fault taken on bytes another thread has replaced since: the thread runs the new ones.
     if replaced_meanwhile(rip, n, decoded.is_none()) {

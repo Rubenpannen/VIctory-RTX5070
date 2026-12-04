@@ -243,17 +243,29 @@ pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>, wave: Option<
 /// stays unknown (wave64 programs keep their form). (`replay --retranslate`
 /// had 64 fixed, and `translate` an unknown wave size: wave64 forms that
 /// NVIDIA refuses.)
+///
+/// The card's vendor is told the translator too, as the runtime tells it when
+/// it makes its device: on NVIDIA atomic subtractions on group memory are
+/// compare-exchange loops (`VICTORY_ATOMIC_SUB_LOOP`), and without this
+/// `translate` and `replay --retranslate` left them out, so the replayed
+/// pipelines were refused there. Without a card it stays not NVIDIA.
 pub(crate) fn host_waves() {
+    let host = Host::new(false).ok();
+    let nvidia = host.as_ref().and_then(Host::nvidia);
+    if let Some(nvidia) = nvidia {
+        emit::set_host_nvidia(nvidia);
+    }
     let lanes = std::env::var("VICTORY_HOST_WAVE")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .or_else(|| Host::new(false).ok()?.waves());
+        .or_else(|| host.as_ref()?.waves());
     if let Some(lanes) = lanes {
         emit::set_host_max_wave(lanes);
     }
     eprintln!(
-        "translating for waves of up to {} lanes",
-        lanes.map_or("an unknown number of".to_owned(), |n| n.to_string())
+        "translating for waves of up to {} lanes{}",
+        lanes.map_or("an unknown number of".to_owned(), |n| n.to_string()),
+        if nvidia == Some(true) { ", on an NVIDIA card" } else { "" }
     );
 }
 

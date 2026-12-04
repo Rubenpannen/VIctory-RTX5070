@@ -3021,13 +3021,12 @@ pub fn writing(at: usize, len: usize) {
 /// The lock is taken even where no block of the range is guarded: a block
 /// guarded between a look at [`PROTECTED`] and the title's change would have
 /// its guard undone unseen, the very loss this closes. What that costs a
-/// title that changes protections often is not measured:
-/// `VICTORY_PROTECT_WATCH=0` sends the change to the host with nothing told,
-/// as before, to measure it (`VICTORY_AB`).
+/// title that changes protections often is not measured. A fix, so without a
+/// switch (owner's decision of 2026-12-02).
 pub fn title_memory_protecting<R>(at: usize, len: usize, change: impl FnOnce() -> R) -> R {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static OPENED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-    if len == 0 || !crate::toggled!("VICTORY_PROTECT_WATCH") {
+    if len == 0 {
         return change();
     }
     let g = guards_timed();

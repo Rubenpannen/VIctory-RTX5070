@@ -15,8 +15,11 @@ use anyhow::{Context, Result, bail};
 const MAX_FILE_SIZE: usize = 1024 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
+// (`c`, `h` and `py` since 2026-12-04, at the owner's word: the sources the `rust-port` skill's
+// evals port from, under `.agents/skills` and `.claude/skills`. The other checks bind them too.)
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
+    "c", "h", "py",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",

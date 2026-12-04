@@ -228,6 +228,13 @@ impl Host {
         Some(o1.WaveLaneCountMax)
     }
 
+    /// Whether the device is NVIDIA's (PCI vendor 0x10DE), as the runtime
+    /// tells the translator with [`super::set_host_nvidia`] when it makes its
+    /// device; `None` if the adapter does not say.
+    pub fn nvidia(&self) -> Option<bool> {
+        adapter_desc(&self.device).ok().map(|desc| desc.VendorId == 0x10DE)
+    }
+
     /// The name of the adapter that actually created the device.
     pub fn adapter_name(&self) -> Option<String> {
         let desc = adapter_desc(&self.device).ok()?;
