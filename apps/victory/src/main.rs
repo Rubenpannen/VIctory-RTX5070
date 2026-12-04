@@ -214,6 +214,11 @@ fn main() -> Result<()> {
         victory_core::ensure_outside_repo(std::path::Path::new(&path))?;
     }
     victory_core::logging::init("info");
+    // Address space for the title's large heaps and its 32-bit reservations,
+    // before others take it (`VICTORY_TITLE_SPARE_MB`, `VICTORY_LOW_SPARE_MB`;
+    // from foxhound 1225160 and 6c76630).
+    #[cfg(windows)]
+    victory_hle::modules::xmem::reserve_title_spare();
     // The title's programs that are changed before they are translated
     // (`VICTORY_WATER_*`, off by default): registered here, so a run,
     // `shaders`, `translate` and `replay` translate them alike.

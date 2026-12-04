@@ -529,7 +529,7 @@ impl HostList {
     }
 
     /// A buffer on the card for this recording alone.
-    fn between(&self, host: &Host, len: u64) -> Option<ID3D12Resource> {
+    pub(crate) fn between(&self, host: &Host, len: u64) -> Option<ID3D12Resource> {
         let size = len.next_multiple_of(1 << 16);
         if !between_pool() {
             let buffer = host.uav_buffer(size)?;

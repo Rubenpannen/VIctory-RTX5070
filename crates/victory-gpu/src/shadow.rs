@@ -100,6 +100,9 @@ pub(crate) struct Shadow {
     card: Option<Card>,
     /// A window of title memory outside buffers, not a title buffer's copy.
     window: bool,
+    /// The bytes this copy (made by [`by_address`]) counts in [`BY_ADDRESS_CARD`], given back
+    /// when it goes; 0 for any other copy.
+    by_address_card: u64,
     /// Of a copy with two sides: only the dwords the title changed go up,
     /// as with [`send_changed`] ([`by_address`]).
     changes_only: std::sync::atomic::AtomicBool,
@@ -1934,7 +1937,8 @@ fn workers() -> &'static Workers {
 }
 
 /// Runs `jobs` on the kept threads and on this one, and returns when all
-/// of them are done. The jobs copy and compare memory; they do not panic.
+/// of them are done. The jobs copy and compare memory; one that panics is
+/// counted done and said.
 fn wide(jobs: Vec<Job>) {
     if jobs.len() < 2 {
         for job in jobs {
@@ -1964,7 +1968,19 @@ fn wide(jobs: Vec<Job>) {
             let undone = undone.clone();
             workers.there.fetch_add(1, Ordering::AcqRel);
             queue.push_back(Box::new(move || {
-                job();
+                // A job that panics is counted done all the same: on a kept
+                // thread the count stayed above zero for good, and the
+                // thread that waits below holds the submission's lock (a
+                // picture that stands still). Its work is left undone, and
+                // said. (From foxhound 889e88a, readmet3xt-lab.)
+                if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+                    let what = payload
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_default();
+                    tracing::error!(what, "a job spread over threads panicked: its work is left undone");
+                }
                 if let Some(undone) = &undone {
                     undone.fetch_sub(1, Ordering::Release);
                 }
@@ -3315,6 +3331,9 @@ impl Drop for Shadow {
         }
         LIVE[0].fetch_sub(1, Ordering::Relaxed);
         LIVE[1].fetch_sub(self.len, Ordering::Relaxed);
+        if self.by_address_card > 0 {
+            BY_ADDRESS_CARD.fetch_sub(self.by_address_card, Ordering::Relaxed);
+        }
         if self.kept.get_mut().unwrap_or_else(|e| e.into_inner()).1 {
             KEPT_BYTES.fetch_sub(self.len, Ordering::Relaxed);
         }
@@ -3547,6 +3566,32 @@ mod parts_tests {
                 (at(14, 9), at(14, 9) + 7, true),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod by_address_card_tests {
+    use super::*;
+
+    /// The card's bytes of copies by address count what is there: a copy refused at the limit
+    /// or not made adds nothing, and one that goes gives its bytes back, so the limit is on what
+    /// is alive, not on all that was ever placed. (From foxhound c96ee2c, Bushyon.)
+    #[test]
+    fn the_count_is_of_copies_alive() {
+        let used = AtomicU64::new(0);
+        let most = 100;
+        assert_eq!(reserve_card(&used, 60, most, || Some(())), Some(()));
+        assert_eq!(used.load(Ordering::Relaxed), 60);
+        // Over the limit: refused, and not counted.
+        assert_eq!(reserve_card(&used, 60, most, || Some(())), None);
+        assert_eq!(used.load(Ordering::Relaxed), 60);
+        // Within it, but no buffer made: not counted.
+        assert_eq!(reserve_card(&used, 30, most, || None::<()>), None);
+        assert_eq!(used.load(Ordering::Relaxed), 60);
+        // The first copy goes (as `Shadow::drop` does): room again.
+        used.fetch_sub(60, Ordering::Relaxed);
+        assert_eq!(reserve_card(&used, 100, most, || Some(())), Some(()));
+        assert_eq!(used.load(Ordering::Relaxed), 100);
     }
 }
 
@@ -3903,6 +3948,7 @@ impl Shadow {
             },
             card: None,
             window: false,
+            by_address_card: 0,
             changes_only: Default::default(),
             wc: AtomicU8::new(0),
             mapped: false,
@@ -6214,6 +6260,27 @@ pub(crate) fn small_buffer_in(address: u64, len: u64, most: u64) -> bool {
         .any(|(key, entry)| entry.end > address && entry.end - key.0 <= most)
 }
 
+/// Bytes alive of [`by_address`] copies whose shader side is in the card's own memory. It was
+/// a running total that only grew: copies that went were never taken off, and a copy refused
+/// (over the limit) or not made (no memory) was counted all the same, so once [`by_address`]
+/// had placed `VICTORY_MEMORY_CARD_MB` over a run, every later copy went to the PC's memory
+/// whatever room the card had. (From foxhound c96ee2c, Bushyon, foxhound PR 333.)
+static BY_ADDRESS_CARD: AtomicU64 = AtomicU64::new(0);
+
+/// Reserves `len` bytes of `used` within `most` and makes the card's buffer with `make`; the
+/// reservation is undone when the limit is passed or `make` gives nothing.
+fn reserve_card<T>(used: &AtomicU64, len: u64, most: u64, make: impl FnOnce() -> Option<T>) -> Option<T> {
+    if used.fetch_add(len, Ordering::Relaxed) + len > most {
+        used.fetch_sub(len, Ordering::Relaxed);
+        return None;
+    }
+    let made = make();
+    if made.is_none() {
+        used.fetch_sub(len, Ordering::Relaxed);
+    }
+    made
+}
+
 /// A copy of the memory `[start, start + len)` (an arena of
 /// [`crate::memory`]'s, its directory, title memory around a small buffer)
 /// for the programs that find memory by address, on the card: the structures
@@ -6231,18 +6298,14 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     // `VICTORY_MEMORY_CARD_MB` says otherwise), and while it has room; past
     // that the side shaders see is in the PC's memory.
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    static USED: AtomicU64 = AtomicU64::new(0);
     let most = *MOST.get_or_init(|| {
         let mb = std::env::var("VICTORY_MEMORY_CARD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
         mb.unwrap_or(4096) << 20
     });
     let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * 97);
     let (staging, data) = host.shared_buffer(len)?;
-    let on_card = if room && USED.fetch_add(len, Ordering::Relaxed) + len <= most {
-        host.uav_buffer(len)
-    } else {
-        None
-    };
+    let on_card = if room { reserve_card(&BY_ADDRESS_CARD, len, most, || host.uav_buffer(len)) } else { None };
+    let counted = if on_card.is_some() { len } else { 0 };
     let buffer = match on_card {
         Some(buffer) => buffer,
         None => host.shared_buffer(len)?.0,
@@ -6255,6 +6318,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
+    shadow.by_address_card = counted;
     shadow.changes_only.store(true, Ordering::Relaxed);
     shadow.card = Some(Card {
         staging,

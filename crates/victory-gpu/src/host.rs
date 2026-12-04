@@ -1399,8 +1399,60 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
     }
 }
 
+/// Bytes taken off the budget of the card's memory since DLSS ran out of it
+/// ([`dlss_out_of_memory`]).
+static DLSS_SHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One step of [`DLSS_SHED`], and the most it comes to.
+const DLSS_SHED_STEP: u64 = 512 << 20;
+const DLSS_SHED_MOST: u64 = 2048 << 20;
+
+/// DLSS answered "out of VRAM" for a run of upscalings (`crate::streamline` counts them): the
+/// budget is taken a step lower from now on, to 2,048 MB lower at most and never under half of
+/// it ([`Host::video_memory`]), so the texture queue's line comes down and textures leave the
+/// card until DLSS has its memory again. Before, the failures were only logged: foxhound's
+/// sessions on cards of 8 to 16 GB ran into them some 20 to 30 minutes in and stayed there,
+/// every upscaling failing. (From foxhound 8ac3d29, readmet3xt-lab.)
+pub(crate) fn dlss_out_of_memory() {
+    match DLSS_SHED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, dlss_shed_next) {
+        Ok(was) => tracing::warn!(
+            "DLSS is out of the card's memory: the budget is taken {} MB lower from now on",
+            (was + DLSS_SHED_STEP) >> 20
+        ),
+        Err(_) => {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "DLSS is still out of the card's memory with the budget {} MB lower: no further step; a lower \
+                     VICTORY_VRAM_BUDGET_MB, DLSS mode or output size is needed",
+                    DLSS_SHED_MOST >> 20
+                );
+            }
+        }
+    }
+}
+
+/// [`DLSS_SHED`] after one more step, `None` at the most.
+fn dlss_shed_next(shed: u64) -> Option<u64> {
+    (shed < DLSS_SHED_MOST).then_some(shed + DLSS_SHED_STEP)
+}
+
 #[cfg(test)]
 mod tests {
+    /// What DLSS's failures take off the budget grows in steps and stops. (From foxhound
+    /// 8ac3d29.)
+    #[test]
+    fn the_budget_comes_down_in_steps_for_dlss_and_no_further_than_the_most() {
+        let mut shed = 0;
+        let mut steps = 0;
+        while let Some(next) = super::dlss_shed_next(shed) {
+            assert_eq!(next - shed, super::DLSS_SHED_STEP);
+            shed = next;
+            steps += 1;
+        }
+        assert_eq!((shed, steps), (super::DLSS_SHED_MOST, 4));
+    }
+
     /// A list of ours is found by its name, with the debug layer's note or not.
     #[cfg(feature = "diagnostics")]
     #[test]
@@ -6693,15 +6745,23 @@ impl Host {
             ));
         };
         if f.buffer.as_ref().is_none_or(|b| b.2 < total) {
-            let size = total.next_multiple_of(16 << 20);
-            f.buffer = self
-                .shared_buffer(size)
-                .map(|(buffer, data)| (buffer, data as usize, size));
+            // The old one, too small, is let go first: its memory may be what
+            // the new one needs (the last fetch on it was waited for).
+            f.buffer = None;
+            f.buffer = self.fetch_buffer(total);
         }
         let Some((buffer, data, _)) = f.buffer.clone() else {
-            fail(format_args!(
-                "no memory to fetch what shaders wrote to the card's memory ({total} bytes, the relay)"
-            ));
+            // Not the end of the run: the pieces stay as they were in title
+            // memory until a later fetch of them, and the sends so far are
+            // older than that fetch, as when there is nothing to fetch.
+            // (From foxhound fcc243a, after MiniVI 2c6762628, Androtim.)
+            crate::fetchmem::skipped("relay", total, pieces.len());
+            let after = match f.queue.is_some() {
+                true => behind,
+                false => *QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner()),
+            };
+            crate::shadow::relay_fetched(after);
+            return;
         };
         f.sent += 1;
         let ((allocator, list), fence, event, sent) =
@@ -7053,15 +7113,15 @@ impl Host {
         let mut written = vec![0usize; plan.ranges.len()];
         if !pieces.is_empty() {
             if work.fetched.as_ref().is_none_or(|f| f.2 < total) {
-                let size = total.next_multiple_of(16 << 20);
-                work.fetched = self
-                    .shared_buffer(size)
-                    .map(|(buffer, data)| (buffer, data as usize, size));
+                work.fetched = None;
+                work.fetched = self.fetch_buffer(total);
             }
             let Some((fetched, data, _)) = &work.fetched else {
-                fail(format_args!(
-                    "no memory to fetch what shaders wrote to the card's memory ({total} bytes)"
-                ));
+                // Not the end of the run: nothing is merged, and the pieces
+                // stay as they were in title memory until a later fetch.
+                // (From foxhound fcc243a, after MiniVI 2c6762628, Androtim.)
+                crate::fetchmem::skipped("card back", total, pieces.len());
+                return;
             };
             let waiting = std::time::Instant::now();
             let (allocator, list) = &work.fetch;
@@ -11526,7 +11586,25 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
     // not all mapped. Then the destination stays as it is (the kernel may
     // have written its first pages).
     if title_dst && !ask_first && !crate::texture::committed(dst, len) {
-        crate::watch::lost("a copy of the title's", dst as usize, len);
+        // By the destination's 64 KiB pages: those committed take their bytes, the rest are left
+        // as they are. Before, the whole copy was left, and a copy joined of several of the
+        // title's (`COPIES_JOINED`) lost them all for one page of one of them. (From foxhound
+        // de5ac0d, readmet3xt-lab.)
+        const PAGE: usize = 64 << 10;
+        let (mut off, mut lost_any) = (0usize, false);
+        while off < len {
+            let here = dst as usize + off;
+            let n = ((here / PAGE + 1) * PAGE - here).min(len - off);
+            if crate::texture::committed(dst.wrapping_add(off), n) {
+                read_pieces(src.wrapping_add(off), dst.wrapping_add(off), n);
+            } else {
+                lost_any = true;
+            }
+            off += n;
+        }
+        if lost_any {
+            crate::watch::lost("a copy of the title's", dst as usize, len);
+        }
         return false;
     }
     #[cfg(feature = "diagnostics")]
@@ -13509,6 +13587,8 @@ impl Host {
         }
         // (`VICTORY_VRAM_BUDGET_MB`: no more than that is taken as the budget)
         let budget = vram_budget_cap().map_or(own.Budget, |cap| own.Budget.min(cap));
+        // (Lower by what DLSS's failures took off it, never under half: [`dlss_out_of_memory`].)
+        let budget = budget.saturating_sub(DLSS_SHED.load(Ordering::Relaxed)).max(budget / 2);
         Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
     }
 
@@ -13557,6 +13637,23 @@ impl Host {
             shared[2] >> 20,
             shared[3] >> 20
         );
+    }
+
+    /// A buffer to fetch `total` bytes into ([`crate::fetchmem`]): the usual
+    /// size (16 MiB steps) while the PC has room, smaller ones under host
+    /// memory pressure or when the system turns it down, and the least once
+    /// more after a moment (the card retires what it holds meanwhile). `None`
+    /// only when not even the least fits: the caller skips the fetch. The
+    /// buffer, its mapping and its size. (From foxhound fcc243a, after MiniVI
+    /// 2c6762628, Androtim.)
+    fn fetch_buffer(&self, total: u64) -> Option<(ID3D12Resource, usize, u64)> {
+        crate::fetchmem::buffer(
+            total,
+            crate::residency::pressured(),
+            |size| self.shared_buffer(size),
+            || std::thread::sleep(std::time::Duration::from_millis(5)),
+        )
+        .map(|((buffer, data), size)| (buffer, data as usize, size))
     }
 
     /// A buffer in system memory that the CPU maps (write-back, so reading

@@ -372,6 +372,11 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 // reported shown, presents tagged with the colour without the interface;
 // and in all.
 static EVALUATED: AtomicU64 = AtomicU64::new(0);
+/// Upscalings in a row that DLSS answered "out of VRAM" (back to 0 with one that worked), and
+/// how many of them take the budget a step down (`crate::host::dlss_out_of_memory`): a
+/// second's worth at 30 fps. (From foxhound 8ac3d29, readmet3xt-lab.)
+static OUT_OF_VRAM_RUN: AtomicU64 = AtomicU64::new(0);
+const OUT_OF_VRAM_RUN_STEP: u64 = 30;
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static FORWARDED: AtomicU64 = AtomicU64::new(0);
 static FG_ON: AtomicU64 = AtomicU64::new(0);
@@ -1629,21 +1634,37 @@ fn record(
         .map(|&m| (m, optimal(&mut calls, m)))
         .collect();
     let optimal_of_mode = |m: u32| sizes.iter().find(|s| s.0 == m).and_then(|s| s.1);
-    let Some(mode) = plan::pick_mode(camera.render, output, optimal_of_mode) else {
-        // Said once, with what would work: the error below repeats every frame and names
-        // neither the cause nor the way out. (From VIctory-NVIDIA 36171a2f.)
+    let by_plugin = plan::pick_mode_by(camera.render, output, &optimal_of_mode);
+    if by_plugin.is_none() {
+        // Said once: the plugin's sizes hold no mode for this scene (a driver-side DLSS
+        // override), and DLSS's scale factors choose instead ([`plan::pick_mode`]; from
+        // foxhound bbec715, where every upscaling was refused before and the picture stayed
+        // black). With what would work, as the refusal said it before (from VIctory-NVIDIA
+        // 36171a2f).
         if let Some(fixed) = plan::one_size_for_all(&sizes) {
             let hint = plan::Mode::of_size(fixed, output).map_or_else(String::new, |m| {
                 format!(", or render the scene at that size: VICTORY_DLSS_MODE={}", m.name())
             });
             once!(
                 warn,
-                "DLSS answers {fixed:?} for every mode (optimal, smallest and largest), so the {:?} scene fits none and \
-                 nothing is upscaled. A driver-side DLSS override does this (NVIDIA App, DLSS Override - Super \
-                 Resolution): turn it off for this program{hint}",
+                "DLSS answers {fixed:?} for every mode (optimal, smallest and largest), so the {:?} scene fits none; \
+                 the mode is chosen by DLSS's scale factors. A driver-side DLSS override does this (NVIDIA App, DLSS \
+                 Override - Super Resolution): turn it off for this program{hint}",
                 camera.render
             );
+        } else {
+            let answered: Vec<(&str, Option<[u32; 2]>)> =
+                sizes.iter().map(|&(m, size)| (plan::sl_mode_name(m), size)).collect();
+            once!(
+                warn,
+                render = ?camera.render,
+                ?output,
+                ?answered,
+                "DLSS's sizes hold no mode for the scene; the mode is chosen by DLSS's scale factors"
+            );
         }
+    }
+    let Some(mode) = by_plugin.or_else(|| plan::pick_mode(camera.render, output, |_| None)) else {
         return Err(format!(
             "no DLSS mode takes a {:?} render for a {output:?} output",
             camera.render
@@ -1718,11 +1739,19 @@ fn record(
         )
     };
     if code != 0 {
+        // Out of the card's memory, a second's worth of upscalings in a row: the budget comes
+        // down a step (and again after as many more, up to the host's most).
+        if code == abi::RESULT_OUT_OF_VRAM
+            && (OUT_OF_VRAM_RUN.fetch_add(1, Relaxed) + 1).is_multiple_of(OUT_OF_VRAM_RUN_STEP)
+        {
+            crate::host::dlss_out_of_memory();
+        }
         return Err(format!(
             "slEvaluateFeature: {} ({code})",
             abi::result_name(code)
         ));
     }
+    OUT_OF_VRAM_RUN.store(0, Relaxed);
     if let Some(began) = began {
         spent(T_UPSCALE, began);
     }

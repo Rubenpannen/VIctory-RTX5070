@@ -144,8 +144,9 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
         }
     }
     // By doubles, so that the next of about this size finds it: what
-    // submissions send differs from frame to frame.
-    let size = size.max(8 << 20).next_power_of_two();
+    // submissions send differs from frame to frame. Past 256 MiB by steps of
+    // 256 MiB ([`rounded`]).
+    let size = rounded(size);
     let mapped = if on_card() { host.mapped_card_buffer(size, false) } else { None };
     let (buffer, data) = match mapped {
         Some(made) => made,
@@ -157,6 +158,16 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
         data: data as usize,
         size,
     })
+}
+
+/// The size of memory made for `size` bytes of sends: at least 8 MiB, by
+/// doubles up to 256 MiB, then by steps of 256 MiB. By doubles only, a need
+/// just over 1 GiB asked for 2 GiB, which a 16 GB PC refused. (From foxhound
+/// c06ef76, readmet3xt-lab, foxhound issue 459.)
+fn rounded(size: u64) -> u64 {
+    const STEP: u64 = 256 << 20;
+    let size = size.max(8 << 20);
+    if size <= STEP { size.next_power_of_two() } else { size.div_ceil(STEP) * STEP }
 }
 
 /// The submission has run.
@@ -335,5 +346,21 @@ impl Own {
     /// The memory, to be kept until the submission has run.
     pub(super) fn memory(self) -> Memory {
         self.memory
+    }
+}
+
+#[cfg(test)]
+mod rounded_tests {
+    use super::rounded;
+
+    /// Send memory grows by doubles to 256 MiB, then by 256 MiB. (From foxhound c06ef76.)
+    #[test]
+    fn send_memory_grows_by_steps_past_256_mib() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(rounded(0), 8 * MIB);
+        assert_eq!(rounded(9 * MIB), 16 * MIB);
+        assert_eq!(rounded(256 * MIB), 256 * MIB);
+        assert_eq!(rounded(257 * MIB), 512 * MIB);
+        assert_eq!(rounded(1025 * MIB), 1280 * MIB);
     }
 }

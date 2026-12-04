@@ -1149,19 +1149,26 @@ pub(crate) fn begun_before(texture: &ID3D12Resource) -> Option<u64> {
     unseen.get(&raw).copied().filter(|&begun| begun > finished)
 }
 
-/// Makes `texture` give `piece` back when the last reference to it goes.
-fn give_back_with(texture: &ID3D12Resource, piece: Piece, small: u64) {
+/// Makes `texture` give `piece` back when the last reference to it goes: the texture, or
+/// `None` where it cannot take that callback. Such a texture is let go before it is published,
+/// and its piece returns to the pool; before, the piece stayed taken for good. (From foxhound
+/// 78f5ba6, hatefulpineapple, foxhound PR 382.)
+fn give_back_with(texture: ID3D12Resource, piece: Piece, small: u64) -> Option<ID3D12Resource> {
     let made = Box::into_raw(Box::new(Reclaim { methods: &RECLAIM.0, references: AtomicU32::new(1), piece, small }));
-    // SAFETY: a COM object of ours with one reference, which this takes and
-    // drops at the end; the texture takes its own.
-    unsafe {
-        let object = IUnknown::from_raw(made.cast());
-        if texture.SetPrivateDataInterface(&KEY, &object).is_err() {
-            // Never given back: the piece stays taken, nothing is reused
-            // under a texture that may be alive.
-            std::mem::forget(object);
-        }
+    // SAFETY: a COM object of ours with one reference, which this takes.
+    let object = unsafe { IUnknown::from_raw(made.cast()) };
+    // SAFETY: both objects are live; on success the texture takes a reference.
+    if let Err(error) = unsafe { texture.SetPrivateDataInterface(&KEY, &object) } {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            tracing::warn!(%error, "a texture in a block could not take its give-back; let go, its piece back in the pool")
+        });
+        // Not published or used yet: gone before the callback, whose last reference gives the
+        // piece back.
+        drop(texture);
+        return None;
     }
+    Some(texture)
 }
 
 /// A texture of `desc` (no target, depth or unordered access) in a block;
@@ -1240,7 +1247,7 @@ pub(crate) unsafe fn texture(
     match (result, made) {
         (Ok(()), Some(made)) => {
             counted(piece, small, true);
-            give_back_with(&made, piece, small);
+            let made = give_back_with(made, piece, small)?;
             made_now(&made);
             #[cfg(feature = "diagnostics")]
             {

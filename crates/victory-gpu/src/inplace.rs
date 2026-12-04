@@ -314,6 +314,10 @@ pub fn title_memory_section(section: usize, bytes: u64, committed: bool) {
 pub fn title_memory_section_gone(section: usize) {
     let whole = {
         let mut v = views_mut();
+        // Its size goes with it: a handle made again names another section, and was answered
+        // with the old one's size. (From foxhound f615085, readmet3xt-lab, after foxhound
+        // PR 382.)
+        v.sections.retain(|s| s.0 != section);
         let at = v.whole.iter().position(|w| w.0 == section);
         at.map(|i| v.whole.swap_remove(i).1)
     };

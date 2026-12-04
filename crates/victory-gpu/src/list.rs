@@ -1145,6 +1145,8 @@ extern "system" fn copy_texture_region(
         let mut from = src;
         // Both sides are the same subresource of one host texture (set below).
         let mut same = false;
+        // The source texture of a texture to texture copy, for [`bc_across`].
+        let mut source_texture = None;
         let _upload; // keeps the source alive while this call records it
         #[cfg(feature = "diagnostics")]
         let mut read = None;
@@ -1181,6 +1183,7 @@ extern "system" fn copy_texture_region(
             let Some(texture) = crate::resource::host_resource(src.resource) else {
                 return;
             };
+            source_texture = Some(texture.clone());
             // The same subresource of one host texture on both sides (two
             // title textures over one memory): not a copy the host allows.
             // The states and the copy are left out below; the rest is
@@ -1276,6 +1279,13 @@ extern "system" fn copy_texture_region(
         }
         const _: () =
             assert!(size_of::<CopyLocation>() == size_of::<D3D12_TEXTURE_COPY_LOCATION>());
+        // Block-compressed formats of two families (BC3 into BC7): through a buffer of ours.
+        if let Some((buffer, region)) =
+            source_texture.as_ref().and_then(|source| bc_across(list, source, &from, to, host_box))
+        {
+            bc_from_buffer(list, &buffer, &region, to, &to_location, x, y, z);
+            return;
+        }
         // SAFETY: an open list; both locations in the host's layout, naming
         // live resources; the box is the title's (same layout).
         unsafe {
@@ -1291,6 +1301,166 @@ extern "system" fn copy_texture_region(
     }
     #[cfg(not(windows))]
     let _ = (this, dst, x, y, z, src, source_box);
+}
+
+/// A block-compressed format's family and the bytes of its 4x4 block (DXGI's numbers): BC1 to
+/// BC7, each with its typeless, UNORM (or SNORM, UF16, SF16) and sRGB forms.
+fn bc_family(format: u32) -> Option<(u32, u64)> {
+    Some(match format {
+        70..=72 => (1, 8),
+        73..=75 => (2, 16),
+        76..=78 => (3, 16),
+        79..=81 => (4, 8),
+        82..=84 => (5, 16),
+        94..=96 => (6, 16),
+        97..=99 => (7, 16),
+        _ => return None,
+    })
+}
+
+/// A texture to texture copy between block-compressed formats of two families with blocks of
+/// one size (the title copies BC3 into BC7 for its atlases): the console copies the blocks'
+/// bytes, and Direct3D 12 refuses the copy, which makes the whole list fail to close (the
+/// device is lost; the debug layer names CopyTextureRegion, BC3_TYPELESS to BC7_TYPELESS). The
+/// source's region is copied into a buffer of ours here, laid out in the source's format;
+/// [`bc_from_buffer`] copies it into the destination laid out in the destination's: the same
+/// bytes. `None`: the formats need no such thing, or no buffer could be had (the copy as
+/// before). The region's width, height and depth, the footprint's width and height and its
+/// row pitch come back with the buffer. (From sixmoon 9d93be8, srmoon.)
+#[cfg(windows)]
+fn bc_across(
+    list: &crate::host::HostList,
+    source: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    from: &CopyLocation,
+    to: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    host_box: Option<*const windows::Win32::Graphics::Direct3D12::D3D12_BOX>,
+) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, [u32; 6])> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    // SAFETY: live resources.
+    let (s, d) = unsafe { (source.GetDesc(), to.GetDesc()) };
+    let ((sf, block), (df, dblock)) = (bc_family(s.Format.0 as u32)?, bc_family(d.Format.0 as u32)?);
+    if sf == df || block != dblock {
+        return None;
+    }
+    // The region: the box, or the whole subresource.
+    let region = match host_box {
+        Some(b) => {
+            // SAFETY: the title's box, in the host's layout.
+            let b = unsafe { *b };
+            [b.left, b.top, b.front, b.right, b.bottom, b.back]
+        }
+        None => {
+            let levels = u32::from(s.MipLevels.max(1));
+            let level = (from.footprint.offset as u32) % levels;
+            let depth = if s.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+                (u32::from(s.DepthOrArraySize) >> level).max(1)
+            } else {
+                1
+            };
+            [0, 0, 0, ((s.Width >> level) as u32).max(1), (s.Height >> level).max(1), depth]
+        }
+    };
+    let width = region[3].checked_sub(region[0])?;
+    let height = region[4].checked_sub(region[1])?;
+    let depth = region[5].checked_sub(region[2])?;
+    if width == 0 || height == 0 || depth == 0 {
+        return None;
+    }
+    let (blocks_w, blocks_h) = (width.div_ceil(4), height.div_ceil(4));
+    let row_pitch = (u64::from(blocks_w) * block).next_multiple_of(256) as u32;
+    let bytes = u64::from(row_pitch) * u64::from(blocks_h) * u64::from(depth);
+    let host = crate::host::host()?;
+    let buffer = list.between(host, bytes)?;
+    let into = D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: a borrowed pointer; the location never releases it.
+        pResource: unsafe { std::mem::transmute_copy(&buffer) },
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: s.Format,
+                    Width: blocks_w * 4,
+                    Height: blocks_h * 4,
+                    Depth: depth,
+                    RowPitch: row_pitch,
+                },
+            },
+        },
+    };
+    let area = D3D12_BOX {
+        left: region[0],
+        top: region[1],
+        front: region[2],
+        right: region[3],
+        bottom: region[4],
+        back: region[5],
+    };
+    // SAFETY: an open list; the source is in the copy source state, the buffer is ours (in the
+    // common state, promoted to a copy's destination) and as long as the footprint; the box
+    // lies in the subresource.
+    unsafe {
+        list.list.CopyTextureRegion(&into, 0, 0, 0, (&raw const *from).cast(), Some(&area));
+        list.list.ResourceBarrier(&[crate::host::transition(
+            &buffer,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+        )]);
+    }
+    static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
+        tracing::info!(
+            from = s.Format.0,
+            to = d.Format.0,
+            width,
+            height,
+            "a copy between block-compressed formats of two families goes through a buffer (the card refuses it direct)"
+        );
+    }
+    Some((buffer, [width, height, depth, blocks_w * 4, blocks_h * 4, row_pitch]))
+}
+
+/// [`bc_across`]'s buffer into `target` at `location` (`x`, `y`, `z`), laid out in the target's
+/// own format: the region's blocks as the source held them. The box is the footprint's whole
+/// blocks: a box of block-compressed data that does not end at the edge of what it is copied
+/// out of ends on a block. (From sixmoon 9d93be8, srmoon, whose box was the region's own size.)
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn bc_from_buffer(
+    list: &crate::host::HostList,
+    buffer: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    region: &[u32; 6],
+    target: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    location: &CopyLocation,
+    x: u32,
+    y: u32,
+    z: u32,
+) {
+    use windows::Win32::Graphics::Direct3D12::*;
+    let [_, _, depth, foot_w, foot_h, row_pitch] = *region;
+    // SAFETY: a live resource.
+    let format = unsafe { target.GetDesc() }.Format;
+    let from = D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: a borrowed pointer; the location never releases it.
+        pResource: unsafe { std::mem::transmute_copy(buffer) },
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: format,
+                    Width: foot_w,
+                    Height: foot_h,
+                    Depth: depth,
+                    RowPitch: row_pitch,
+                },
+            },
+        },
+    };
+    let area = D3D12_BOX { left: 0, top: 0, front: 0, right: foot_w, bottom: foot_h, back: depth };
+    // SAFETY: an open list; the buffer is in the copy source state, the target in the copy
+    // destination state; the location names the target's subresource.
+    unsafe { list.list.CopyTextureRegion((&raw const *location).cast(), x, y, z, &from, Some(&area)) };
 }
 
 /// Records a texture to buffer copy (a read back) of [`copy_texture_region`]
@@ -2578,5 +2748,29 @@ mod tests {
         for object in [buffer, list, allocator] {
             assert_eq!(release(object), 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod bc_copy_tests {
+    use super::bc_family;
+
+    /// Every BC format is known with its family and block size, and two families with blocks of
+    /// one size (BC3 and BC7, the title's copy) are told apart. (After sixmoon 9d93be8, srmoon.)
+    #[test]
+    fn block_compressed_families() {
+        // BC1_TYPELESS .. BC1_UNORM_SRGB: 8-byte blocks.
+        assert!((70..=72).all(|f| bc_family(f) == Some((1, 8))));
+        // BC3 (77, UNORM) and BC7 (98, UNORM): 16-byte blocks of two families.
+        let (bc3, bc7) = (bc_family(77).unwrap(), bc_family(98).unwrap());
+        assert_eq!((bc3.1, bc7.1), (16, 16));
+        assert_ne!(bc3.0, bc7.0);
+        // BC4 and BC5 (8 and 16 bytes), BC6H.
+        assert_eq!(bc_family(80), Some((4, 8)));
+        assert_eq!(bc_family(83), Some((5, 16)));
+        assert_eq!(bc_family(95), Some((6, 16)));
+        // Neither R8G8B8A8_UNORM (28) nor B5G6R5 (85) is block-compressed.
+        assert_eq!(bc_family(28), None);
+        assert_eq!(bc_family(85), None);
     }
 }
