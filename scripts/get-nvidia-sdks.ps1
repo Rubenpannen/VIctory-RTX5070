@@ -1,52 +1,21 @@
-# Fetches the NVIDIA files DLSS and DLSS frame generation need (about 70 MB) from NVIDIA's own GitHub
-# (NVIDIA-RTX/Streamline's release) into <data_dir>\nvidia-sdk\Streamline\bin\x64, where victory looks
-# for them unless VICTORY_STREAMLINE_DIR names another folder (docs/dlss.md). data_dir is
-# VICTORY_DATA_DIR, else data_dir of victory.toml (or of the file VICTORY_CONFIG names), else
-# %LOCALAPPDATA%\victory\data, as victory and scripts\play.ps1 take it.
-# They are NVIDIA's, under NVIDIA's licences (saved beside them: read them); this repository does not and
-# may not carry them, so they are kept outside it. Nothing of NVIDIA's is needed to build: the files are
-# loaded when the title runs, after a check that NVIDIA signed each of them.
-#   scripts\get-nvidia-sdks.ps1 [-To <folder>] [-StreamlineTag v2.14.16]
-# (From VIctory-NVIDIA 22c6be2, trustno1-coder, with the folder moved out of the repository.)
+# Fetches the NVIDIA files DLSS and DLSS frame generation need (about 70 MB) from NVIDIA's own GitHub into
+# nvidia-sdk\Streamline\bin\x64 here (git-ignored), where scripts\build-darner.ps1 looks for them. They are
+# NVIDIA's, under NVIDIA's licences (saved beside them: read them); this repository does not and may not carry
+# them, so each person gets them from NVIDIA directly. Get-NVIDIA-DLSS.cmd in the repository's folder runs this.
+# Nothing of NVIDIA's is needed to build the layer: the files are loaded when the game runs.
 param(
     [string]$StreamlineTag = 'v2.14.16',
-    # Another folder for them than <data_dir>\nvidia-sdk (then give it as VICTORY_STREAMLINE_DIR, ending
-    # in Streamline\bin\x64).
-    [string]$To = ''
+    # Another folder for them than nvidia-sdk here (`darner get-dlss` names one under %LOCALAPPDATA%\darner).
+    [string]$To = '',
+    # Skip the signature check below (only if NVIDIA's files fail it for a reason you have looked into).
+    [switch]$SkipSignatureCheck
 )
-$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest's progress bar makes it many times slower
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-if ($To) {
-    $sdk = $To
-} else {
-    # As scripts\play.ps1 finds it: VICTORY_DATA_DIR, else data_dir of victory.toml (or of the file
-    # VICTORY_CONFIG names), else %LOCALAPPDATA%\victory\data; a relative one counts from the
-    # repository's folder, where play.ps1 runs victory.
-    $data = $env:VICTORY_DATA_DIR
-    if (-not $data) {
-        $toml = if ($env:VICTORY_CONFIG) { $env:VICTORY_CONFIG } else { 'victory.toml' }
-        if (-not [System.IO.Path]::IsPathRooted($toml)) { $toml = Join-Path $root $toml }
-        if (Test-Path $toml) {
-            $line = Select-String -Path $toml -Pattern '^\s*data_dir\s*=\s*[''"](.+)[''"]' | Select-Object -First 1
-            if ($line) { $data = $line.Matches[0].Groups[1].Value }
-        }
-    }
-    if (-not $data) { $data = Join-Path $env:LOCALAPPDATA 'victory\data' }
-    if (-not [System.IO.Path]::IsPathRooted($data)) { $data = Join-Path $root $data }
-    $sdk = Join-Path $data 'nvidia-sdk'
-}
-# (GetFullPath counts a relative path from the process's folder, not from where this window is.)
-if (-not [System.IO.Path]::IsPathRooted($sdk)) { $sdk = Join-Path (Get-Location).Path $sdk }
-$sdk = [System.IO.Path]::GetFullPath($sdk)
-if ($sdk.StartsWith($root.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-    Write-Host "NVIDIA's files may not be inside this repository : not $sdk."
-    exit 1
-}
+$sdk = if ($To) { $To } else { Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..')).Path 'nvidia-sdk' }
 $sl = Join-Path $sdk 'Streamline'
 $bin = Join-Path $sl 'bin\x64'
-# What is loaded when the title runs: Streamline's interposer and plugins, DLSS and the frame generation model.
+# What is loaded when the game runs: Streamline's interposer and plugins, DLSS and the frame generation model.
 $dlls = 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll', 'nvngx_dlss.dll', 'nvngx_dlssg.dll'
 
 # One file from a URL, with curl's progress line where Windows has curl (it has since Windows 10 1803).
@@ -57,7 +26,7 @@ function Get-File([string]$Url, [string]$To) {
         & curl.exe --location --fail --silent --show-error --progress-bar --output $part $Url
         if ($LASTEXITCODE -ne 0) { Remove-Item $part -ErrorAction SilentlyContinue; throw "could not get $Url" }
     } else {
-        Invoke-WebRequest -Uri $Url -OutFile $part -UseBasicParsing
+        Invoke-WebRequest -Uri $Url -OutFile $part -UseBasicParsing -ErrorAction Stop
     }
     Move-Item $part $To -Force
 }
@@ -132,11 +101,29 @@ function Get-FromZip([string]$Url, [string]$Want, [string]$Into) {
     $got
 }
 
-Write-Host "NVIDIA Streamline $StreamlineTag with DLSS and frame generation, from github.com/NVIDIA-RTX/Streamline (about 70 MB),"
-Write-Host "into $($bin):"
+# These DLLs are loaded into the game's process, so each one must carry a valid Authenticode signature
+# from NVIDIA before it is kept. A file that fails is deleted, so a bad download is never used by accident.
+function Assert-NvidiaSigned([string[]]$Names) {
+    if ($SkipSignatureCheck) { Write-Host '  signature check skipped (-SkipSignatureCheck)'; return }
+    $bad = @()
+    foreach ($n in $Names) {
+        $f = Join-Path $bin $n
+        if (-not (Test-Path $f)) { continue }
+        $sig = Get-AuthenticodeSignature -FilePath $f
+        $who = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+        if ($sig.Status -ne 'Valid' -or $who -notmatch 'NVIDIA') {
+            $bad += "$n ($($sig.Status)$(if ($who) { ', ' + $who }))"
+            Remove-Item $f -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($bad) { throw "Not signed by NVIDIA, removed: $($bad -join '; '). Run again, or see -SkipSignatureCheck." }
+    Write-Host '  signatures: all valid, signed by NVIDIA'
+}
+
+Write-Host "NVIDIA Streamline $StreamlineTag with DLSS and frame generation, from github.com/NVIDIA-RTX/Streamline (about 70 MB):"
 $missing = @($dlls | Where-Object { -not (Test-Path (Join-Path $bin $_)) })
 if (-not $missing) {
-    Write-Host '  all there already'
+    Write-Host "  all there already: $bin"
 } else {
     $url = "https://github.com/NVIDIA-RTX/Streamline/releases/download/$StreamlineTag/streamline-sdk-$StreamlineTag.zip"
     $names = ($dlls | ForEach-Object { [regex]::Escape($_) }) -join '|'
@@ -149,7 +136,7 @@ if (-not $missing) {
         $zip = Join-Path $sdk "streamline-sdk-$StreamlineTag.zip"
         Get-File $url $zip
         $into = Join-Path $sdk 'streamline-unpacked'
-        Expand-Archive -Path $zip -DestinationPath $into -Force
+        Expand-Archive -Path $zip -DestinationPath $into -Force -ErrorAction Stop
         $found = Get-ChildItem $into -Recurse -Filter 'sl.interposer.dll' |
             Where-Object { $_.FullName -match '\\bin\\x64\\sl\.interposer\.dll$' -and $_.FullName -notmatch '\\development\\' } |
             Select-Object -First 1
@@ -164,9 +151,9 @@ if (-not $missing) {
         Remove-Item $zip -Force
     }
 }
+Assert-NvidiaSigned $dlls
 $still = @($dlls | Where-Object { -not (Test-Path (Join-Path $bin $_)) })
 if ($still) { throw "Not there after all: $($still -join ', ')" }
 Write-Host "  licences: $(Join-Path $sl 'license.txt') (Streamline) and the *.license.txt files in $bin (DLSS, Reflex)"
 Write-Host ''
-if ($To) { Write-Host "Done. Give VICTORY_STREAMLINE_DIR=$bin when running." }
-else { Write-Host 'Done. victory finds them from the next start; check with: target\diag\victory.exe upscaler-check' }
+Write-Host 'Done. They are used from the next start.'

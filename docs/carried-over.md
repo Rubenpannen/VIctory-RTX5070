@@ -1,0 +1,200 @@
+# What is carried over onto Darner, and what is not
+
+This repo's tree before the re-base is at the `before-darner` tag; Darner is at `75441c1b5`.
+The rule: no second solution. Where Darner has a counterpart for something of ours, ours is not
+ported beside it; what ours handles that Darner's does not goes into Darner's own code, under
+Darner's names.
+
+The verdicts below come from reading both trees on 2026-12-05. Nothing was built or run for them.
+"Checked" means I read the place in Darner myself after the first reading; the rest is one
+reading and is to be confirmed at the code when the change is made.
+
+## Fixes of ours that Darner lacks
+
+"Darner's bug" is yes where Darner's own behaviour is wrong, so the fix is worth sending
+upstream; no where ours is an improvement only. Ordered by how likely it is to be seen in play.
+
+| # | Fix | Our commit | Where it goes in Darner | Without it | Darner's bug |
+|---|---|---|---|---|---|
+| 1 | An image descriptor tells a null view from a bound one | 1413c9252 | `darner-shader` `emit/descriptor_data.rs`, image arm | A bound texture 1, 5, 9... texels wide reads as no texture; a null view reads as 65,536 wide | yes |
+| 2 | Typed buffer stores of 1 to 3 channels, at an offset, and `_d16_hi` | 1413c9252, 2d63748ff | `darner-shader` `emit/lower.rs`, buffer store arm | Such programs are refused and their draws and dispatches dropped | yes |
+| 3 | Reflections on eyes and window panes held to a multiple of the light around | 059c037df | `darner-gpu` `ambient.rs` `role()`, and a pass behind the two temporal resolves | Without ray tracing, eyes and glass show the open sky indoors (Darner's own way, `DARNER_AMBIENT_SPECULAR`, is off unless set) | yes |
+| 4 | The phone camera's photo is copied back into title memory | 2bb5d34ab, 903b6b616 | `darner-gpu` `texback.rs` `kinds()` and `wanted()` | Gallery photos are saved black (not seen in play yet) | yes |
+| 5 | A constant buffer view not on 256 bytes, in heap and table slots | 666217794 | `darner-gpu` `descriptor/host.rs` `make_twinned` | Shaders read zeros. `DARNER_CBV_ALIGN=1` in the launcher aligns the title's pool, so only the cases left are hit | yes |
+| 6 | A killed lane goes on with its live quad (`s_wqm`): glass sparkle | e982674b7 | `darner-shader` `structure.rs`, where `scc_lane` is set | The lane leaves alone while its quad goes on. Partly hidden there by the guarded quad read and the NaN clamp | yes |
+| 7 | The title's `VirtualProtect` goes through the write watch (checked) | 341027317, 2d63748ff, cf7882cdf | `darner-hle` `modules/xmem.rs` `title_virtual_protect`, with a counterpart in `darner-gpu` `watch.rs` | A protection change reopens a guarded block unseen: the block stays clean in the books and the card reads old data | yes |
+| 8 | The prelude upload check counts only writes of lists already submitted | 3df37b5ea | `darner-gpu` `texture.rs` `PreludeUpload::finish_refresh` | A list that uploads a texture and then copies part into it loses its upload. Order of calls not confirmed | yes, if confirmed |
+| 9 | A size query past the last level reads 0 | 5ddac485d | `darner-shader` `emit/lower.rs`, image op 72 | Undefined on the host, 0 on the console | yes |
+| 10 | The water's tiled light kept, without the dark blocks (`WATER_ALL_WRITE`) | a30d56861 | beside `darner-shader` `emit/water_tile_append.rs` | Darner leaves both programs out (`water_light_left_out`): no blocks, but no depth light either | no |
+| 11 | A copy done on the card at its place puts the buffers back in the common state | 40f904bfc | `darner-gpu` `host/place.rs` `place_copy`, `place_source` | Buffers stay in COPY_DEST or COPY_SOURCE. Mostly harmless on NVIDIA | yes, low |
+| 12 | An atomic add of a negated value is a compare-exchange loop too | 1413c9252 | `darner-shader` `emit/lower.rs`, LDS atomic arm | NVIDIA refuses the pipeline; its dispatch is dropped. Whether the title has such a program is not known | yes, latent |
+| 13 | `rdpru` patched to `rdtsc; nop` at its first fault | eabb04333, 2d63748ff | `darner-loader` `console_insn.rs` `emulate` | Speed only, and only on a CPU without `rdpru`; this PC's has it | no |
+| 14 | Stub room taken only once the jump is stored; at most 32 `clzero` regions | cf7882cdf, 3df37b5ea | `darner-loader` `console_insn.rs` `put_stub`, `patch_clzero`, `near()` | A patch that loses a race leaks its stub room | no |
+| 15 | A skipped region that holds only a mask OR is dropped | fb076ed65 | `darner-shader` `ir.rs` `without_skips` | The skip is kept: slower, not wrong | no |
+| 16 | `v_mad`/`v_mac_legacy` fused with flushed sources; `v_cvt_{u,i}16_f16` tests NaN by its bits | fb076ed65 | `darner-shader` `emit/lower.rs` | Rounding differs slightly | no |
+| 17 | The DXIL validator: newest SDK by number, an empty value ignored | 09fde4f71 | `darner-shader` `emit/validator.rs` `default_path` | An empty `DARNER_DXIL` is not ignored | no |
+
+Two corrections to what was said before this reading:
+
+- **`v_cmpx` is not a bug in Darner** (checked). Its decoder keeps the destination field, but
+  `ir.rs` and every later stage treat a compare into EXEC as writing nothing else. Nothing to
+  port, nothing to send.
+- `VICTORY_MASKED_PATCH` has nothing to do with `rdpru`: it is a card-copy page patch, off here.
+
+## Fixes of ours that Darner has
+
+Read in Darner's code: the decode of an emulated instruction from bytes read once; the pipeline
+put off for want of memory waking its waiters and being retried; the replay dropping the
+not-resident heap flag; beaches shaded black (a mesh record runs as (n,1,1)); the ocean's height
+map; the interface below 4K (another way: `native_1440p.rs`); atomic subtraction as a loop on
+any card; the BC7 dictionary and rotation; the pipeline cache's rename race; the gray stand-ins
+and read-back box. Three it has behind a switch that is off: early depth for glass
+(`DARNER_EARLY_DEPTH`, which its launcher sets), the green probe specks
+(`DARNER_AMBIENT_CHROMA_SCRUB`), the SSE4a patch (`DARNER_PATCH_SSE4A`, off on purpose).
+
+Taken as present from where they came from (foxhound and VIctory-NVIDIA), not read one by one:
+the memory, DLSS and keep-awake fixes of 1f6358fca, b48e98b39, eabb04333, 341027317, fdf10682c,
+fa2066810, 40561f85f, 69f51443e, 967affeaf and 302d8e512.
+
+## Not decided yet
+
+About eleven fixes could not be placed by reading: the rest of 5ddac485d (a queue used after it
+was freed, the compare's wrap, half views for face mouths, the texture retry, integer typed
+views, target format variants), painted textures, the flip requeue, integer null views,
+`plane_before_draw`, and the texture pass's order (fbf03aa5e). The wave64-on-32 forms cannot be
+compared by reading at all: Darner has its own machinery, and the baseline runs decide.
+
+## Our switches
+
+One line for each of the 127 names only this repo's tree read, without their old `VICTORY_`
+prefix, by what becomes of them. Paths are in Darner's tree. A `?` marks a verdict the reading
+could not confirm in code.
+
+### Tier 1: carried over as additions (6)
+
+| Switch | Nearest thing in Darner | What ours adds |
+|---|---|---|
+| `DRAW_STATS` | `cardmeter.rs`, `DARNER_CARD_METER_PIXELS` (per pipeline, summed) | A line per indirect draw, picked by name, with its arguments and mesh counts |
+| `TEXTURE_MISS` | `popwatch.rs`, the slot warnings in `draw.rs` | The file of textures shown late or not at all |
+| `MARK_KEY` | `capture.rs` (F9 captures a frame) | A numbered mark in the log. F7 is Darner's hard texture flush, so the mark takes another key |
+| `MEMDIFF` | none | The whole tool. F8 and F9 are taken in Darner, so it takes other keys |
+| `PIX` | `marks.rs`, `DARNER_COPY_MARKS` (events around copies only) | Loading the PIX capturer, a capture at a mark, markers per pipeline |
+| `STALL_STACKS` | `stall.rs` (CPU per thread, no stacks) and the walker in `darner-loader` `stacks.rs` (on a timer) | A stall-triggered caller of Darner's own walker, repeated, busiest thread first |
+
+### Tier 2: carried over behind a switch, off (8)
+
+| Switch | Nearest thing in Darner | What is carried |
+|---|---|---|
+| `TEXTURE_STORE` | none | The store of texture levels on disk |
+| `BLOCK_DRAIN` | `resource.rs` sparse-block compaction (`DARNER_COMPACT_SPARSE`, on) and the texture park | Only what ours does besides: copies that slots still show are made again in another block |
+| `CARD_ROOM_FOR_TARGETS_AFTER_MB` | `resource.rs` `targets_room_kept`: any 64 MiB of growth brings the whole reserve back | The settled record and the 512 MiB threshold, as a case of Darner's rule |
+| `CARD_ROOM_FOR_TARGETS_MADE_MB` | the same; "made" is fixed at a quarter of the reserve | The level as a setting |
+| `WATER_ALL_WRITE` | `pipeline/make.rs` `water_light_left_out` (both programs dropped unless `DARNER_WATER_LIGHT=1`), folded first when run | Only if the baseline shows blocks with the light on |
+| `INT_NATIVE` | `emit/lower.rs`: compare and select, shifts | The DXIL integer min, max and bit-field operations |
+| `D16_BITS` | `emit/lower.rs`, a marked shortcut | d16 loads through integer views keep their 16 bits |
+| `TYPED_STORE_BASE` | `emit/lower.rs` drops the offset unguarded | The guard, with fix 2 above (partial typed stores) |
+
+### Darner has it: nothing to do (43)
+
+| Switch | Where in Darner |
+|---|---|
+| `AHEAD_PRESSURE` | `ahead.rs`, always on |
+| `ALLOCATOR_RENEW` | `host.rs` `DARNER_ALLOCATOR_TRIM` (by age; the launcher sets it). Ours renewed by call count |
+| `ATOMIC_SUB_LOOP` | `emit/lower/memory.rs` `lds_sub`, on every card. The negated add is fix 12 above |
+| `BATCH_POOL`, `BETWEEN_POOL` | `host.rs` batch spares, `host/uav_pool.rs` |
+| `CARD_ROOM_FOR_TARGETS_BY_PEAK` | `resource.rs` `targets_kept_from_peak`, Darner's default |
+| `CARD_WINDOW_IDLE_MS` | `shadow.rs` `DARNER_CARD_WINDOWS_IDLE_MS` |
+| `D3D12_ADAPTER` | `DARNER_ADAPTER`, and the F1 menu |
+| `EXACT_POOL` | `shadow.rs` `ExactStore`, `DARNER_EXACT_POOL_MB` |
+| `FRAMEGEN_ROOM_MB` | `resource.rs` `DARNER_FRAMEGEN_ROOM_RESERVE` (a share, not megabytes) |
+| `HIDE_CURSOR` | `lifecycle.rs`, always |
+| `LANE_CORE` | `cores.rs` `DARNER_SUBMIT_CORE` |
+| `LIBRARY_REBUILD` | `pipeline/library.rs`, at exit past `DARNER_LIBRARY_KEEP_MB` |
+| `NAN_GUARD` | `emit/lower.rs` `clamp_hdr_value` (`DARNER_HDR_CLAMP`, on) |
+| `NEUTRAL_ALPHA` | `descriptor/host.rs` `make_neutral`, the same value |
+| `PAIR_CHEAP`, `PAIR_LDS_ORDER`, `PAIR_REGIONS` | `emit/lower.rs`, `emit/lower/analysis.rs`, always |
+| `PATCH_CLWB` | `darner-loader` `console_insn.rs`, always |
+| `PIPELINE_HURRY` | `pipeline/make.rs` `DARNER_PIPELINE_WAITED_FIRST` (on) |
+| `PIPELINE_WAIT_ONCE` | `pipeline/make.rs` `DARNER_PIPELINE_WAIT_ONCE_MS` (off unless set) |
+| `PLANES` | `compose.rs`, always |
+| `POOL_GROW_UNLOCKED`, `POOL_RECLAIM` | `pool.rs` |
+| `PRELUDE_AWAY` | `host.rs` `DARNER_ASYNC_PRELUDES` (on) |
+| `RELEASE_THREAD` | `host.rs`, the `darner-bury` thread |
+| `RESIDENCY`, `RESIDENCY_LIMITED` | `residency.rs`, always on |
+| `RT_LEAVE_OUT` | `pipeline/make.rs` `left_out` |
+| `SHADER_FRESH`, `SHADER_KEY` | the cache key is a hash of the translator's source |
+| `SNAPSHOT_POOL_MB` | `shadow.rs` `SnapshotPool::sweep` |
+| `SPILL_STRICT` | `darner-shader` `resource.rs`, always |
+| `SWEEP_PER_HEAP` | `draw.rs` `heap_buffers` |
+| `UNDER_FUSED` | `shadow.rs`, AVX2 |
+| `UNMAPPED_GO` | `resource.rs` `DARNER_SWEEP_UNMAPPED` (on, 6 s) |
+| `UPLOAD_POOL` | `host.rs` `DARNER_UPLOAD_POOL_MB` |
+| `UP_QUEUE` | `host/upq.rs` `DARNER_UPLOAD_QUEUE` (off) |
+| `VIEWS_SPLIT` `?` | `descriptor.rs`, the shapes on a lock of their own |
+| `WATERFALL_SHAPE` | `darner-shader` `resource.rs`, always tried |
+| `WATER_TILE_APPEND` | `emit/water_tile_append.rs`, always on 32-lane hosts |
+| `WAVE_WIDE_VOLUMETRIC` | `emit/mod.rs` `wide_by_default` |
+| `XMA_REFILL` | `darner-hle` `modules/audio.rs` |
+
+### Left at the tag: Darner does it another way (29)
+
+| Switch | Darner's way |
+|---|---|
+| `PORT_DESCRIPTORS`, `_CHECK`, `_EVERY`, `_TRACE` | `heap_hooks.rs` (`DARNER_HEAP_HOOKS`, off): the heap kept read-only, unhooked writes fault |
+| `OUTPUT`, `RENDER_SCALE`, `UPSCALER`, `FFX_SCALE` | `apps/darner/src/native_1440p.rs` and `run.rs` (`DARNER_DLSS_MODE`, the native sizes) |
+| `XMEM_USED` | `xmem.rs` `DARNER_TITLE_MEMORY=own` |
+| `WATER_LOCAL`, `WATER_LOCAL_PLAIN`, `SUBMERGED_LOOPS` `?` | The order of forms in `emit/mod.rs`, with folding |
+| `HOST_FLOAT` | `emit/cost.rs`: `DARNER_MED3_CLAMP` and `DARNER_MINMAX_NONZERO` (on) |
+| `TWIN_EXACT` | `descriptor/host/viewstart.rs`, `DARNER_VIEW_START_REMAINDER` |
+| `AMBIENT_REFLECT` `?` | `ambient.rs` `DARNER_AMBIENT_SPECULAR`. The cap itself is fix 3 above |
+| `ASK_NORESET` | `askfast.rs` `DARNER_ASK_FAST` (off) |
+| `CALL_PARTS` | `copystat.rs` `DARNER_CALL_STATS` |
+| `LOCK_TRIM` | `watch.rs` `title_memory_written` returns before the lock on the common path |
+| `MESH_LAUNCH` | `indirect/batch.rs`, `indirect/merge.rs` |
+| `RECHECK_LIVELY`, `SLOT_GUARD`, `WATCH_PAINTABLE` | `draw.rs` `DARNER_RECHECK_SOON` (on), `DARNER_PAINTED_EVERY` |
+| `ROOT_WINDOW_MB`, `ROOT_REACH_MS` | `shadow.rs` `DARNER_WINDOW_REACH_KB`; the second has nothing to attach to |
+| `TEXBACK_ASYNC` | `texback.rs`, on the landing thread |
+| `TEXTURE_TURN_MAX` | `texture.rs`, fixed turns with `DARNER_TEXTURE_HOT` |
+| `THIN_VIEWS` | `descriptor.rs` `with_view_at`, lockless by generation |
+| `WAVE_DUMP` | Nothing to dump: the analysis it prints is not in Darner |
+| `X` | Not a switch: a name in the old `xtask` test |
+
+### No counterpart, and it was on here: decided by a run (18)
+
+These are behaviour the old tree had in every run and Darner lacks. None is carried unless a run
+shows the difference. Two are faults in Darner worth sending upstream whatever is decided.
+
+| Switch | What Darner does | Darner's bug |
+|---|---|---|
+| `EARLY_KEEP_RUNS` | `pipeline/library.rs`: the early-start list is the union of every run and only grows, to 100,000 | yes: starts get slower with each run |
+| `WARM_BAD_SKIP` | `warm-bad.txt` is read by `darner warm` only, never in play | yes: a pipeline the compiler hangs on can hold a worker for good |
+| `AMBIENT_SETTLE` | The light estimate follows by a fixed share a frame, so its speed depends on the frame rate | no |
+| `BUFFER_COPY_UNLOCKED` | `shadow.rs` `lookup_buffer` makes the copy under the table's write lock | no |
+| `FAIR_DUE` | The texture queue serves slots looked at before first | no |
+| `FAULT_NOTES_WAVE` | One note per lane, not per host wave | no |
+| `LDS_FLAGS` | `emit/lds.rs` refuses a read after a write at one address | no |
+| `METER_THREAD` `?` | The meter's lines are made on the presenting thread | no |
+| `PATCH_RDPRU` | Emulated at every fault (fix 13 above) | no |
+| `PLACED_EXACT` | `host/place.rs` uses the plain peek | no |
+| `TARGET_VARIANTS` `?` | Not found | not known |
+| `TEXTURE_VOLATILE` `?` | `DARNER_TEXTURE_HOT` is related, not the same | not known |
+| `THIN_LOOKUPS`, `THIN_QUIET_WRITES`, `THIN_SEEN_FIRST` | The locks are taken each time | no |
+| `VIDEO_LOOK` | No card-memory history at a device removal | no |
+| `ASK_PRIORITY`, `TEXTURE_LOOK_MS` | The same behaviour as our defaults; only the setting is missing | no |
+
+### No counterpart, and it was off here: left at the tag (23)
+
+Experiments that never became the default, and diagnostics seldom used: `ASK_SPREAD` (Darner
+measured it 4.5 times slower), `BVH_STUB`, `CARD_STEPS_ASIDE`, `CARD_STEPS_MORE`,
+`DECOMMIT_NOTED`, `DISPATCH_SPLIT`, `DROP_DXIL` `?`, `DSTORAGE_SAME`, `FALLBACK_HEAPS`,
+`GUARD_BATCH`, `JOIN_BARRIERS`, `MASKED_PATCH`, `PLACED_READERS`, `PRESSURE_RELATIVE`,
+`RESIDENCY_PRIORITY_MIN_GB`, `TABLED_QUICK` `?`, `VIEW_REPOINT`, `WINDOW_BUDGET_MB`,
+`LIGHT_PROBE`, `LIGHT_PROBE_LUX`, `LOOP_CUTS`, `MEMORY_CATEGORIES`, `QUERY_COUNT`.
+
+### What this changes in the plan
+
+- Tier 2's memory work is smaller than planned: Darner already lets go of copies whose title
+  memory is unmapped, already keeps room for render targets by their peak, and already compacts
+  sparse blocks. What is left is the texture store, the settled-room rule and one case of the
+  block drain.
+- Of the translator switches, `SPILL_STRICT` and `NAN_GUARD` are in Darner already.

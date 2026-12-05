@@ -2,191 +2,128 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-VIctory is a compatibility layer: it runs an Xbox Series title's x86-64 code unchanged inside a
-Windows process and supplies the console around it, from files the user supplies. This fork tunes
-it for one PC (GeForce RTX 5070 with 12 GB; the goal is a stable 30 fps at 2560x1440), so defaults
-and measurements are of that machine.
+This repository is **Darner** (github.com/tyr0nsur/Darner, a compatibility layer that runs an
+Xbox Series title's x86-64 code unchanged inside a Windows process and supplies the console
+around it) with this fork's own additions on top. Until 2026-12-05 it held a tree of its own
+(VIctory-RTX5070, crates `victory-*`, switches `VICTORY_*`); that tree is at the tag
+`before-darner`. On 2026-12-05 Darner's tree at `75441c1b5` was merged in with its history, by
+the owner's decision, and the code keeps Darner's names: crates `darner-*`, switches `DARNER_*`,
+`darner.exe`. The fork is tuned for one PC (GeForce RTX 5070 with 12 GB; the goal is a stable
+30 fps at 2560x1440).
+
+**`AGENTS.md` is Darner's own description of its code** (architecture, directories, commands,
+conventions, testing): read it for anything about how the code is laid out. Where it and this
+file differ, this file wins. Its section "Issues and pull requests" does not apply here: never
+open, comment on or close an issue or pull request on Darner's repositories. The owner sends
+fixes upstream themself; `docs/carried-over.md` marks which of our changes are Darner's bugs.
 
 ## Rule #1: the asset policy
 
-**Nothing from the game is ever committed to this repository** (no assets, shader dumps,
-disassembly, extracted tables, screenshots, logs with game data). The one place in the tree that
-may hold such material is the git-ignored `assets\` folder in the repo root: by the owner's decision
-of 2026-11-29, whatever of the game the work needs may be put there, without asking. Nothing in it
-is ever added to git (no `git add -f`), and `cargo xtask policy` does not look at ignored files.
-Everywhere else the rule is as before. Consequences for code:
+**Nothing from the game is ever committed** (no assets, shader dumps, disassembly, extracted
+tables, screenshots, logs with game data); `docs/asset-policy.md` and `xtask/src/policy.rs` are
+the authority. The one place in the tree that may hold such material is the git-ignored `assets\`
+folder in the repo root: by the owner's decision of 2026-11-29, whatever of the game the work
+needs may be put there, without asking. Nothing in it is ever added to git (no `git add -f`).
 
-- `.victory-root` marks the tree; anything writing derived data must call
-  `victory_core::ensure_outside_repo`. Game, cache and data paths come from `victory.toml`
-  (git-ignored, copied from `victory.example.toml`) or `VICTORY_GAME_DIR` / `VICTORY_CACHE_DIR` /
-  `VICTORY_DATA_DIR` / `VICTORY_TEST_TITLES`, and must lie outside the repo. The data folder may
-  not be the cache folder or lie inside it (`victory_core::Config` refuses it: the cache may be
-  deleted at any time). `assets\` is no exception to this: it holds files put there by hand or by
-  a script of ours, and none of these paths may point at it.
-- `cargo xtask policy` is an allowlist: allowed file types only (`rs`, `toml`, `md`, `txt`, `lock`,
-  `yml`/`yaml`, `json`, `hlsl`/`hlsli`, `ps1`, `cmd`, `sh`, a few names such as `LICENSE`, and
-  since 2026-12-04 `c`, `h` and `py` for the skills' eval files, by the owner's decision: no `csv`
-  or images), each under 1024 KiB, no binary data, no run of more than 512 hex/base64
-  characters. It checks tracked files and untracked ones that are not ignored (`--staged`: what is
-  staged). Exceptions need an entry with a reason in `xtask/src/policy.rs`
-  (the only one is `crates/victory-formats/src/bcpack-tables.bin`). The size limit binds source
-  too. It was 640 KiB until 2026-12-03 (owner's decision): the files under
-  `crates/victory-shader/src/emit/lower/` and `crates/victory-gpu/src/host/` that say they were
-  split off for it date from then, and their comments still name 640 KiB.
-- Patches of the title's code may hold the title's bytes at the places they change (compared before
-  patching) and notes on that code, by the owner's decision of 2026-11-26; they belong in
-  `crates/victory-game` only (`descriptor_sites.rs`, `frame_rate.rs`, `resolution.rs`, and
-  `water_programs.rs` for the title's GPU programs).
+- Game, cache and data paths come from `darner.toml` (git-ignored, from `darner.example.toml`) or
+  `DARNER_GAME_DIR` / `DARNER_CACHE_DIR` / `DARNER_DATA_DIR` / `DARNER_HOME`, and lie outside the
+  repo. Here: the game in `D:\Games\GTA6.Xbox.v1.0.2.1`, cache and data under `D:\darner-data`.
+  `D:\victory-data` is the old tree's data (its saves are the originals: never write there).
+- `cargo xtask policy` is an allowlist of file types, each under 1024 KiB, no binary data, no long
+  hex or base64 run. Our one change to it: `c` and `h` are allowed, for the skills' eval files
+  (owner's decision of 2026-12-04).
 - Tests that need real game files take paths from env vars and skip when unset; they assert on
-  properties, never snapshots. Synthetic test data must be generated by our own code.
+  properties, never snapshots.
+
+## What is Darner's and what is ours
+
+- **Darner's code keeps Darner's layout and conventions.** Do not move, rename or reformat it:
+  later updates are `git fetch darner` and `git merge darner/main`, and every needless difference
+  is a conflict. Darner's tree is not rustfmt-clean, so never run `cargo fmt` over it; format only
+  new files of ours (`rustfmt --edition 2024 <file>`) and, in Darner's files, only the lines we add.
+- **No second solution.** Before anything is added or carried over from the old tree, look for
+  Darner's counterpart by concept, not by name. Where Darner has one, ours is not put beside it:
+  what ours handles that Darner's does not (a case, a guard, a fix, a test) goes into Darner's
+  solution, under Darner's switch and names.
+- **This fork's rules apply to what we add:**
+  - The source is named in the commit message and in a comment at the code: `(from the old tree,
+    <commit>)`, with the original author where the old commit names one.
+  - A fix goes in without a switch. Speed work and features go behind a `DARNER_*` switch, off by
+    default, read through `switch::on` or `toggled!` (`crates/darner-gpu/src/switch.rs`), and
+    documented in a comment where it is read. A switch that changes a translation is added to
+    `KEYED` in `crates/darner-gpu/src/shader_cache.rs`.
+  - Names carried over from the old tree change from `VICTORY_*` to `DARNER_*`. If Darner already
+    reads that name with another meaning, ours gets a different name.
+  - `SWITCHES.md` lists our own additions only (Darner's are in its README's table).
+  - `docs/carried-over.md` gets a line for every change of ours to Darner's code: what it fixes,
+    and whether it is a bug of Darner's (for upstream).
+- **A piece is kept only if it proves itself.** Speed or memory: three runs each way that agree
+  beyond the runs' own spread. Picture: the owner sees it in play, or a replay shows it. A piece
+  that fails is taken out again, not left as a dead switch.
+- **The shader cache is keyed on a hash of the translator's source** (`DARNER_TRANSLATOR`, made
+  by `crates/darner-gpu/build.rs` from `darner-shader`'s sources, `Cargo.lock` and the toolchain
+  file). Every change to the translator or to `Cargo.lock` empties the cache: say so with each
+  such change, and the shaders and pipelines are made again in the next run.
+- Darner's launcher takes every `VICTORY_X` in the environment as `DARNER_X`
+  (`crates/darner-core/src/renamed.rs`); start runs from a shell without old switches set.
 
 ## Commands
 
-Windows only: the toolchain is pinned in `rust-toolchain.toml` with `x86_64-pc-windows-msvc` as
-its only target, and MSVC build tools are required.
+Windows only; the toolchain is pinned in `rust-toolchain.toml`. Builds may be made without
+asking (owner, 2026-12-05); commits are asked for first, go to main, and are never pushed.
 
 ```powershell
-cargo xtask install-hooks                                  # pre-commit runs `cargo xtask policy --staged`
-cargo build --locked --profile diag -p victory --features diagnostics   # target\diag\victory.exe, the build measurements are of
-cargo build --locked --release -p victory                  # target\release\victory.exe, no debugging aids
-cargo build --locked --release -p victory --features ab    # release, with the A/B switching (VICTORY_AB) only
+cargo build --locked --profile diag -p darner --features diagnostics   # target\diag\darner.exe, the build measurements are of
+cargo build --locked --release -p darner                               # target\release\darner.exe
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings   # CI checks both
-cargo test --workspace --locked                            # needs no game data; includes the policy check
-cargo test --workspace --all-features --locked -- --test-threads=1   # diagnostics tests, as CI runs them
-cargo test -p victory-shader --lib --locked <name> -- --test-threads=1   # one shader test
-cargo xtask policy                                         # asset-policy check by hand
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test -p darner-shader --lib --locked <name> -- --test-threads=1   # one test by name
+cargo xtask policy                                                      # asset-policy check
 ```
 
-- Shader tests validate DXIL with `dxil.dll` (newest Windows SDK, or `$env:VICTORY_DXIL`). An old
-  SDK validator rejects `ps_6_6`; point `VICTORY_DXIL` at a current DXC release.
-- `crates/victory-gpu/tests/replay.rs` only builds with `--features diagnostics` and needs a real
-  D3D12 adapter; `replay_big.rs` has an `#[ignore]`d test that needs gigabytes of VRAM and disk.
-  Some shader tests run their translation on the card too and print "not run" where there is
-  none; the one of the water's tile split
-  (`emit/water_tiles_tests.rs`) is `#[ignore]`d and is to be run with `VICTORY_LOOPS_WAVE=1`.
-  An `#[ignore]`d test is run by name with `-- --ignored`.
-- A test in `victory-gpu` whose body reaches the write watch's global books (refreshes,
-  submissions, heap syncs, write-watched memory) holds `watch::test_books::one_at_a_time()` while
-  it runs, as every test of `watch.rs` does: without it such tests pass alone and fail by turns in
-  a full run.
-- A rebuild of the diag binary after a change in `victory-gpu` or `victory-shader` takes 8-10
-  minutes (thin LTO). `.claude/skills/run-victory/smoke.ps1` builds it and checks that the CLI
-  answers (`config`, a read-only `inspect`) without ever starting the title.
-- Formatting: `rustfmt.toml` (max width 100). The tree is rustfmt-clean since 93b86c3c9
-  (2026-12-04, `cargo fmt` over its 178 unformatted files): `cargo fmt --all -- --check` lists
-  nothing. CI does not check it, so format the files you change (`rustfmt --edition 2024 <file>`
-  or `cargo fmt --all`) and see that only they changed. Formatting makes a file larger, and took
-  `host.rs` past the size limit once (670 KiB of the 1024 on 2026-12-05). The workspace lints deny
-  `unsafe_op_in_unsafe_fn` and `unused_must_use`; a few clippy style lints and
-  `undocumented_unsafe_blocks` are allowed in `Cargo.toml` for this fork.
+- Tests are run by name, the new or changed ones; the whole suite only when asked.
+- Shader tests validate DXIL with `dxil.dll`; `DARNER_DXIL` names it (this PC's `VICTORY_DXIL`
+  is taken over by the launcher only, so set `DARNER_DXIL` for `cargo test`).
+- The diag build takes about 6 minutes from nothing.
 
-Running the title: `scripts\play.ps1 -Exe <title exe>` sets this fork's set of `VICTORY_*`
-switches (clearing other `VICTORY_*` vars except the path ones) and runs
-`target\diag\victory.exe run <exe> --execute` from the repo root, where `victory.toml` is looked for.
-`-RayTracing` sets `VICTORY_BVH_BUILDER=1`, `-Display` sets
-the title's output size (`VICTORY_OUTPUT`, 2560x1440 by default), `-RenderScale` its upscaler's scale
-(`VICTORY_RENDER_SCALE`, 1.0 by default), `-Console series-x|series-s` the console the title sees,
-`-Build diag|release` the binary, `-More @{...}` adds switches, and `-Log` / `-LogFile <path>` also
-write the log to a file (under the data folder by default; it holds the title's data, so the script
-refuses a path inside the repo). It exits with what the title returned (1 where it refused a log
-path). `-Dlss <mode>`, `-FrameGen` and `-FrameGenX 2..7` turn on DLSS and
-frame generation (NVIDIA's files come from `scripts\get-nvidia-sdks.ps1`, which
-puts them under the data folder, and `victory upscaler-check` says whether they load). In the title, F3 shows the stats panel and F1 the settings menu,
-which saves to `<data_dir>\victory-settings.txt`; `play.ps1` applies that file over its defaults
-and under its command line (`-NoSaved` leaves it out). Ahead of a run: `victory shaders <archives>`
-(translate every shader into the cache) and `victory warm --used` (pre-build host pipelines for the
-driver's cache). Both are run with `VICTORY_LOOPS_WAVE=1` set, and `victory warm` with
-`VICTORY_SAMPLER_ORDER=1` as well, as `play.ps1` sets them in every run: without them they fill a
-shader cache key and a driver cache that the run does not use. For runs with `-RayTracing`, run
-both with `VICTORY_BVH_BUILDER=1` too: it is in the shader cache key. Other subcommands (`inspect`, `census`, `translate`, `replay`, `config`,
-`upscaler-check`, ...) are in
-`apps/victory/src/main.rs`. `docs/dlss.md` is the set-up and the switches of DLSS and frame
-generation; `docs/replay.md` is how a diagnostics build records a frame's GPU work and
-`victory replay` runs it again without the title, with its experiments.
+Running and measuring:
 
-## Architecture
+```powershell
+$env:DARNER_HOME='D:\darner-data'; $env:DARNER_CACHE_DIR='D:\darner-data\cache'; $env:DARNER_STREAMLINE_DIR='D:\victory-data\data\nvidia-sdk\Streamline\bin\x64'
+.\target\diag\darner.exe play D:\Games\GTA6.Xbox.v1.0.2.1\game_scarlett_master.exe      # the launcher's settings, 2560x1440, DLSS Quality
+.\scripts\bench.ps1 -Label <name> -Seconds 120 -Switches @{ DARNER_X = '1' }          # an unattended, measured run
+.\scripts\bench.ps1 -Compare <run folder>,<run folder>
+```
 
-The data flow:
+- `darner play` applies the launcher's settings (`SETTINGS` in `apps/darner/src/play.rs`) and
+  clears other `DARNER_*` variables; a switch for one run goes through `--set DARNER_X=1` or
+  the bench script's `-Switches`.
+- **Set `DARNER_CACHE_DIR` in the environment for every run of a build of ours.** The launcher
+  records a finished shader preload per `darner.exe`; a newly built exe has none, and without a
+  cache folder named in the environment its first start translates all 74,259 of the title's
+  shaders before the game (over 15 minutes, past the bench script's limit). With the folder
+  named, builds share the cache and a start preloads only when the pipelines are missing.
+- `scripts\bench.ps1` starts `darner play` with the diag build, drives the menus into the
+  world, copies the data folder for the run (the saves are never written) and puts a summary in
+  `D:\darner-data\bench\<time>-<label>`. It takes over the screen for about four minutes.
+- The baseline of 2026-12-05 (plain Darner at `75441c1b5`, three runs): medians of 31.8, 38.2
+  and 32.7 ms a frame, 43 to 45 ms in the band of 4,500 to 7,000 draws. A change counts when it
+  moves the median by more than that spread.
+- In the title: F1 the menu, F3 the stats panel, F7 and F8 flush textures, F9 captures a frame.
+- `docs/replay.md` is how a diag build records a frame and `darner replay` runs it again;
+  `docs/dlss.md` is DLSS and frame generation.
 
-- **`victory-loader`** prepares, maps and binds the title's PE image and its DLLs, sets up TLS
-  (an exe's static TLS is slot 0; loads are redirected when mapped as a DLL) and installs the
-  crash reporter (`crashes.log` in the data folder, faults named `module+rva`). `victory-pe` is
-  read-only PE/import-lib analysis.
-- **`victory-hle`** implements the console APIs. Import resolution order per `dll!function`: our
-  implementation in `victory-hle::modules` (always wins) → host function if `HostPolicy` allows that
-  DLL → export of a DLL shipped beside the title → generated stub (`--unimplemented trap|zero`).
-  `modules::files` rewrites console virtual-drive paths to host folders; `QueryApiImpl` hands out
-  runtime objects (`modules::xgameruntime`). Online areas answer as an offline console.
-- **`victory-gpu`** (by far the largest crate) maps D3D12.X objects, command lists and GPU memory
-  onto host D3D12. The core problem: the
-  console shares memory between CPU and GPU, the host does not, so every cost is *noticing* title
-  writes (write watch, page guards), *noticing* shader writes (hashes on the card, CPU compares),
-  *moving* them, and *waiting* until order is safe. `host/` holds the submission side (preparing
-  thread, card steps, landing, traffic, and the F1 menu and F3 panel in `menu.rs` and `panel.rs`),
-  `list/thin.rs` the recorded-not-executed list calls,
-  `replay/` the frame recorder and replayer, `ambient.rs` the stand-in for
-  ray-traced light, `streamline.rs` DLSS and frame generation, and `port_descriptors.rs` the
-  descriptor heap synced from the slots the title's patched stores mark
-  (`VICTORY_PORT_DESCRIPTORS=1`; the patch is `victory-game`'s `descriptor_sites.rs`).
-- **`victory-shader`** recompiles console GPU code (GFX10, `gfx10/`) to DXIL: `ir::build` makes SSA
-  one instruction per machine instruction, `structure` removes EXEC masks, `resource` traces
-  descriptors back to root parameters, `emit/` writes DXIL (including emulated ray/box and
-  ray/triangle tests). Shaders are translated when the title creates
-  a pipeline, from the bytes it passes; ahead-of-time translation is only a warm-up. The shader cache
-  is keyed on `victory_shader::TRANSLATOR_VERSION` (**bump it with any change that changes a
-  translation**, adding a numbered line on what changed to its doc comment: cached ones are
-  otherwise served as they are; `victory shaders` reports those that came out different. A change
-  that changes no translation leaves it, so the cache is kept) plus the switches that change a translation (`KEYED` in
-  `victory-gpu/src/shader_cache.rs`; add new ones there, a test checks). A translation is also given its container's hash, which
-  `VICTORY_LDS_BOUNDS_EXEMPT` picks programs by, so a new place that translates must pass it
-  (`emit::with_program`) as a run, `victory shaders`, replay and `translate` do. Translation depends on the host's largest
-  wave size (`emit::lower::host_max_wave`, from the device at run time; `VICTORY_HOST_WAVE=32` for
-  offline `translate --warm`). NVIDIA has 32-lane waves only, so the console's wave64 programs take
-  the 32-lane forms (`VICTORY_WAVE_WIDE` and the other wave switches pick them).
-- **`victory-formats`** (texture tiling/detiling, BCPack, XMA/Opus), **`victory-pipeline`**
-  (converter trait, content-addressed cache) and **`victory-game`** (the one title-specific crate:
-  formats such as the engine's shader file in `sgd5.rs`, build identities, the patches of the
-  title's code that `apps/victory/src/run.rs` applies at load, and `water_programs.rs`, which
-  changes some of the title's compute programs before they are translated) handle data. The
-  translator knows nothing of the title: `apps/victory/src/main.rs` registers that rewrite with
-  `emit::set_program_rewrite` before any subcommand runs, so a run, `shaders`, `translate` and
-  `replay` translate alike. Everything except `victory-game` is platform-level.
-- **`victory-core`**, under all of them: `Config` (resolves `victory.toml` and the `VICTORY_*`
-  path vars, and refuses paths inside the repo or a data folder in the cache), `policy.rs`
-  (`ensure_outside_repo`) and the logging setup.
-- `tests/fixtures/hle-probe` is a stand-in "title" built from our own code for loader tests. It is
-  outside the workspace: `victory-loader`'s `tests/load_probe.rs` builds it with cargo when it runs.
+## Where things are
 
-## Conventions in this fork
+- `docs/carried-over.md`: what of the old tree is carried over, what Darner already has, what is
+  left at the tag, and which of our fixes are Darner's bugs.
+- `docs/switch-values.md`: the 441 switches both trees read, with the value a run got in each.
+- `C:\Users\janpa\Documents\Darner`: an untouched clone at `75441c1b5`, the reference for
+  comparisons. Do not change it.
+- The old tree: `git show before-darner:<path>` (its paths begin `crates/victory-*`).
 
-- **Runtime switches are `VICTORY_*` environment variables, documented in a comment where each is
-  read.** Fixes go in without a switch (owner's decision of 2026-12-02). New speed work and big
-  features land behind one, off by default or with `=0` restoring the old way, so they can be
-  A/B'd; settings the player picks are switches too. Debugging switches are compiled in only with the `diagnostics`
-  feature. In `victory-gpu`,
-  on/off switches go through `switch::on` (on when set and not `0`) or, where the default is on,
-  the `toggled!` macro (on unless `0`, read once), and diagnostics builds (or `--features ab`) can
-  flip switches mid-run with
-  `VICTORY_AB=<seconds>,<switch>,..` to measure both sides in one scene: only a switch read through
-  `toggled!` or one whose read asks `ab::pick` first follows it. `VICTORY_HOT_AB=<file>` (`hot.rs`,
-  in every build) does the same from a file rewritten while the title runs, for switches read
-  through `switch::on` at their use; it does not reach a switch read once into a cache or one
-  that changes a translation.
-  `SWITCHES.md` is the table of every switch (description, default, values, whether `play.ps1` sets
-  it); it is kept by hand, so add or change its row with the switch (the comment where the switch
-  is read wins where they disagree). xtask's test
-  `documented_switches_are_read` fails if a Markdown file names a `VICTORY_*` switch that no Rust
-  file reads as a quoted literal of its whole name.
-- Code that approximates the console is marked `shortcut:`.
-- The Rust skills (`rust-best-practices`, `rust-review`, `rust-port`; taken from outside, pinned
-  in `skills-lock.json`, their files under `.agents/skills` and again under `.claude/skills`) are
-  general advice: where they and this file differ, this file wins. In particular the commands are the
-  ones above, not theirs (no `cargo test` without `--locked`), and
-  the clippy lints `Cargo.toml` allows are not findings. A "port" here is a change taken by hand
-  from a sibling fork, Rust to Rust; `rust-port` is for sources in other languages.
-- Commit messages are plain-language sentences describing the behaviour change and the switch that
-  controls it, if there is one; work taken from other forks names the source commit and author
-  (e.g. "(from Belobug 84ea9c12, romainhedouin)", "(from VIctory-NVIDIA 9eb44fa6,
-  Victorywillbeours222)"), in the commit message and in a comment at the ported code. A message
-  ends by saying what was not done ("Not built, tested or played").
+## Commit messages
+
+Plain-language sentences describing the behaviour change and the switch that controls it, if
+there is one; the source as above. A message ends by saying what was not done ("Not built,
+tested or played").
