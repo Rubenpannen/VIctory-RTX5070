@@ -31,6 +31,9 @@ mod mirror;
 mod capture;
 #[cfg(windows)]
 mod cardmeter;
+// This fork's addition: `DARNER_DRAW_STATS`.
+#[cfg(all(windows, feature = "diagnostics"))]
+mod drawstats;
 #[cfg(windows)]
 mod clobber;
 #[cfg(windows)]

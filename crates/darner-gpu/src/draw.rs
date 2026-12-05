@@ -7929,6 +7929,14 @@ impl State {
                 if kind == MESH {
                     self.mesh_scissor(list, true);
                 }
+                // This fork's `DARNER_DRAW_STATS` (diagnostics builds): what the draw does on
+                // the card, for the pipelines asked for.
+                #[cfg(feature = "diagnostics")]
+                let stats = if kind == DISPATCH {
+                    None
+                } else {
+                    crate::drawstats::begin(&list.list, &p.name, kind, max, arguments, at, &self.user)
+                };
                 // SAFETY: an open list with everything set; the scratch buffer and
                 // host copies are kept alive by the list, and the signature is cached.
                 unsafe {
@@ -7941,6 +7949,10 @@ impl State {
                         counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
                     )
                 };
+                #[cfg(feature = "diagnostics")]
+                if let Some(slot) = stats {
+                    crate::drawstats::end(&list.list, slot);
+                }
                 if kind == MESH {
                     self.mesh_scissor(list, false);
                 }

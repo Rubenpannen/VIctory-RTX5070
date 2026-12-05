@@ -92,7 +92,11 @@ Status, 2026-12-05:
   `stall.rs`), so `DARNER_STALL_REPORT=0` turns it off too.
 - `MEMDIFF` is in as `DARNER_MEMDIFF`, on F5 and F11 (`crates/darner-loader/src/memdiff.rs`).
 - The CI workflow is back unchanged; it names no crates.
-- `DRAW_STATS` and `TEXTURE_MISS` are not ported yet.
+- `DRAW_STATS` is in as `DARNER_DRAW_STATS` (`crates/darner-gpu/src/drawstats.rs`), around the
+  indirect draw executed at its call; a draw held back to be joined is not counted. A run with
+  the vegetation's mesh shader named wrote 71,468 lines over 2,608 frames, all `ok`.
+- `TEXTURE_MISS` is not ported yet: two modules of about 600 lines with some 25 call sites in
+  the texture pass, the descriptor heap code and the resource code, where Darner differs most.
 
 ### Tier 2: carried over behind a switch, off (8)
 
