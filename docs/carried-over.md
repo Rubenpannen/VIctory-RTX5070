@@ -41,6 +41,42 @@ Two corrections to what was said before this reading:
   port, nothing to send.
 - `VICTORY_MASKED_PATCH` has nothing to do with `rdpru`: it is a card-copy page patch, off here.
 
+Status, 2026-12-05:
+
+- Fixes 1 and 9 are in (d27344523). Each was read in Darner's code first: it had neither.
+- Fix 2 is not needed for this title: a pass over every shader of its archive (below) finds none
+  refused for a partial typed buffer store. It stays a fault of Darner's for other titles.
+- Fix 3 has a counterpart in Darner after all, from the other end: `DARNER_AMBIENT_SPECULAR`
+  (with `_BOUND` and `_FILL`) works at the miss program, before the resolves, and the launcher
+  leaves it off because its stand-in reflections "took garbage colours". The owner asked for the
+  old cap all the same, for the resolves folded exactly (next section).
+
+## What each translator refuses of the title's shaders
+
+`darner shaders` and the old tree's `victory shaders`, each over the whole archive (25,985
+containers), on this PC (32-lane waves), 2026-12-05:
+
+| Tree | Translated | No program in the container | Real programs refused |
+|---|---|---|---|
+| The old tree (`before-darner`) | 25,790 | 195 | 0 |
+| Darner, no switch set | 25,772 | 195 | 18 |
+| Darner, `DARNER_EXACT64=1` | 25,789 | 195 | 1 |
+
+- Darner's 18: seventeen console wave64 compute programs with "no wave32 lowering", all of them
+  on its list of 20 reflection and screen-probe programs that get no wave-wide, folded or
+  approximate form (`WIDE_SKIP_DEFAULT` in `darner-shader` `emit/lower/analysis.rs`: in the
+  wave-wide form they wrote garbage colour into glossy surfaces), and one refused for "a lane
+  mask holding lanes elsewhere read as data" (`dbdbf36298727135`, not looked at). Their
+  dispatches are dropped. The launcher folds two of them exactly without ray tracing and all
+  with it (`DARNER_EXACT64` in `apps/darner/src/play.rs`); it leaves `34992f2b65a789a5`
+  (`CS_TemporalResolve1_Alpha`) out without ray tracing because, folded, "it washed out the
+  phone's screen and glass".
+- The old tree ran all of them, in the wave-wide forms Darner turned away from.
+- With `DARNER_EXACT64=1` (every one folded exactly) two bench runs had medians of 32.4 and
+  32.9 ms a frame (the baseline's three: 31.8, 38.2 and 32.7), with no program dropped in play.
+  In the band of 4,500 to 7,000 draws they had about 54 ms against the baseline's 43 to 45, on
+  three frame lines a run: not enough to call a cost.
+
 ## Fixes of ours that Darner has
 
 Read in Darner's code: the decode of an emulated instruction from bytes read once; the pipeline
