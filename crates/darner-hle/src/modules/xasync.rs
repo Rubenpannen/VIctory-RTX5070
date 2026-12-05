@@ -844,7 +844,7 @@ static WAITERS: LazyLock<Mutex<HashMap<u64, (usize, usize)>>> = LazyLock::new(De
 
 /// Submits a waiter's callback to its port once its handle is signaled.
 #[cfg(windows)]
-unsafe extern "system" fn waiter_signaled(waiter: *mut c_void, _timed_out: bool) {
+unsafe extern "system" fn waiter_signaled(waiter: *mut c_void, _timed_out: u8) {
     // SAFETY: the boxed waiter, alive until unregistering has waited for us.
     let w = unsafe { &*waiter.cast::<Waiter>() };
     let hr = w

@@ -557,7 +557,7 @@ mod host {
         fn of(handle: &Handle) -> Option<Parser> {
             let mut data = 0;
             // SAFETY: an open device; the output is writable.
-            unsafe { HidD_GetPreparsedData(handle.0, &mut data) }.then_some(Parser(data))
+            (unsafe { HidD_GetPreparsedData(handle.0, &mut data) } != 0).then_some(Parser(data))
         }
 
         /// The value of a usage of `page` in this report, `None` when the
@@ -632,7 +632,7 @@ mod host {
             {
                 // SAFETY: `IsRange` says which of the two the union holds.
                 let (first, last) = unsafe {
-                    if cap.IsRange {
+                    if cap.IsRange != 0 {
                         (cap.Anonymous.Range.UsageMin, cap.Anonymous.Range.UsageMax)
                     } else {
                         (cap.Anonymous.NotRange.Usage, cap.Anonymous.NotRange.Usage)
@@ -693,7 +693,7 @@ mod host {
             ..Default::default()
         };
         // SAFETY: an open device and room for its attributes.
-        if !unsafe { HidD_GetAttributes(query.0, &mut attributes) } {
+        if unsafe { HidD_GetAttributes(query.0, &mut attributes) } == 0 {
             return Found::Unknown;
         }
         let (vendor, product) = (attributes.VendorID, attributes.ProductID);
@@ -721,7 +721,7 @@ mod host {
             HidD_GetProductString(query.0, name.as_mut_ptr().cast(), size_of_val(&name) as u32)
         };
         let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-        let name = if named {
+        let name = if named != 0 {
             String::from_utf16_lossy(&name[..end])
                 .split_whitespace()
                 .collect::<Vec<_>>()

@@ -1269,7 +1269,7 @@ pub(crate) fn save_while_busy() {
 
 /// Stores `pso` as `name`; the caller holds `library.saving` for reading.
 fn store(library: &Library, name: &HSTRING, pso: &ID3D12PipelineState) {
-    let _call = call("store", &name.to_string());
+    let _call = call("store", &name.to_string_lossy());
     // SAFETY: a live pipeline; a name already stored (a description that
     // differs) is refused, which leaves the library as it was.
     match unsafe { library.library.StorePipeline(PCWSTR(name.as_ptr()), pso) } {
@@ -1681,7 +1681,7 @@ fn rebuild(
     let mut seen = HashSet::new();
     let mut rebuilt = Rebuilt::default();
     for (name, Later(pso)) in live {
-        if !seen.insert(name.to_string()) {
+        if !seen.insert(name.to_string_lossy()) {
             rebuilt.again += 1;
             continue;
         }

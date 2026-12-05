@@ -64,6 +64,25 @@ views, target format variants), painted textures, the flip requeue, integer null
 `plane_before_draw`, and the texture pass's order (fbf03aa5e). The wave64-on-32 forms cannot be
 compared by reading at all: Darner has its own machinery, and the baseline runs decide.
 
+## Package versions
+
+On 2026-12-05 the packages in Darner's `Cargo.toml` were raised to the newest releases: the
+`windows`, `windows-core` and `windows-sys` crates from 0.62.2 and 0.61.2 to 0.101.0, and
+anyhow, clap, toml, blake3, zlib-rs and opus-pure by a patch release each. Not a bug of
+Darner's; nothing to send. The new `windows` crates need these changes in Darner's code, which
+do the same as before:
+
+- `darner-gpu` `host/awake.rs` and `replay/gpu.rs`: `HRESULT::from_win32(code)` is gone;
+  `WIN32_ERROR(code).to_hresult()` makes the same value.
+- `darner-gpu` `pipeline/library.rs`: `HSTRING` no longer has `to_string`; `to_string_lossy`
+  is the same conversion.
+- `darner-hle` `modules/gameinput/{generic,playstation,stadia}.rs` and `modules/xasync.rs`: a
+  `BOOLEAN` is a `u8`, no longer a `bool`. The `HidD_*` results and `IsRange` are compared
+  with 0, and the wait callback takes a `u8`.
+
+These lines, and the version lines in `Cargo.toml` and `Cargo.lock`, differ from Darner's until
+Darner raises its own versions: expect conflicts there at a merge of `darner/main`.
+
 ## Our switches
 
 One line for each of the 127 names only this repo's tree read, without their old `VICTORY_`

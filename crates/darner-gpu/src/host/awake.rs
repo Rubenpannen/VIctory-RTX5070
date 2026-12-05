@@ -264,7 +264,7 @@ fn run(device: &ID3D12Device, wanted: &dyn Fn() -> bool, stop: &AtomicBool, drai
             result = fence.SetEventOnCompletion(value, event).and_then(|()| {
                 match WaitForSingleObject(event, drain_ms) {
                     WAIT_TIMEOUT => Err(windows::core::Error::new(
-                        windows::core::HRESULT::from_win32(WAIT_TIMEOUT.0),
+                        windows::core::WIN32_ERROR(WAIT_TIMEOUT.0).to_hresult(),
                         "the replay card-awake queue did not finish within 1000 ms",
                     )),
                     WAIT_FAILED => Err(windows::core::Error::from_thread()),

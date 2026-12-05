@@ -962,7 +962,7 @@ mod host {
         fn for_device(handle: HANDLE) -> Option<Self> {
             let mut data = 0;
             // SAFETY: the device is open and the output is writable.
-            if !unsafe { HidD_GetPreparsedData(handle, &mut data) } {
+            if unsafe { HidD_GetPreparsedData(handle, &mut data) } == 0 {
                 return None;
             }
             let mut caps = HIDP_CAPS::default();
@@ -990,7 +990,7 @@ mod host {
         buffer.fill(0);
         buffer[0] = id;
         // SAFETY: the buffer is as long as we say.
-        unsafe { HidD_GetFeature(handle, buffer.as_mut_ptr().cast(), buffer.len() as u32) }
+        unsafe { HidD_GetFeature(handle, buffer.as_mut_ptr().cast(), buffer.len() as u32) != 0 }
     }
 
     /// Asks for the calibration report: it switches a pad on Bluetooth to
@@ -1016,7 +1016,7 @@ mod host {
                 )
             };
             let end = serial.iter().position(|&c| c == 0).unwrap_or(serial.len());
-            return ok
+            return (ok != 0)
                 .then(|| serial_mac(&String::from_utf16_lossy(&serial[..end])))
                 .flatten();
         }
@@ -1336,7 +1336,7 @@ mod host {
             ..Default::default()
         };
         // SAFETY: an open device and room for its attributes.
-        let ours = unsafe { HidD_GetAttributes(handle, &mut attributes) }
+        let ours = (unsafe { HidD_GetAttributes(handle, &mut attributes) } != 0)
             .then(|| Sony::of(attributes.VendorID, attributes.ProductID))
             .flatten();
         if let Some(pad) = ours

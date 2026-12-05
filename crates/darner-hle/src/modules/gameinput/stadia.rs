@@ -200,7 +200,7 @@ fn is_stadia(handle: HANDLE, attributes: &HIDD_ATTRIBUTES) -> bool {
     // SAFETY: a live HID handle and a buffer of the size given (in bytes).
     let ok =
         unsafe { HidD_GetProductString(handle, name.as_mut_ptr().cast(), (name.len() * 2) as u32) };
-    if !ok {
+    if ok == 0 {
         return false;
     }
     let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
@@ -234,10 +234,10 @@ fn open_pad() -> Option<Pad> {
         attributes.Size = std::mem::size_of::<HIDD_ATTRIBUTES>() as u32;
         // SAFETY: a live HID handle and room for the attributes.
         let known = unsafe { HidD_GetAttributes(handle, &mut attributes) };
-        if known && is_stadia(handle, &attributes) {
+        if known != 0 && is_stadia(handle, &attributes) {
             let mut preparsed: isize = 0;
             // SAFETY: a live HID handle and room for the pointer.
-            if !unsafe { HidD_GetPreparsedData(handle, &mut preparsed) } {
+            if unsafe { HidD_GetPreparsedData(handle, &mut preparsed) } == 0 {
                 // SAFETY: the handle came from CreateFileW above.
                 unsafe { CloseHandle(handle) };
                 continue;

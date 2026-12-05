@@ -125,7 +125,7 @@ impl Worker {
                     WAIT_TIMEOUT => {
                         self.device.GetDeviceRemovedReason()?;
                         return Err(windows::core::Error::new(
-                            windows::core::HRESULT::from_win32(WAIT_TIMEOUT.0),
+                            windows::core::WIN32_ERROR(WAIT_TIMEOUT.0).to_hresult(),
                             format!("replay fence {value} did not complete within {} ms (completed {})",
                                 self.wait_ms, self.fence.GetCompletedValue()),
                         ));
@@ -163,7 +163,7 @@ fn replay_fence_wait_distinguishes_timeout_from_completion() -> anyhow::Result<(
     // No work is submitted to the card. Test the wait itself without
     // invoking the replay error path that removes the device.
     let error = worker.wait_for_fence(1).expect_err("an unsignalled fence must time out");
-    assert_eq!(error.code(), windows::core::HRESULT::from_win32(WAIT_TIMEOUT.0));
+    assert_eq!(error.code(), windows::core::WIN32_ERROR(WAIT_TIMEOUT.0).to_hresult());
     // SAFETY: completion of the test's private fence, on the CPU.
     unsafe { worker.fence.Signal(1)? };
     worker.wait_for_fence(1)?;
