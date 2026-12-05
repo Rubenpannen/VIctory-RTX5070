@@ -5735,7 +5735,9 @@ impl State {
     /// The stand-in for the indirect light after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{AIR, ALPHA, DEPTH, LIGHT, MISS_DEPTH, MISS_LIGHT, MissNote, RADIANCE, Role, Views};
+        use crate::ambient::{
+            AIR, ALPHA, DEPTH, LIGHT, MISS_DEPTH, MISS_LIGHT, MissNote, RADIANCE, REFLECTIONS, Role, Views,
+        };
         let Some(t) = p.stages.first().map(|s| s.translated()) else {
             return false;
         };
@@ -5804,6 +5806,8 @@ impl State {
             Role::Air => AIR,
             Role::Alpha => ALPHA,
             Role::Miss => MISS_LIGHT,
+            // (This fork's cap on the reflections: one of two places, found below.)
+            Role::Reflect => REFLECTIONS[0],
         };
         // Variants of the miss program bind the rays' image and the depth at
         // other places of their tables than the one found first (run
@@ -5863,6 +5867,12 @@ impl State {
                 scan(ResourceType::Uav, &|d| {
                     d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.Format.0 == 26
                 })
+            }),
+            // This fork's cap on the reflections: the first of the places that holds a 2D
+            // image of their format (R32_UINT holding R9G9B9E5).
+            Role::Reflect => REFLECTIONS.iter().find_map(|&at| {
+                entry(ResourceType::Uav, at)
+                    .filter(|(d, _)| d.Format.0 == 42 && d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D)
             }),
             _ => entry(ResourceType::Uav, at),
         };
@@ -5978,7 +5988,7 @@ impl State {
                 }
                 plain
             }),
-            Role::Radiance | Role::Air | Role::Alpha => image,
+            Role::Radiance | Role::Air | Role::Alpha | Role::Reflect => image,
         };
         // The rays' image alone, for a miss program whose tables hold no depth
         // of the picture (`crate::ambient::without_depth`).
@@ -6043,7 +6053,7 @@ impl State {
             return bound;
         };
         // (R32_UINT holding R9G9B9E5; R11G11B10_FLOAT.)
-        let format = if role == Role::Resolve { 42 } else { 26 };
+        let format = if matches!(role, Role::Resolve | Role::Reflect) { 42 } else { 26 };
         let volume = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
         // The miss program's image is of half the picture's size, its depth
         // (32-bit) of the whole.
@@ -8013,7 +8023,9 @@ impl State {
         // the run before: the tables noted are another program's.)
         if kind == DISPATCH
             && !joined
-            && let Some(role @ crate::ambient::Role::Miss) = p.stages.first().and_then(|s| s.shader.ambient)
+            // (And this fork's cap on the reflections: their resolves are dispatched so.)
+            && let Some(role @ (crate::ambient::Role::Miss | crate::ambient::Role::Reflect)) =
+                p.stages.first().and_then(|s| s.shader.ambient)
             && crate::ambient::on(role)
         {
             unsettle_indirect(list);

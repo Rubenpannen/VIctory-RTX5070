@@ -90,12 +90,19 @@ pub(crate) enum Role {
     /// Gives the reflection rays that found nothing the sky's light
     /// (`CS_RayMiss`, not `CS_RayMiss_Volumetrics` nor the screen probes').
     Miss,
+    /// Resolves the traced reflections (`CS_TemporalResolve2_Opaque`,
+    /// `CS_TemporalResolve1_Alpha`): this fork's cap on them
+    /// (`DARNER_AMBIENT_REFLECT`, [`reflect_cap`]); no program has this role
+    /// while that switch is off.
+    Reflect,
 }
 
 /// The program's part in this, by its name in the container.
 pub(crate) fn role(container: &[u8]) -> Option<Role> {
     let has = |name: &[u8]| container.windows(name.len()).any(|w| w == name);
-    if has(b"CS_ScreenProbes_TemporalResolve") {
+    if reflect_cap() > 0.0 && (has(b"CS_TemporalResolve2_Opaque") || has(b"CS_TemporalResolve1_Alpha")) {
+        Some(Role::Reflect)
+    } else if has(b"CS_ScreenProbes_TemporalResolve") {
         Some(Role::Resolve)
     } else if has(b"CS_CacheScreenSpaceRadiance") {
         Some(Role::Radiance)
@@ -122,6 +129,11 @@ fn is_miss(container: &[u8]) -> bool {
 /// and reads the scene's depth, and where the other writes the light of
 /// visible surfaces: root parameter and place in its table, in dwords.
 pub(crate) const LIGHT: (u8, u32) = (1, 176);
+/// Where the reflections' resolves write them ([`Role::Reflect`]): the first of
+/// these places that holds a 2D image of their format (the opaque surfaces'
+/// resolve has it at the first, the transparent ones' at the second; a buffer
+/// at the first).
+pub(crate) const REFLECTIONS: [(u8, u32); 2] = [(1, 128), (1, 136)];
 pub(crate) const DEPTH: (u8, u32) = (0, 464);
 pub(crate) const RADIANCE: (u8, u32) = (1, 16);
 /// Where the light the air scatters is.
@@ -159,6 +171,42 @@ fn set() -> Set {
     *SET.get_or_init(|| parse(&std::env::var("DARNER_AMBIENT").unwrap_or_default()))
 }
 
+/// This fork's `DARNER_AMBIENT_REFLECT=<multiple>` (off unless set; `0` or `off`: off): the
+/// most a traced reflection may hold after its resolve, as a multiple of the light around.
+///
+/// Without rays every reflection ray misses and takes the title's environment cube: the
+/// open sky, unoccluded, indoors too. A cornea showed a near-white patch three times
+/// brighter than the face, a window pane the outdoors through the walls. Right after
+/// `CS_TemporalResolve2_Opaque` and `CS_TemporalResolve1_Alpha` (which resolve the
+/// reflections at the picture's size, R9G9B9E5 as 32-bit integers; glossy floors, eyes and
+/// glasses read the first's) each texel is held to no more than this multiple of the light
+/// around it: the estimate's mean at the four points about it, with a fifth of the room's
+/// slow mean, hue kept. Like the rest of the stand-in it acts only while `DARNER_AMBIENT`
+/// is set and the title's rays find nothing.
+///
+/// `DARNER_AMBIENT_SPECULAR` works on the same fault from the other end, at the miss
+/// program, before the resolves; this holds what the resolves leave, whatever fed them. It
+/// is here for the resolves folded exactly (`DARNER_EXACT64`): folded and unheld,
+/// `CS_TemporalResolve1_Alpha` washed out the phone's screen and glass.
+///
+/// (From the old tree's 059c037df at the tag `before-darner`, `VICTORY_AMBIENT_REFLECT`,
+/// on by default there: from avatarmanz/VIctory-7900XTX#314 at 6c7e3a87, Serph91P; the
+/// idea and the switch's name are beloooo's, VIctory-Belobug-AMD 44dcd437.)
+pub(crate) fn reflect_cap() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    *SET.get_or_init(|| {
+        let held = std::env::var("DARNER_AMBIENT_REFLECT").map_or(0.0, |v| parse_reflect(&v));
+        if held > 0.0 {
+            tracing::info!(held, "reflections held to a multiple of the light around (DARNER_AMBIENT_REFLECT)");
+        }
+        held
+    })
+}
+
+fn parse_reflect(set: &str) -> f32 {
+    set.trim().parse().ok().filter(|v: &f32| v.is_finite() && *v > 0.0).unwrap_or(0.0)
+}
+
 /// Whether the stand-in runs after the title's program of `role`: set, and
 /// the title's rays find nothing; or, with them, the band asked for, the
 /// estimate on and the program one of the diffuse light's ([`runs`]). With
@@ -167,6 +215,10 @@ fn set() -> Set {
 pub(crate) fn on(role: Role) -> bool {
     let set = set();
     if set == Set::Off && specular().is_none() {
+        return false;
+    }
+    // (This fork's cap on the reflections: with the diffuse stand-in only.)
+    if role == Role::Reflect && (reflect_cap() == 0.0 || set == Set::Off) {
         return false;
     }
     let builder = crate::pipeline::rays_found();
@@ -626,7 +678,7 @@ void bound_light(uint3 at : SV_DispatchThreadID) {
 }
 #endif
 
-#ifdef RAISE
+#if defined(RAISE) || defined(CAP)
 RWTexture2D<uint> light : register(u0);
 float3 unpack(uint v) {
     return float3(v & 511, (v >> 9) & 511, (v >> 18) & 511) * exp2(float(v >> 27) - 24.0);
@@ -640,6 +692,46 @@ uint pack(float3 c) {
     uint3 m = min(uint3(c * scale + 0.5), 511u);
     return m.r | (m.g << 9) | (m.b << 18) | (uint(e) << 27);
 }
+#endif
+
+#ifdef CAP
+// This fork's cap on the traced reflections (`DARNER_AMBIENT_REFLECT`): no
+// brighter than `most` times the light around, as the estimate has it at the
+// four points about the texel (with a fifth of the room's slow mean), or the
+// constant. Nothing before the room has a mean.
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void cap_reflections(uint3 at : SV_DispatchThreadID) {
+    uint w, h;
+    light.GetDimensions(w, h);
+    if (at.x >= w || at.y >= h) return;
+    float3 around = float3(1.0, 0.98, 0.94) * constant;
+    if (constant <= 0.0) {
+        float4 room = cells[CELLS];
+        if (room.a == 0.0) return;
+        around = room.rgb;
+        if (points[POINTS_READY].x > 0.0) {
+            float2 g = (float2(at.xy) + 0.5) / float2(w, h) * float2(PX, PY) - 0.5;
+            int2 g0 = int2(floor(g));
+            float2 f = g - float2(g0);
+            float3 about = 0;
+            for (int k = 0; k < 4; k++) {
+                int2 q = clamp(g0 + int2(k & 1, k >> 1), int2(0, 0), int2(PX, PY) - 1);
+                float2 b = float2(k & 1 ? f.x : 1 - f.x, k >> 1 ? f.y : 1 - f.y);
+                uint at0 = (q.y * PX + q.x) * 3;
+                about += b.x * b.y * float3(points[at0].w, points[at0 + 1].w, points[at0 + 2].w);
+            }
+            around = lerp(about, room.rgb, 0.2);
+        }
+    }
+    float top = most * dot(around, LUMA);
+    float3 c = unpack(light[at.xy]);
+    float has = dot(c, LUMA);
+    if (has > top) light[at.xy] = pack(c * (top / has));
+}
+#endif
+
+#ifdef RAISE
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void raise(uint3 at : SV_DispatchThreadID) {
@@ -781,6 +873,9 @@ struct Pass {
     reflect: ID3D12PipelineState,
     /// `None`: it did not compile (the others stand all the same).
     bound: Option<ID3D12PipelineState>,
+    /// This fork's cap on the reflections; `None`: not asked for
+    /// (`DARNER_AMBIENT_REFLECT`), or it did not compile.
+    cap: Option<ID3D12PipelineState>,
     cells: ID3D12Resource,
     points: ID3D12Resource,
 }
@@ -816,6 +911,10 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let bound = pipeline("BOUND", s!("bound_light"))
         .inspect_err(|e| tracing::warn!(error = %e, "no stand-in for reflections without the scene's depth"))
         .ok();
+    // (This fork's; made only when asked for, and the stand-in goes on without it.)
+    let cap = (reflect_cap() > 0.0).then(|| pipeline("CAP", s!("cap_reflections"))).and_then(|made| {
+        made.inspect_err(|e| tracing::warn!(error = %e, "no cap on the reflections (DARNER_AMBIENT_REFLECT)")).ok()
+    });
     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
     Ok(Pass {
         root: root.ok_or_else(windows::core::Error::empty)?,
@@ -827,6 +926,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         air,
         reflect,
         bound,
+        cap,
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
     })
@@ -1205,6 +1305,14 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     let Some(pass) = pass() else {
         return false;
     };
+    // (This fork's cap on the reflections: its pass, or nothing.)
+    let cap = match role {
+        Role::Reflect => match pass.cap.as_ref() {
+            Some(cap) if reflect_cap() > 0.0 => Some(cap),
+            _ => return false,
+        },
+        _ => None,
+    };
     // The share of the estimate, and the constant (for reflections: the
     // share of the title's sky kept); the keep runs for either stand-in.
     let (level, constant) = match (role, set(), specular()) {
@@ -1241,7 +1349,8 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[6] = views.depth_size[0];
     words[7] = views.depth_size[1];
     words[8] = 0.04f32.to_bits();
-    words[MOST] = most.to_bits();
+    // (For the reflections' cap, the multiple of the light around they may hold.)
+    words[MOST] = if role == Role::Reflect { reflect_cap() } else { most }.to_bits();
     words[10] = if role == Role::Alpha { alpha() } else { air() }.to_bits();
     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
     words[12] = u32::from(chroma_scrub());
@@ -1285,6 +1394,11 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 run(&pass.gather, 20, 45, 1);
                 run(&pass.reflect, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
             }
+            Role::Reflect => {
+                if let Some(cap) = cap {
+                    run(cap, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+                }
+            }
         }
     }
     true
@@ -1296,6 +1410,16 @@ mod tests {
 
     /// Every pass compiles: one that did not would take the stand-in away
     /// at the first frame (and the one without a depth, itself alone).
+    /// `DARNER_AMBIENT_REFLECT`: a multiple above 0, or off.
+    #[test]
+    fn the_reflections_multiple_is_a_number_above_zero_or_off() {
+        assert_eq!(parse_reflect("1"), 1.0);
+        assert_eq!(parse_reflect(" 1.5 "), 1.5);
+        for off in ["", "0", "off", "-1", "nan", "inf"] {
+            assert_eq!(parse_reflect(off), 0.0, "{off}");
+        }
+    }
+
     #[test]
     fn the_passes_compile() {
         let passes = [
@@ -1308,6 +1432,7 @@ mod tests {
             ("AIR\n#define AIR_ROOM", s!("clear_air")),
             ("REFLECT", s!("reflect_light")),
             ("BOUND", s!("bound_light")),
+            ("CAP", s!("cap_reflections")),
         ];
         for (part, entry) in passes {
             let code = crate::host::compile(&format!("#define {part}
@@ -1582,6 +1707,9 @@ mod tests {
         assert_eq!(role(b"..CS_VarianceFilterAlpha_b92710bc_Wrapped.."), None);
         assert_eq!(role(b"CS_TemporalResolve"), None);
         assert_eq!(role(b"..CS_RayMiss_de6b91a6_Wrapped.."), Some(Role::Miss));
+        // (This fork's cap on the reflections is off unless asked for: no program has its role.)
+        assert_eq!(role(b"CS_TemporalResolve2_Opaque_FrameStatistics_357e0818"), None);
+        assert_eq!(role(b"CS_TemporalResolve1_Alpha_68979fba"), None);
         assert_eq!(role(b"..CS_RayMiss_Volumetrics_3c5d8c00_Wrapped.."), None);
         assert_eq!(role(b"..CS_ScreenProbe_RayMiss_80a88544_Wrapped.."), None);
     }

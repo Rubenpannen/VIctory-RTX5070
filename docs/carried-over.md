@@ -49,7 +49,14 @@ Status, 2026-12-05:
 - Fix 3 has a counterpart in Darner after all, from the other end: `DARNER_AMBIENT_SPECULAR`
   (with `_BOUND` and `_FILL`) works at the miss program, before the resolves, and the launcher
   leaves it off because its stand-in reflections "took garbage colours". The owner asked for the
-  old cap all the same, for the resolves folded exactly (next section).
+  old cap all the same, for the resolves folded exactly (next section). It is in as
+  `DARNER_AMBIENT_REFLECT=<multiple>`, off unless set: a role of its own in `darner-gpu`
+  `ambient.rs` (`Role::Reflect`, the pass `cap_reflections`), found by `draw.rs` at the two
+  places the resolves write, after direct and indirect dispatches. The owner's look,
+  2026-12-05, same scene, this PC: with `DARNER_EXACT64=1` alone glasses and screens are washed
+  out (as Darner's notes say of the Alpha resolve folded); with `DARNER_AMBIENT_REFLECT=1`
+  beside it they look normal. Not a fault of Darner's code as it stands (it leaves that resolve
+  out); it is what lets all 20 programs be folded without ray tracing.
 
 ## What each translator refuses of the title's shaders
 
