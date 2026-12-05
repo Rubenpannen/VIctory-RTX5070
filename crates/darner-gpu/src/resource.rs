@@ -7893,6 +7893,25 @@ pub(crate) fn texture_kind(this: This) -> Option<(u64, u32, u32)> {
         .then_some((r.desc.width, r.desc.height, r.desc.format))
 }
 
+/// Width, height and format of texture `this` if it is a linear 2D texture with one level,
+/// one slice and no MSAA: the form of the phone camera's photo target, for `crate::texback`
+/// (this fork's; from the old tree's `linear_render_target_kind`).
+#[cfg(windows)]
+pub(crate) fn linear_target_kind(this: This) -> Option<(u64, u32, u32)> {
+    if this.is_null() {
+        return None;
+    }
+    let desc = &resource(this).desc;
+    const TEXTURE_2D: u32 = 3;
+    const LINEAR: u32 = 0x100;
+    (desc.dimension == TEXTURE_2D
+        && desc.layout == LINEAR
+        && desc.sample_count == 1
+        && desc.depth_or_array_size == 1
+        && desc.mip_levels == 1)
+        .then_some((desc.width, desc.height, desc.format))
+}
+
 /// Texture `this`'s console layout (one plane), where it lies in title
 /// memory and the bytes that layout takes, for `crate::texback`; `None` for
 /// a buffer or a texture with planes. A texture in an XOR mode at a block

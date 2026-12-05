@@ -1721,6 +1721,9 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             // ahead of this list (`crate::tiles`).
             crate::texture::card_writes(list, dst, to, None);
             crate::texture::host_written(dst);
+            // (This fork's: a copy or resolve into a texture of a kind copied back, the phone
+            // camera's photo target, reaches title memory as a draw into it does; `crate::texback`.)
+            list.target_written(dst);
             crate::texture::host_write_listed(list, dst);
             if same {
                 SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2001,6 +2004,9 @@ extern "system" fn copy_texture_region(
         // a copy into a level without memory is dropped.
         crate::texture::card_writes(list, dst.resource, to, Some(dst.footprint.offset as u32));
         crate::texture::host_written(dst.resource);
+        // (This fork's: a copy or resolve into a texture of a kind copied back, the phone
+        // camera's photo target, reaches title memory as a draw into it does; `crate::texback`.)
+        list.target_written(dst.resource);
         #[cfg(feature = "diagnostics")]
         laps.lap(3);
         crate::texture::host_write_listed(list, dst.resource);
@@ -2279,6 +2285,9 @@ extern "system" fn resolve(
         // As for a copy (`crate::tiles`).
         crate::texture::card_writes(list, dst, to, Some(dst_sub));
         ensure_state(list, dst, RESOLVE_DEST);
+        // (This fork's: a copy or resolve into a texture of a kind copied back, the phone
+        // camera's photo target, reaches title memory as a draw into it does; `crate::texback`.)
+        list.target_written(dst);
         ensure_state(list, src, RESOLVE_SOURCE);
         crate::texture::host_written(dst);
         crate::texture::host_write_listed(list, dst);

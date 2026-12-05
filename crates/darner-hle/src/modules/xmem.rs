@@ -4845,8 +4845,13 @@ extern "system" fn title_virtual_protect(address: *const c_void, size: usize, pr
     // never noted). A change with GPU bits alone leaves the CPU's as it is.
     let cpu = protect & HOST_PROTECTION;
     let ok = if cpu != 0 {
-        // SAFETY: the title's own arguments, without the console's bits.
-        unsafe { VirtualProtect(address, size, cpu, old) }
+        // This fork's fix: through the write watch, so that a block it had made read-only is
+        // opened and noted written first, and none is guarded again while the change is made
+        // (`darner_gpu::title_memory_protecting`).
+        darner_gpu::title_memory_protecting(address as usize, size, || {
+            // SAFETY: the title's own arguments, without the console's bits.
+            unsafe { VirtualProtect(address, size, cpu, old) }
+        })
     } else {
         if !old.is_null() {
             // SAFETY: plain data the query fills in.

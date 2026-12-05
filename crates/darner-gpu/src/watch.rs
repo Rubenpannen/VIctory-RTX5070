@@ -5306,6 +5306,44 @@ pub fn stream_written(at: usize, len: usize, all_views: bool) {
     }
 }
 
+/// This fork's fix: the title changes the CPU protection of `[at, at + len)` itself (its own
+/// `VirtualProtect`, bound to the runtime's in `darner_hle`'s `xmem`), and `change` makes that
+/// change. Blocks there that are read-only by our hand are opened and noted written first
+/// ([`open`]), and the change is made under the guards' lock, so no asking guards one of them
+/// again between the two: a protection the title set is never taken for ours, and the next
+/// asking checks them again. Before, such a change went to the host with nothing told: a block
+/// the title made writable stayed clean in the books, and its writes were never copied. Calls
+/// that opened blocks are counted and said at powers of two.
+///
+/// The lock is taken even where no block of the range is guarded: a block guarded between a
+/// look and the title's change would have its guard undone unseen, the very loss this closes.
+/// What that costs a title that changes protections often is not measured. (From the old
+/// tree's 341027317, 2d63748ff and cf7882cdf at the tag `before-darner`; there from foxhound
+/// de5ac0d, readmet3xt-lab.)
+pub fn title_memory_protecting<R>(at: usize, len: usize, change: impl FnOnce() -> R) -> R {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static OPENED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    if len == 0 {
+        return change();
+    }
+    let mut g = guards_timed();
+    let opened = open(&mut g, at, at.saturating_add(len));
+    if opened > 0 {
+        let calls = OPENED[0].fetch_add(1, Relaxed) + 1;
+        let blocks = OPENED[1].fetch_add(opened as u64, Relaxed) + opened as u64;
+        if calls.is_power_of_two() {
+            tracing::info!(
+                calls,
+                blocks,
+                "the title changed the protection of memory the write watch guarded: those blocks are checked again"
+            );
+        }
+    }
+    let answer = change();
+    drop(g);
+    answer
+}
+
 /// The kernel writes title memory `[at, at + len)` until what this returns
 /// is dropped ([`kernel_writing`]).
 pub struct KernelWrite(usize, usize);

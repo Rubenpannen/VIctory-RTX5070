@@ -283,7 +283,7 @@ fn kinds() -> &'static [(u64, u32, u32)] {
     static KINDS: OnceLock<Vec<(u64, u32, u32)>> = OnceLock::new();
     KINDS.get_or_init(|| {
         const DEFAULT: &str =
-            "256x256f41,256x256f16,64x64f16,128x128f36,256x256f61,64x64f50,2048x128f62,4096x64f62,4096x64f57";
+            "256x256f41,256x256f16,64x64f16,128x128f36,256x256f61,64x64f50,2048x128f62,4096x64f62,4096x64f57,960x536f28";
         let list = match std::env::var("DARNER_TEXTURE_BACK").as_deref() {
             Ok("1") | Err(_) => DEFAULT.to_owned(),
             Ok(spec) => spec.to_owned(),
@@ -303,11 +303,23 @@ fn kinds() -> &'static [(u64, u32, u32)] {
     })
 }
 
-/// Whether title texture `resource` is of a kind copied back.
+/// The kind of the phone camera's photo target (960x536 RGBA8). This fork's addition to the
+/// kinds: the photo is drawn into a linear target of this kind and the title's CPU encodes the
+/// gallery's JPEG from that texture's title memory; it read zeros and saved black photos.
+/// (From the old tree's 2bb5d34ab and 903b6b616 at the tag `before-darner`; there from
+/// lobomfz/VIctory-xmem cca86c9, Spel0.)
+const PHOTO: (u64, u32, u32) = (960, 536, 28);
+
+/// Whether title texture `resource` is of a kind copied back. Of the photo's kind only the
+/// photo target itself (a linear texture of one level and one slice,
+/// `crate::resource::linear_target_kind`): any other 960x536 RGBA8 texture that shaders or
+/// draws write would be read back with every list that writes it.
 pub(crate) fn wanted(resource: This) -> bool {
     let kinds = kinds();
     !kinds.is_empty()
-        && crate::resource::texture_kind(resource).is_some_and(|k| kinds.contains(&k))
+        && crate::resource::texture_kind(resource).is_some_and(|k| {
+            kinds.contains(&k) && (k != PHOTO || crate::resource::linear_target_kind(resource) == Some(PHOTO))
+        })
 }
 
 /// An outstanding write to a specific allocation. Mapping and resource

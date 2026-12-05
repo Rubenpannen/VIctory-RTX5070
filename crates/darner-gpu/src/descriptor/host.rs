@@ -7631,6 +7631,16 @@ fn kept_apart() -> bool {
 /// buffer object. The slot then showed a copy nothing brought up to date,
 /// and what shaders wrote through it was looked for in the other copy.
 pub(crate) fn buffer_copy(view: &View) -> Option<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> {
+    // This fork's: a constant buffer view on a copy of its own bytes ([`constant_own`]): that
+    // copy. Others, on their buffer's copy, are not brought up to date here, as before.
+    if let &View::Constant(address, size) = view {
+        let theirs = crate::shadow::find(address, u64::from(size))?;
+        if theirs.gpu(address).is_multiple_of(256) {
+            return None;
+        }
+        let (copy, _) = constant_own(address, size)?;
+        return Some((copy, address, u64::from(size)));
+    }
     let (address, len) = buffer_range(view)?;
     if len == 0 {
         return None;
@@ -7648,6 +7658,19 @@ pub(crate) fn buffer_copy(view: &View) -> Option<(std::sync::Arc<crate::shadow::
     let shadow = crate::shadow::find(address, len)?;
     let carries = widens(view, &shadow);
     Some((view_home(shadow, address, len, view_elements(view)?, carries), address, len))
+}
+
+/// This fork's fix: where a constant buffer view of `size` bytes at `address` is not on 256
+/// bytes of its buffer's host copy (the host's alignment; the console needs 16), a copy of its
+/// own bytes, which starts at `address` ([`crate::shadow::exact`]), and the view's address
+/// there. Such a view was left null and its shaders read zeros (`0x28969540`, 64 bytes past
+/// 256, in the RTX 5070's runs of 2026-11-26). `DARNER_CBV_ALIGN` moves the title's own pool
+/// onto 256 bytes; this is for the views that still are not. (From the old tree's 666217794
+/// at the tag `before-darner`.)
+fn constant_own(address: u64, size: u32) -> Option<(std::sync::Arc<crate::shadow::Shadow>, u64)> {
+    let own = crate::shadow::exact(address, u64::from(size))?;
+    let gpu = own.gpu(address);
+    gpu.is_multiple_of(256).then_some((own, gpu))
 }
 
 /// Whether the slot of buffer view `view` is made on `shadow` itself when its
@@ -8430,13 +8453,19 @@ fn make_twinned(
                 return constant_twinned(&shadow.buffer, gpu, size, at, twin)
                     .then(|| Some(shadow.buffer.clone()));
             }
-            if gpu % 256 != 0 {
-                once!(
-                    address = format_args!("{address:#x}"),
-                    "constant buffer not 256-byte aligned on the host"
-                );
-                return None;
-            }
+            // (This fork's: off 256 bytes, on a copy of its own bytes, [`constant_own`].)
+            let (shadow, gpu) = if gpu % 256 != 0 {
+                let Some(own) = constant_own(address, size) else {
+                    once!(
+                        address = format_args!("{address:#x}"),
+                        "constant buffer not 256-byte aligned on the host, and no copy of its own"
+                    );
+                    return None;
+                };
+                own
+            } else {
+                (shadow, gpu)
+            };
             let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC {
                 BufferLocation: gpu,
                 SizeInBytes: constant_bytes(size),
@@ -10018,6 +10047,37 @@ mod tests {
         assert!(!hurry_due(1, true, 4, 4), "the count reached");
         assert!(!hurry_due(1, true, 5, 4), "the count reached, noted");
         assert!(!hurry_due(1, true, 0, 0), "DARNER_HURRY_PASSES=0");
+    }
+
+    /// This fork's: a constant buffer view 64 bytes into its buffer's copy (the host needs 256)
+    /// is made on a copy of its own bytes, which starts at the view, and that copy is the one
+    /// brought up to date for it; a view on 256 bytes stays on its buffer's copy, which is not
+    /// brought up to date here. (The old tree's test, 666217794.)
+    #[test]
+    fn a_constant_buffer_view_off_256_bytes_gets_a_copy_of_its_own() {
+        if host().is_none() {
+            return; // no host GPU here
+        }
+        let Some(heap) = HostHeap::new(false, 2) else {
+            return;
+        };
+        let memory = vec![0u64; 1 << 13];
+        let start = (memory.as_ptr() as u64).next_multiple_of(4096);
+        let key = start as usize;
+        crate::shadow::register(key, start, 4096);
+        let off = View::Constant(start + 64, 256);
+        let on = View::Constant(start, 256);
+        let made = (make(&off, heap.cpu(0)), make(&on, heap.cpu(1)));
+        let refreshed = (buffer_copy(&off), buffer_copy(&on));
+        let theirs = crate::shadow::find(start, 4096);
+        crate::shadow::unregister(key, start);
+        let made_off = made.0.expect("a view").expect("a buffer");
+        let (copy, address, bytes) = refreshed.0.expect("its own copy, brought up to date");
+        assert_eq!((copy.span(), address, bytes), ((start + 64, 256), start + 64, 256));
+        assert_eq!(made_off, copy.buffer, "the descriptor and the refresh share a copy");
+        let made_on = made.1.expect("a view").expect("a buffer");
+        assert!(refreshed.1.is_none());
+        assert_eq!(Some(made_on), theirs.map(|s| s.buffer.clone()), "its buffer's copy");
     }
 
     /// A constant buffer view larger than the host takes is cut to what it
