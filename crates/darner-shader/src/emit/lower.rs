@@ -13237,7 +13237,11 @@ impl<'a> Lower<'a> {
         if op == 72 {
             // Width, height, depth or layers, levels (per dmask) of the level
             // in the first address: DXIL's dimensions; a channel DXIL leaves
-            // out reads 1 (UAVs: one level).
+            // out reads 1 (UAVs: one level). A level past the view's last reads
+            // sizes of 0, as on the console (this fork's fix): D3D12 leaves them
+            // undefined there, and a shader looping down to a size of 0 could run
+            // on forever. (From the old tree's 5ddac485d at the tag `before-darner`;
+            // there after Kelvaroq's VICTORY_RESINFO_MIP_BOUNDS, stellarr-studio.)
             let h = self.handle(site, src, false, props)?;
             let mip = if uav {
                 self.s.m.undef(self.s.t.i32)
@@ -13258,12 +13262,23 @@ impl<'a> Lower<'a> {
             let Operand::Vector { reg, .. } = *data else {
                 return Err("an image result");
             };
+            let inside = (!uav).then(|| {
+                let levels = self.s.m.extract(c, d, 3);
+                self.s.m.cmp(c, pred::IULT, mip, levels)
+            });
             for (k, ch) in (0..4u32).filter(|ch| dmask >> ch & 1 != 0).enumerate() {
                 let mut x = if ch == 3 && uav || !present[ch as usize] {
                     one
                 } else {
                     self.s.m.extract(c, d, ch)
                 };
+                if let Some(inside) = inside
+                    && ch < 3
+                    && present[ch as usize]
+                {
+                    let zero = self.s.m.i32(0);
+                    x = self.s.m.select(c, inside, x, zero);
+                }
                 if kind == 9 && ch == 2 {
                     // D3D reports cubes; the console's `resinfo` counts faces.
                     let six = self.s.m.i32(6);
