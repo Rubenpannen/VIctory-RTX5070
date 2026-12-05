@@ -133,13 +133,21 @@ Status, 2026-12-05:
   - Dropped: none of them. `made_null` cannot happen as Darner is run here (the slot gets the
     neutral texture instead, `DARNER_GONE_NEUTRAL`, Darner's default), and `no_room` only
     when the park is full too (the launcher's `DARNER_TEX_PARK=1` holds no slot back before).
-  - New, for states the old tree did not have: the events `made_neutral` and `shown_moved`
-    (`DARNER_TEX_PARK=2`), and the reasons `park_pass`, `small` (`DARNER_SMALL_WHEN_FULL`),
+  - New, for states the old tree did not have: the events `made_neutral`, `shown_moved`
+    (`DARNER_TEX_PARK=2`) and `made_again` (below), and the reasons `park_pass`, `small` (`DARNER_SMALL_WHEN_FULL`),
     `over_line`, `parked`, `tiny` (texture residency) and `stand_in` (`DARNER_NO_NEUTRAL`).
     The first two of these reasons make a line however short the wait; the others are only
     noted on the slot's next line.
-  - Not in the file: slots made null by slot eviction (`DARNER_SLOT_EVICT`), which Darner does
-    on purpose and logs itself.
+  - Slot eviction (`DARNER_SLOT_EVICT`, set by the launcher) lets the copy of a texture go for
+    room and makes its slots null. With the launcher's settings only slots that draws read
+    through a table are taken (`DARNER_SAMPLED_EVICT=0`: none that shaders pick by index). A
+    slot so made null gets a `made_again` line when its texture is made again, with how long
+    it was null: a short time is a texture let go while in use (added after the port, at the
+    owner's word that the picture goes before memory). Darner counts the same by texture in
+    its own line. A slot whose texture is not asked for again has no line. Not exercised by
+    a run yet: slot eviction let nothing go in the three runs below, nor in a fourth of the
+    build with this event in it (it started cleanly; a median of 37.3 ms a frame, with two
+    translator fixes not yet committed in the same build).
   - Three runs with `DARNER_TEXTURE_MISS=1000` (bench, 120 s): medians of 28.4, 33.3 and
     32.8 ms a frame (the baseline's: 31.8 to 38.2). The third, of the code as it is, wrote
     129,393 lines (16 MB): `up_to_date` 109,130, `shown_new` 11,343, `waiting` 8,850,

@@ -2199,6 +2199,10 @@ pub(crate) fn make_waiting() {
             };
             if same && let Some(Some(host)) = heap.host.get() {
                 host.mirror(index, handle, true);
+                // This fork's `DARNER_TEXTURE_MISS` (diagnostics builds): the `made_again`
+                // line of a slot that slot eviction had made null.
+                #[cfg(feature = "diagnostics")]
+                crate::texmiss::made_again(index, resource, || view(handle));
             }
         }
     }
@@ -2664,6 +2668,9 @@ pub(crate) fn evict_slots(resource: usize, raw: usize, slots: &[EvictionSlot]) -
                 handles.push(handle);
             }
             n += 1;
+            // (This fork's `DARNER_TEXTURE_MISS`: since when, for the slot's `made_again` line.)
+            #[cfg(feature = "diagnostics")]
+            crate::texmiss::evicted(index, resource);
         }
     }
     (n, changed)

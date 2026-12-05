@@ -49,6 +49,13 @@
 //!     stayed away (`HostHeap::texture_slot_gone`): it shows nothing from
 //!     now on, or, with `DARNER_GONE_NEUTRAL` (Darner's default), the
 //!     neutral texture. `waited_ms` since the first look that found it away.
+//!   - `made_again`: slot eviction (`DARNER_SLOT_EVICT`) had made the slot
+//!     null, letting its texture's host copy go for room on the card, and
+//!     the texture was made again as something asked for it: `waited_ms`
+//!     since the slot was made null. A short one is a texture let go while
+//!     it was in use (Darner's own line counts those made again within two
+//!     seconds, `resource::slot_evict_line`, by texture; here by slot).
+//!     Always written. A slot the title wrote again meanwhile has no line.
 //!   - `waiting`: every few seconds, a slot still in the queue that waits
 //!     for its memory (the longest written of them, [`WAITING_MOST`] at
 //!     most), with `waited_ms` and `frames` so far (as of `up_to_date`),
@@ -87,9 +94,9 @@
 //! The lines hold addresses and descriptions of the title's data, so the
 //! file may not lie in a source tree (`darner_core::ensure_outside_repo`).
 //!
-//! Not in the file: slots made null by slot eviction (`DARNER_SLOT_EVICT`:
-//! Darner lets the copy of a texture not sampled for long go on purpose,
-//! and has its own line of it, `resource::slot_evict_line`).
+//! Not in the file: a slot made null by slot eviction whose texture is not
+//! asked for again (Darner let the copy of a texture not used for long go
+//! on purpose, and nothing missed it).
 //!
 //! This fork's addition (from the old tree's `texmiss.rs` at the tag
 //! `before-darner`: 489b474b2, 1e61fb564). The old tree's `texlate.rs`, the
@@ -147,6 +154,9 @@ const WAITING_EVERY_MS: u64 = 5000;
 const FRAMES_KEPT: usize = 1 << 14;
 /// A flip asked longer ago than this and never heard of again is forgotten.
 const ASKED_KEPT_MS: u64 = 120_000;
+/// A slot made null by slot eviction longer ago than this is forgotten: its
+/// texture was not missed.
+const EVICTED_KEPT_MS: u64 = 600_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Event {
@@ -157,6 +167,7 @@ enum Event {
     NotShown,
     MadeNull,
     MadeNeutral,
+    MadeAgain,
     Waiting,
     WaitingAll,
 }
@@ -171,6 +182,7 @@ impl Event {
             Event::NotShown => "not_shown",
             Event::MadeNull => "made_null",
             Event::MadeNeutral => "made_neutral",
+            Event::MadeAgain => "made_again",
             Event::Waiting => "waiting",
             Event::WaitingAll => "waiting_all",
         }
@@ -251,7 +263,7 @@ impl Slots {
                 }
                 Some(taken)
             }
-            Event::Waiting => self.held.get(&slot).copied(),
+            Event::MadeAgain | Event::Waiting => self.held.get(&slot).copied(),
             Event::WaitingAll => None,
         }
     }
@@ -308,6 +320,9 @@ struct File {
     slots: Slots,
     /// When each flip not yet heard of was asked, by heap, slot and record.
     asked: HashMap<(usize, u32, u64), u64>,
+    /// When slot eviction made each slot null, by slot and title texture,
+    /// until the texture is made again.
+    evicted: HashMap<(u32, usize), u64>,
     frames: Frames,
     /// Lines since the last flush.
     unflushed: u32,
@@ -369,6 +384,7 @@ fn open() -> bool {
                 least,
                 slots: Slots::default(),
                 asked: HashMap::new(),
+                evicted: HashMap::new(),
                 frames: Frames::new(FRAMES_KEPT),
                 unflushed: 0,
             });
@@ -803,6 +819,40 @@ pub(crate) fn gone(slot: u32, view: impl FnOnce() -> Option<View>, neutral: bool
     emit(event, slot, view().as_ref(), &line, true);
 }
 
+/// Slot eviction made slot `index` null, to let the host copy of title
+/// texture `resource` go: since when, for the line of its being made again.
+pub(crate) fn evicted(index: u32, resource: usize) {
+    if !on() {
+        return;
+    }
+    if let Some(file) = FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        file.evicted
+            .insert((index, resource), crate::host::now_ms());
+    }
+}
+
+/// Title texture `resource` has a host copy again and slot `index`, which
+/// waited for it and holds `view`, is made from it: its `made_again` line,
+/// if slot eviction had made it null.
+pub(crate) fn made_again(index: u32, resource: usize, view: impl FnOnce() -> Option<View>) {
+    if !on() {
+        return;
+    }
+    let since = FILE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|file| file.evicted.remove(&(index, resource)));
+    let Some(since) = since else {
+        return;
+    };
+    let line = Line {
+        waited_ms: Some(crate::host::now_ms().saturating_sub(since)),
+        ..Line::default()
+    };
+    emit(Event::MadeAgain, index, view().as_ref(), &line, true);
+}
+
 /// Whether the slots still waiting are to be written now: every
 /// [`WAITING_EVERY_MS`].
 fn waiting_due(now: u64) -> bool {
@@ -877,6 +927,8 @@ pub(crate) fn pass(
         }
         file.asked
             .retain(|_, asked| now.saturating_sub(*asked) < ASKED_KEPT_MS);
+        file.evicted
+            .retain(|_, since| now.saturating_sub(*since) < EVICTED_KEPT_MS);
     }
 }
 
@@ -1003,6 +1055,7 @@ mod tests {
         slots.note(3, Why::Away, 40);
         slots.note(3, Why::Neutral, 50);
         assert_eq!(slots.take(Event::Waiting, 3), Some(slots.held[&3]));
+        assert_eq!(slots.take(Event::MadeAgain, 3), Some(slots.held[&3]));
         assert_eq!(slots.held[&3].since, 40);
         let taken = slots.take(Event::UpToDate, 3).unwrap();
         assert_eq!(taken.since, 40);
