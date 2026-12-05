@@ -44,6 +44,11 @@ Two corrections to what was said before this reading:
 Status, 2026-12-05:
 
 - Fixes 1 and 9 are in (d27344523). Each was read in Darner's code first: it had neither.
+- Fixes 4, 5 and 7 are in (f173adadc), each inside Darner's own mechanism: the photo's kind in
+  its copy-back list, a copy of its own bytes for a constant view off 256 bytes, and its
+  `VirtualProtect` handler through the write watch. In the bench runs none of the three was seen
+  to act on the picture (no photo taken, no protection change over guarded memory).
+- Fix 6 (the live quad) is not ported: the owner has not seen glass sparkle on Darner.
 - Fix 2 is not needed for this title: a pass over every shader of its archive (below) finds none
   refused for a partial typed buffer store. It stays a fault of Darner's for other titles.
 - Fix 3 has a counterpart in Darner after all, from the other end: `DARNER_AMBIENT_SPECULAR`
