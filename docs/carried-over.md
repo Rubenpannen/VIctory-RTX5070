@@ -75,7 +75,7 @@ could not confirm in code.
 | Switch | Nearest thing in Darner | What ours adds |
 |---|---|---|
 | `DRAW_STATS` | `cardmeter.rs`, `DARNER_CARD_METER_PIXELS` (per pipeline, summed) | A line per indirect draw, picked by name, with its arguments and mesh counts |
-| `TEXTURE_MISS` | `popwatch.rs`, the slot warnings in `draw.rs` | The file of textures shown late or not at all |
+| `TEXTURE_MISS` | The sums of the texture pass and of the flips (`SERVED`, `LATE` and `FLIPPED` in `descriptor/host.rs`, `HEAP_TEXTURE_SLOTS` in `draw.rs`); `popwatch.rs` compares presented pictures and names no slot | The file of textures shown late or not at all, a line a slot |
 | `MARK_KEY` | `capture.rs` (F9 captures a frame) | A numbered mark in the log. F7 is Darner's hard texture flush, so the mark takes another key |
 | `MEMDIFF` | none | The whole tool. F8 and F9 are taken in Darner, so it takes other keys |
 | `PIX` | `marks.rs`, `DARNER_COPY_MARKS` (events around copies only) | Loading the PIX capturer, a capture at a mark, markers per pipeline |
@@ -95,8 +95,43 @@ Status, 2026-12-05:
 - `DRAW_STATS` is in as `DARNER_DRAW_STATS` (`crates/darner-gpu/src/drawstats.rs`), around the
   indirect draw executed at its call; a draw held back to be joined is not counted. A run with
   the vegetation's mesh shader named wrote 71,468 lines over 2,608 frames, all `ok`.
-- `TEXTURE_MISS` is not ported yet: two modules of about 600 lines with some 25 call sites in
-  the texture pass, the descriptor heap code and the resource code, where Darner differs most.
+- `TEXTURE_MISS` is in as `DARNER_TEXTURE_MISS=<ms>` (`crates/darner-gpu/src/texmiss.rs`, whose
+  header has the columns). Each line is written where Darner counts the event: beside the
+  pass's slot outcomes in `draw.rs`, and in `descriptor/host.rs` at `note_served`, at the flips
+  (`texture_slots_flip`) and at `texture_slot_gone`.
+  - Not carried: the old `texlate.rs` (the log's sums of the same waits). Darner has those
+    sums, in frames: `SERVED`, `LATE`, `FLIPPED`.
+  - Darner's queue entry holds the frame a slot was written in and no time, and its flips no
+    time either. The module keeps the time of each frame's first pass and when each flip was
+    last asked, so `waited_ms` of an `up_to_date` or `waiting` line is to a frame, and empty
+    where the frame is not known. Darner's queue also counts a slot whose memory comes as
+    written anew then (its own count of slots served after their memory was found not there
+    stayed 0 in these runs), so the module keeps when a slot was first found held up, and
+    `waited_ms` is since then where that is longer.
+  - Carried, all of the old events: `up_to_date`, `shown_new`, `shown_sharper`, `not_shown`,
+    `made_null`, `waiting`, `waiting_all`; and all of the old reasons: `away`, `no_more`,
+    `no_room`, `neutral`, `turn`.
+  - Dropped: none of them. `made_null` cannot happen as Darner is run here (the slot gets the
+    neutral texture instead, `DARNER_GONE_NEUTRAL`, Darner's default), and `no_room` only
+    when the park is full too (the launcher's `DARNER_TEX_PARK=1` holds no slot back before).
+  - New, for states the old tree did not have: the events `made_neutral` and `shown_moved`
+    (`DARNER_TEX_PARK=2`), and the reasons `park_pass`, `small` (`DARNER_SMALL_WHEN_FULL`),
+    `over_line`, `parked`, `tiny` (texture residency) and `stand_in` (`DARNER_NO_NEUTRAL`).
+    The first two of these reasons make a line however short the wait; the others are only
+    noted on the slot's next line.
+  - Not in the file: slots made null by slot eviction (`DARNER_SLOT_EVICT`), which Darner does
+    on purpose and logs itself.
+  - Three runs with `DARNER_TEXTURE_MISS=1000` (bench, 120 s): medians of 28.4, 33.3 and
+    32.8 ms a frame (the baseline's: 31.8 to 38.2). The third, of the code as it is, wrote
+    129,393 lines (16 MB): `up_to_date` 109,130, `shown_new` 11,343, `waiting` 8,850,
+    `waiting_all` 38, `made_neutral` 28, `not_shown` 4. Seen as reasons: `turn`, `away`,
+    `over_line`, `parked`, `neutral`, `no_more`. Not seen in these runs: `made_null`,
+    `shown_sharper` (2 in the second run), `shown_moved`, `no_room`, `park_pass`, `small`,
+    `tiny`, `stand_in`. The file's turns agree with Darner's own count in the log (the same
+    largest, 88; a smaller sum, as turns of one frame make no line).
+  - As in the old tree, a slot that waited two frames or more for its turn gets its line
+    whatever the milliseconds asked for (92,372 of the third run's lines have `turn`), and
+    `not_shown` goes through the milliseconds (4 lines, where Darner's log counts 13,959).
 
 ### Tier 2: carried over behind a switch, off (8)
 

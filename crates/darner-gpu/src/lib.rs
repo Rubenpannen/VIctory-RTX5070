@@ -366,6 +366,9 @@ pub fn ab_on_change(hook: fn(&str, bool)) {
 }
 #[cfg(windows)]
 mod tdr;
+// This fork's addition: `DARNER_TEXTURE_MISS`.
+#[cfg(all(windows, feature = "diagnostics"))]
+mod texmiss;
 #[cfg(windows)]
 mod texture;
 pub mod timeline;

@@ -56,7 +56,8 @@ const YOUNG: u64 = 8;
 const SENTINEL: u64 = u64::MAX;
 
 /// The data folder (the file goes into its `logs`); `None` where there is none.
-fn folder() -> Option<&'static std::path::PathBuf> {
+/// (Also for `crate::texmiss`.)
+pub(crate) fn folder() -> Option<&'static std::path::PathBuf> {
     static FOLDER: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
     FOLDER
         .get_or_init(|| Some(darner_core::Config::load().ok()?.data_dir))
@@ -77,8 +78,9 @@ fn civil(days: u64) -> (u64, u64, u64) {
 }
 
 /// The time now: the date as `yyyymmdd`, and hours, minutes, seconds and
-/// milliseconds of the day (UTC, as the log's lines).
-fn clock() -> (String, [u64; 4]) {
+/// milliseconds of the day (UTC, as the log's lines). (Also for
+/// `crate::texmiss`.)
+pub(crate) fn clock() -> (String, [u64; 4]) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();

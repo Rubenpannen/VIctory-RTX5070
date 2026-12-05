@@ -1758,6 +1758,10 @@ impl Tells<'_> {
             let host = self.host;
             rest(0, || host.texture_slots_told(&mut self.told));
         }
+        // This fork's `DARNER_TEXTURE_MISS` (diagnostics builds): the lines of the slots
+        // the queue has been told are up to date, its lock let go.
+        #[cfg(feature = "diagnostics")]
+        crate::texmiss::told();
         self.rechecks.clear();
     }
 }
@@ -4657,6 +4661,10 @@ impl State {
         if crate::bench::on() {
             HEAP_TEXTURES_CENSUS_PACE.store(frame.wrapping_add(1), Ordering::Release);
         }
+        // This fork's `DARNER_TEXTURE_MISS` (diagnostics builds): the frame's time, and
+        // every few seconds a line for each slot that still waits for its memory.
+        #[cfg(feature = "diagnostics")]
+        crate::texmiss::pass(heap, host, frame, room, &census);
         // Where the card's memory is, and what the due slots would need
         // (`DARNER_CARD_ACCOUNTING=1`; a line when the card first has no
         // room, and every five seconds after it).
@@ -4926,6 +4934,9 @@ impl State {
                 if mapped == 0 {
                     HEAP_TEXTURES_AWAY.fetch_add(1, Ordering::Relaxed);
                     outcome(slot_outcome::AWAY);
+                    // (This fork's `DARNER_TEXTURE_MISS`: noted for the slot's line.)
+                    #[cfg(feature = "diagnostics")]
+                    crate::texmiss::why(index, crate::texmiss::Why::Away);
                     // Streamed out: what the slot showed is let go.
                     rest(0, || host.texture_slot_gone(index));
                     tells.tell(index, write, Told::Later(frame, most));
@@ -4937,6 +4948,9 @@ impl State {
                     if mapped <= rest(0, || host.texture_slot_mapped(index)) {
                         HEAP_TEXTURES_PARTLY[0].fetch_add(1, Ordering::Relaxed);
                         outcome(slot_outcome::NO_MORE);
+                        // (This fork's `DARNER_TEXTURE_MISS`: noted for the slot's line.)
+                        #[cfg(feature = "diagnostics")]
+                        crate::texmiss::why(index, crate::texmiss::Why::NoMore);
                         tells.tell(index, write, Told::Later(frame, most));
                         continue;
                     }
@@ -5096,6 +5110,10 @@ impl State {
                                 }
                             }
                         };
+                    // This fork's `DARNER_TEXTURE_MISS` (diagnostics builds): what became of
+                    // the slot with no room, noted for its line (held back, if none of these).
+                    #[cfg(feature = "diagnostics")]
+                    crate::texmiss::no_room(index, [small, pass_full, first_upload, tiny, parked]);
                     if small {
                         small_made += 1;
                     } else if pass_full {
@@ -5256,6 +5274,9 @@ impl State {
             if same {
                 HEAP_TEXTURES_SAME.fetch_add(1, Ordering::Relaxed);
                 outcome(slot_outcome::SAME);
+                // (This fork's `DARNER_TEXTURE_MISS`: the slot's `up_to_date` line.)
+                #[cfg(feature = "diagnostics")]
+                crate::texmiss::up_to_date(index, write, view.as_ref(), there, room);
                 if let (Some(sync), Some(key), Some(handle)) = (sync.as_deref_mut(), bake_key, heap.handle(index)) {
                     if let Some(copy) = crate::resource::host_copy(resource) {
                         sync.keep.push(copy);
@@ -5397,6 +5418,9 @@ impl State {
                 // detile and upload all of it once more.
                 HEAP_TEXTURES_TABLED.fetch_add(1, Ordering::Relaxed);
                 outcome(slot_outcome::TABLED);
+                // (This fork's `DARNER_TEXTURE_MISS`: the slot's `up_to_date` line.)
+                #[cfg(feature = "diagnostics")]
+                crate::texmiss::up_to_date(index, write, view.as_ref(), there, room);
                 tells.tell(index, write, Told::Done(again));
                 continue;
             }
@@ -5406,6 +5430,9 @@ impl State {
             // streamed texture of the heap held a staging buffer of its full
             // size for good.)
             outcome(if ahead.is_some() { slot_outcome::AHEAD } else { slot_outcome::LISTED });
+            // (This fork's `DARNER_TEXTURE_MISS`: the slot's `up_to_date` line.)
+            #[cfg(feature = "diagnostics")]
+            crate::texmiss::up_to_date(index, write, view.as_ref(), there, room);
             let staged_fingerprint = rest(2, || {
                 let memory = if again.is_none() && heap_recheck() { crate::texture::staged_memory(resource) } else { None };
                 memory.map(|(at, len)| (at, len, crate::texture::fingerprint(at, len)))

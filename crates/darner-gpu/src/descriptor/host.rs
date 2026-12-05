@@ -2300,6 +2300,20 @@ impl TextureQueue {
         self.entry(index).is_none_or(|e| e.flags & (FLAG_MAPPED | FLAG_CHECKED) != 0)
     }
 
+    /// This fork's addition, for `crate::texmiss` (`DARNER_TEXTURE_MISS`): the slots
+    /// that wait for their memory (looked at and not uploaded, or uploaded in part: the
+    /// census's places 2 and 3), each with the frame it was written in, the looks that
+    /// found nothing to upload, and the bytes mapped at its last upload in part.
+    #[cfg(feature = "diagnostics")]
+    fn still_waiting(&self) -> Vec<(u32, u64, u8, u64)> {
+        let waits = |e: &&Entry| matches!(entry_census_kind(e), Some(0 | 1));
+        let told = |e: &Entry| (e.index, e.written, e.looks, self.mapped(e.index));
+        match &self.due_buckets {
+            Some(buckets) => buckets.by_due.values().flatten().filter(waits).map(told).collect(),
+            None => self.entries.iter().filter(waits).map(told).collect(),
+        }
+    }
+
     /// Diagnostic description of slot `index` at `frame`.
     #[cfg(feature = "diagnostics")]
     fn slot_state(&self, index: u32, frame: u64) -> String {
@@ -2745,6 +2759,14 @@ impl TextureQueue {
         let Some(e) = self.entry(index).filter(|e| e.write == write) else {
             return;
         };
+        // This fork's `DARNER_TEXTURE_MISS` (diagnostics builds): what the queue holds of
+        // the slot, for its `up_to_date` line (a note on this thread, written after the lock).
+        #[cfg(feature = "diagnostics")]
+        crate::texmiss::served(
+            index,
+            write,
+            [e.written, e.due, u64::from(e.looks), u64::from(e.flags & FLAG_CHECKED != 0), frame],
+        );
         if e.flags & (FLAG_MAPPED | FLAG_CHECKED) != 0 {
             return;
         }
@@ -4140,6 +4162,13 @@ impl HostHeap {
         self.queue(super::queue_site::TELL).mapped(index)
     }
 
+    /// This fork's addition, for `crate::texmiss` (`DARNER_TEXTURE_MISS`): see
+    /// [`TextureQueue::still_waiting`]. Asked every few seconds.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn texture_slots_still_waiting(&self) -> Vec<(u32, u64, u8, u64)> {
+        self.queue(super::queue_site::OTHER).still_waiting()
+    }
+
     /// Takes the ranges of title memory the runtime mapped, unmapped or
     /// wrote since the last call ([`remapped`]) and makes the slots whose
     /// placed texture lies there due from the next frame (by when a write
@@ -4500,6 +4529,10 @@ impl HostHeap {
             self.unmake(index);
         }
         STALE[4].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // This fork's `DARNER_TEXTURE_MISS` (diagnostics builds): the slot's `made_null`
+        // or `made_neutral` line.
+        #[cfg(feature = "diagnostics")]
+        crate::texmiss::gone(index, || view_at(key as u32, (key >> 32) as u32), gone_neutral_on());
         true
     }
 
@@ -4568,6 +4601,13 @@ impl HostHeap {
                 note_before(index, shown, "neutral");
                 let way = self.stand_in_title(noneutral::Site::ShowAfter, index, key, shown, &view, before);
                 LATE[3].fetch_add(u64::from(way == noneutral::Way::Neutral), Relaxed);
+                // (This fork's `DARNER_TEXTURE_MISS`: noted for the slot's line.)
+                #[cfg(feature = "diagnostics")]
+                crate::texmiss::stood(
+                    index,
+                    way == noneutral::Way::Neutral,
+                    matches!(way, noneutral::Way::Tiny | noneutral::Way::Zero | noneutral::Way::Null),
+                );
             } else {
                 noneutral::count(noneutral::Site::ShowAfter, noneutral::class(&view), noneutral::Way::Kept, None, false);
             }
@@ -4806,6 +4846,9 @@ impl HostHeap {
         }
         let heap = std::ptr::from_ref(self) as usize;
         let late = Some(crate::frame::current());
+        // (This fork's `DARNER_TEXTURE_MISS`: since when, for the slot's line.)
+        #[cfg(feature = "diagnostics")]
+        crate::texmiss::asked(heap, index, key);
         job.then(move || {
             let flip = Flip { after: 0, heap, index, handle, key, late, force: false };
             FLIPS.lock().unwrap_or_else(|e| e.into_inner()).push(flip);
@@ -4834,6 +4877,9 @@ impl HostHeap {
     fn flip(&self, list: &crate::host::HostList, index: u32, handle: u64, key: u64, late: Option<u64>, force: bool) {
         use std::sync::atomic::Ordering::{Relaxed, Release};
         let heap = std::ptr::from_ref(self) as usize;
+        // (This fork's `DARNER_TEXTURE_MISS`: since when, for the slot's line.)
+        #[cfg(feature = "diagnostics")]
+        crate::texmiss::asked(heap, index, key);
         let id = NEXT_PENDING_FLIP.fetch_add(1, Relaxed);
         let origin = (std::ptr::from_ref(list) as usize, list.epoch());
         {
@@ -5016,6 +5062,9 @@ impl HostHeap {
             let (true, true, Some(view)) = (f.key != 0 && record_key(f.handle) == f.key, there, view) else {
                 FLIPPED[1].fetch_add(1, Relaxed);
                 LATE[4].fetch_add(u64::from(f.late.is_some()), Relaxed);
+                // (This fork's `DARNER_TEXTURE_MISS`: the slot's `not_shown` line.)
+                #[cfg(feature = "diagnostics")]
+                crate::texmiss::not_shown(f.heap, f.index, f.key, None);
                 continue;
             };
             // Its memory went meanwhile: the texture pass finds that.
@@ -5026,6 +5075,9 @@ impl HostHeap {
                 let len = crate::resource::placed_bytes(resource).unwrap_or(1);
                 if crate::texture::mapped_bytes(address as *const u8, len as usize) == 0 {
                     LATE[4].fetch_add(1, Relaxed);
+                    // (This fork's `DARNER_TEXTURE_MISS`: the slot's `not_shown` line.)
+                    #[cfg(feature = "diagnostics")]
+                    crate::texmiss::not_shown(f.heap, f.index, f.key, Some(&view));
                     continue;
                 }
             }
@@ -5052,6 +5104,10 @@ impl HostHeap {
                 if f.late.is_some() && was != 0 {
                     same_bytes(was, f.key);
                 }
+                // This fork's `DARNER_TEXTURE_MISS` (diagnostics builds): the slot's
+                // `shown_new`, `shown_sharper` or `shown_moved` line.
+                #[cfg(feature = "diagnostics")]
+                crate::texmiss::shown(f.heap, f.index, f.key, &view, f.late, f.force);
                 if let Some(since) = f.late {
                     late_flipped += 1;
                     let frames = crate::frame::current().saturating_sub(since);
