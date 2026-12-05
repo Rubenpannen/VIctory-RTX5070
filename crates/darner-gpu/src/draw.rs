@@ -3159,6 +3159,9 @@ impl State {
         if self.host_pipeline != p.pso.as_raw() as usize {
             // SAFETY: an open list and a live pipeline.
             unsafe { l.SetPipelineState(&p.pso) };
+            // This fork's `DARNER_PIX=1`: the pipeline named for a PIX capture.
+            #[cfg(feature = "diagnostics")]
+            crate::host::pix::name_pipeline(l, &p.name);
             self.host_pipeline = p.pso.as_raw() as usize;
             if p.mesh {
                 list.mesh_bound();

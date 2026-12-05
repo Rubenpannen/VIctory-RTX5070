@@ -40,6 +40,16 @@ pub(crate) fn presented() {
     }
 }
 
+/// How many milliseconds ago the last frame was shown; `None` before the first, and with
+/// `DARNER_STALL_REPORT=0`, which stops this clock. This fork's addition, for the stack
+/// dumps on a stall (`DARNER_STALL_STACKS`, `darner_loader`'s `stacks`).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn since_presented_ms() -> Option<u64> {
+    let last = LAST.load(Relaxed);
+    let start = START.get()?;
+    (last != 0).then(|| (start.elapsed().as_millis() as u64).saturating_sub(last))
+}
+
 /// Whether `now_ms` is a stall after a last frame at `last_ms` (0: none yet).
 fn stalled(last_ms: u64, now_ms: u64) -> bool {
     last_ms != 0 && now_ms.saturating_sub(last_ms) >= STALL_SECS * 1000

@@ -35,7 +35,7 @@ mod image_watch;
 #[cfg(windows)]
 pub use darner_gpu::frame::decline_coupled_interval;
 #[cfg(all(windows, feature = "diagnostics"))]
-pub use darner_gpu::frame_phase;
+pub use darner_gpu::{frame_phase, since_present_ms};
 pub use darner_gpu::frames_begun;
 #[cfg(windows)]
 pub use darner_gpu::cpu_mirror_files;

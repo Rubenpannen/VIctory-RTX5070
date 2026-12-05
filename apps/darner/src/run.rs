@@ -1187,6 +1187,8 @@ fn redraw_prompts(
 #[cfg(all(windows, feature = "diagnostics"))]
 fn diagnostics(image: &darner_loader::LoadedImage, cfg: &darner_core::Config) {
     darner_loader::dump_stacks_on_schedule();
+    // This fork's `DARNER_STALL_STACKS`: the stacks again whenever no frame is shown for a second.
+    darner_loader::dump_stacks_on_stall(darner_hle::since_present_ms);
     darner_loader::profile_on_schedule(darner_hle::frame_phase);
     // `DARNER_PROFILE=1`: the sampling profiler, its files beside the log
     // (`darner play` names one), else in `<cache>/logs`.
@@ -1200,6 +1202,18 @@ fn diagnostics(image: &darner_loader::LoadedImage, cfg: &darner_core::Config) {
     darner_hle::modules::audio::capture::start();
     watch(image.base(), image.info().size_of_image as usize);
     poke(image.base(), image.info().size_of_image as usize);
+    // This fork's debugging aid: `DARNER_MEMDIFF=1` copies the title's writable
+    // sections on F5 and F11 and lists the bytes that tell the two groups
+    // apart, in the data folder (`darner_loader::memdiff`).
+    const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
+    let writable = image
+        .info()
+        .sections
+        .iter()
+        .filter(|s| s.characteristics & IMAGE_SCN_MEM_WRITE != 0)
+        .map(|s| darner_loader::memdiff::Region { name: s.name.clone(), rva: s.rva as usize, len: s.virtual_size as usize })
+        .collect();
+    darner_loader::memdiff::memdiff_on_keys(image.base(), writable, cfg.data_dir.join("memdiff"));
     // Debugging aid: `DARNER_CRASH_SAVE=<rva>:<len>,...` (hex) writes those
     // title ranges to `crash-<rva>.bin` in the cache dir on a crash.
     let size = image.info().size_of_image as usize;

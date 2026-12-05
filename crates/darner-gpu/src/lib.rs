@@ -419,6 +419,13 @@ pub fn frame_phase() -> u32 {
     copystat::phase()
 }
 
+/// How many milliseconds ago the last frame was shown (`None` before the first), for the
+/// stack dumps on a stall (`DARNER_STALL_STACKS`). This fork's addition.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub fn since_present_ms() -> Option<u64> {
+    stall::since_presented_ms()
+}
+
 /// For a run of the title, not for the tools: the process on the cores with the larger
 /// last-level cache, where a processor has them on one half (`DARNER_CACHE_CORES`).
 #[cfg(windows)]

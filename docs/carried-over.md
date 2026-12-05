@@ -81,6 +81,19 @@ could not confirm in code.
 | `PIX` | `marks.rs`, `DARNER_COPY_MARKS` (events around copies only) | Loading the PIX capturer, a capture at a mark, markers per pipeline |
 | `STALL_STACKS` | `stall.rs` (CPU per thread, no stacks) and the walker in `darner-loader` `stacks.rs` (on a timer) | A stall-triggered caller of Darner's own walker, repeated, busiest thread first |
 
+Status, 2026-12-05:
+
+- `MARK_KEY` is in as `DARNER_MARK_KEY`, on F10 (`crates/darner-gpu/src/host/mark.rs`). Its
+  picture is asked of Darner's `screenshot` module, so it is full size and the module reads
+  nothing back itself.
+- `PIX` is in as `DARNER_PIX` (`crates/darner-gpu/src/host/pix.rs`), with its three hooks.
+- `STALL_STACKS` is in as `DARNER_STALL_STACKS`, inside Darner's `darner-loader` `stacks.rs`;
+  it takes the time since the last frame from Darner's own stall clock (`darner-gpu`
+  `stall.rs`), so `DARNER_STALL_REPORT=0` turns it off too.
+- `MEMDIFF` is in as `DARNER_MEMDIFF`, on F5 and F11 (`crates/darner-loader/src/memdiff.rs`).
+- The CI workflow is back unchanged; it names no crates.
+- `DRAW_STATS` and `TEXTURE_MISS` are not ported yet.
+
 ### Tier 2: carried over behind a switch, off (8)
 
 | Switch | Nearest thing in Darner | What is carried |

@@ -10,3 +10,7 @@ read disagree, the comment is right.
 
 | Name | Description | Default | Possible values |
 |---|---|---|---|
+| `DARNER_MARK_KEY` | F10 writes a numbered mark in the log ("MARK n at frame f") and saves the next frame as `marks\mark-<n>-f<frame>.png` under the data folder. *Diagnostics build only.* | on | 0 = the key is off; unset/other = on |
+| `DARNER_PIX` | Loads PIX's GPU capturer before the device is made; a mark (F10) then also takes a GPU capture of the next frame (`mark-<n>-f<frame>.wpix`), and every pipeline bound is named with a marker in its list. *Diagnostics build only.* | off | 1 = on; unset/other = off |
+| `DARNER_STALL_STACKS` | Prints every thread's stack, busiest first, whenever no frame has been shown for this long, and again each further such time the stall lasts (at most 3 times a stall). Needs the stall clock (`DARNER_STALL_REPORT` not 0). *Diagnostics build only.* | 1000 | &lt;ms>[,&lt;dumps>] (at least 100 ms; 12 dumps a run if not given); 0 = off |
+| `DARNER_MEMDIFF` | F5 copies the title's writable sections as group A and F11 as group B; the bytes that are the same within each group and differ between the two are listed in `memdiff\<seconds>\diff.txt` under the data folder. *Diagnostics build only.* | off | 1 = on; unset/other = off |

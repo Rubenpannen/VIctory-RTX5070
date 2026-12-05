@@ -2272,6 +2272,10 @@ fn create() -> anyhow::Result<Host> {
                 tracing::warn!("crash tracing asked for and not there: no device-removed data settings");
             }
         }
+        // This fork's `DARNER_PIX=1` (diagnostics): PIX's GPU capturer, before the device
+        // (a mark then also takes a capture; `pix`).
+        #[cfg(feature = "diagnostics")]
+        pix::load();
         let mut device: Option<ID3D12Device> = None;
         // Diagnostics: the software adapter, on which a shader's wild access
         // is an access violation in this process (a crash report with the
@@ -8876,6 +8880,11 @@ mod menu;
 pub use menu::{settings_pad_capture, settings_pad_key};
 pub(crate) use menu::{followed as followed_link, merged_settings, presets as menu_presets, rows as menu_rows, settings_file, write_whole};
 mod pace;
+// This fork's additions: the mark key, and PIX's GPU capturer for it.
+#[cfg(feature = "diagnostics")]
+mod mark;
+#[cfg(feature = "diagnostics")]
+pub(crate) mod pix;
 mod low_commit;
 mod panel;
 mod overlay;
@@ -20248,6 +20257,10 @@ impl Host {
             let read_now = false;
             #[cfg(test)]
             let read_now = read_now || present_seen::wanted();
+            // This fork's mark key (`mark`): its picture is asked of `crate::screenshot`,
+            // so it is polled before the screenshots are taken.
+            #[cfg(feature = "diagnostics")]
+            mark::poll(frame);
             // A screenshot the title asked for (`crate::screenshot`) is read
             // back at once too.
             let shot = crate::screenshot::take();
