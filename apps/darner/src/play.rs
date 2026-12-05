@@ -54,8 +54,13 @@ const FSR_FILES: [&str; 2] = ["amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_
 /// The AMD PC upscaler DLL (FidelityFX SDK 2.x, used for FSR 4 / FSR 3.1).
 const FSR_UPSCALER_FILE: &str = "amd_fidelityfx_upscaler_dx12.dll";
 
-/// `DARNER_EXACT64` without ray tracing: the two programs CodeFloe issue 267 found right with it off.
-const EXACT64_NO_RT: &str = "71883e40620a567a+7168dd781ca7efb9";
+/// `DARNER_EXACT64` without ray tracing. Darner's own value is the two programs CodeFloe issue 267
+/// found right with it off (`71883e40620a567a+7168dd781ca7efb9`). This fork folds every program of
+/// the skip list here too, with the reflections held ([`SETTINGS`], `DARNER_AMBIENT_REFLECT`):
+/// without that hold the third resolve washed out glasses and screens, on this fork's PC as in
+/// that issue; with it they look normal (the owner's look, 2026-12-05), and no reflection or
+/// screen-probe program is dropped any more (16 were, of the list's 20).
+const EXACT64_NO_RT: &str = "1";
 /// `DARNER_EXACT64` with ray tracing (F1 RAY TRACING software or hardware): all three. Left out,
 /// 34992f2b65a789a5 (the census names it CS_TemporalResolve1_Alpha) takes the ray-traced
 /// reflections off windows and other see-through surfaces (RTX 2080 Ti, hardware ray tracing,
@@ -257,6 +262,17 @@ const SETTINGS: &[(&str, &str)] = &[
     // alone does not). With ray tracing it stays ([`EXACT64_RT`]). `--set DARNER_EXACT64=1` folds
     // all three again.
     ("DARNER_EXACT64", EXACT64_NO_RT),
+    // This fork's: the traced reflections held to the light around right after their resolves
+    // (`darner_gpu`'s `ambient`, `Role::Reflect`), which is what lets `CS_TemporalResolve1_Alpha`
+    // be folded without ray tracing ([`EXACT64_NO_RT`]). It acts only while the title's rays find
+    // nothing. `--set DARNER_AMBIENT_REFLECT=0` with `--set DARNER_EXACT64=71883e40620a567a+7168dd781ca7efb9`
+    // is Darner's own start.
+    ("DARNER_AMBIENT_REFLECT", "1"),
+    // This fork's: the water's tiled light runs (`darner_gpu`'s `pipeline::make`, which leaves its
+    // two programs out unless asked). They are folded first now, and with them the water has the
+    // light of its own depth and no dark tiles (the owner's look, 2026-12-05, this fork's PC).
+    // `--set DARNER_WATER_LIGHT=0` leaves them out again, as Darner's own start does.
+    ("DARNER_WATER_LIGHT", "1"),
     // While DLSS loads, NGX and CUDA reserve 36,864 MB and 20,480 MB at fixed addresses inside the
     // title's window [4 GiB, 128 GiB); on many PCs the title's 6.5 GB heap then found no room and a
     // 2.4 GB reservation after it was refused, and the title ended at start (#238, #291, a Fluxer
