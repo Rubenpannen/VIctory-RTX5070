@@ -17,8 +17,8 @@ pub(super) struct Worker {
     value: u64,
     /// Allocator, list, and the fence value its last run ends with.
     lists: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, u64)>,
-    /// The name the next lists sent get (empty: none), which the system's
-    /// breadcrumbs name them by after the card is lost.
+    /// The name the next lists sent get (empty: "replay: unnamed list"),
+    /// which the system's breadcrumbs name them by after the card is lost.
     pub(super) label: String,
 }
 
@@ -78,9 +78,15 @@ impl Worker {
             list.Reset(&*allocator, None)?;
             record(list);
             list.Close()?;
-            if !self.label.is_empty() {
-                let _ = list.SetName(&windows::core::HSTRING::from(self.label.as_str()));
-            }
+            // Every time: lists are used again, and one sent without a label
+            // kept the name of its last use, under which the breadcrumbs
+            // then reported it, with that list's commands.
+            let name = if self.label.is_empty() {
+                "replay: unnamed list"
+            } else {
+                self.label.as_str()
+            };
+            let _ = list.SetName(&windows::core::HSTRING::from(name));
             self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
             self.value += 1;
             *last = self.value;
@@ -218,7 +224,10 @@ pub(super) fn removal_report(
             // The ones just before, which may still have been running.
             for i in at.saturating_sub(2)..at {
                 if let Some(what) = ops(&name, i) {
-                    line.push_str(&format!("; before it, command {i} ({}): {what}", op_name(history[i])));
+                    line.push_str(&format!(
+                        "; before it, command {i} ({}): {what}",
+                        op_name(history[i])
+                    ));
                 }
             }
             stopped.push(line);

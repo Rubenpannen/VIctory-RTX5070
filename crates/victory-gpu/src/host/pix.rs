@@ -1,7 +1,7 @@
 //! `VICTORY_PIX=1` (diagnostics builds): PIX's GPU capturer
 //! (`WinPixGpuCapturer.dll` of the newest PIX installed under
 //! `C:\Program Files\Microsoft PIX`) is loaded before the device is made, a
-//! mark ([`super::mark`], F8) also takes a GPU capture of the next frame
+//! mark ([`super::mark`], F7) also takes a GPU capture of the next frame
 //! (`mark-<n>-f<frame>.wpix` in the marks folder under the data folder, opened
 //! in PIX), and every pipeline bound is named in its list with a marker, for a
 //! capture to say which pass is which. A capture costs seconds. Off unless
@@ -62,7 +62,7 @@ pub(super) fn load() {
     let _ = CAPTURE.set(f);
     tracing::info!(
         dll = %dll.display(),
-        "VICTORY_PIX=1: PIX's GPU capturer loaded; a mark (F8) takes a capture of the next frame"
+        "VICTORY_PIX=1: PIX's GPU capturer loaded; a mark (F7) takes a capture of the next frame"
     );
 }
 

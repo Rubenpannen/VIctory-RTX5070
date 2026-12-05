@@ -480,7 +480,10 @@ pub fn listing(folder: &Path, lists: (u32, u32), line: &mut dyn FnMut(&str)) -> 
     let index: HashMap<u32, &wire::Resource> = frame.resources.iter().map(|r| (r.id, r)).collect();
     for (n, c) in frame.contents.iter().enumerate() {
         let Some(r) = index.get(&c.res) else {
-            line(&format!("contents {n}: resource {} not in the capture", c.res));
+            line(&format!(
+                "contents {n}: resource {} not in the capture",
+                c.res
+            ));
             continue;
         };
         let d = &r.desc;
@@ -815,7 +818,7 @@ impl Player {
     /// `e`, with what the system kept of the device if it was lost
     /// ([`gpu::removal_report`]): the command a list of ours stopped at and
     /// what it was of (with `--breadcrumbs`), the buffer a page fault lies
-    /// in, the debug layer's errors (with `--debug`), and the card's memory.
+    /// in, the debug layer's errors (with `--debug-layer`), and the card's memory.
     fn lost(&self, e: anyhow::Error) -> anyhow::Error {
         let ops = |list: &str, at: usize| {
             let book = self.book.lock().unwrap_or_else(|e| e.into_inner());
@@ -843,7 +846,11 @@ impl Player {
             if let Some(&(off, id)) = near.first() {
                 let o = &self.objects[&id];
                 let width = self.frame.resources[o.index].desc.width;
-                let inside = if off < width { "inside" } else { "past the end of" };
+                let inside = if off < width {
+                    "inside"
+                } else {
+                    "past the end of"
+                };
                 text.push_str(&format!(
                     "; the address is {inside} buffer {id} ({width} bytes) at {off:#x}"
                 ));
@@ -1194,9 +1201,8 @@ impl Player {
                     if self.breadcrumbs {
                         let name = format!("resource {} {}", r.id, r.name);
                         // SAFETY: a live resource.
-                        let _ = unsafe {
-                            res.SetName(&windows::core::HSTRING::from(name.trim_end()))
-                        };
+                        let _ =
+                            unsafe { res.SetName(&windows::core::HSTRING::from(name.trim_end())) };
                     }
                     self.objects.insert(
                         r.id,
@@ -1884,7 +1890,12 @@ impl Player {
             } else {
                 (&mut early, &mut early_ids)
             };
-            gpu::moves(&o.res, &[COMMON], if loaded { &[COPY_DEST] } else { state }, out);
+            gpu::moves(
+                &o.res,
+                &[COMMON],
+                if loaded { &[COPY_DEST] } else { state },
+                out,
+            );
             ids.resize(out.len(), r.id);
         }
         let textures: Vec<(Content, u64, u64)> = self
@@ -1900,7 +1911,12 @@ impl Player {
             early.len(),
             into.len()
         );
-        self.send_barriers("load: barriers to the start states", &early, &early_ids, false)?;
+        self.send_barriers(
+            "load: barriers to the start states",
+            &early,
+            &early_ids,
+            false,
+        )?;
         self.send_barriers("load: barriers to be copied to", &into, &into_ids, true)?;
         let file = File::open(self.folder.join("contents.bin"))?;
         self.upload("load: contents", &textures, &file, |player, list, parts, staging| {
@@ -1972,7 +1988,12 @@ impl Player {
                 back_ids.resize(back.len(), r.id);
             }
         }
-        self.send_barriers("load: barriers back to the start states", &back, &back_ids, false)?;
+        self.send_barriers(
+            "load: barriers back to the start states",
+            &back,
+            &back_ids,
+            false,
+        )?;
         if missing > 0 {
             self.note(format!(
                 "contents of {missing} parts of resources that could not be made are left out"
@@ -2019,21 +2040,26 @@ impl Player {
             .into_iter()
             .map(|d| (d.clone(), d.len, d.file))
             .collect();
-        self.upload("load: CPU changes at the start", &first, &file, |player, list, parts, staging| {
-            for (d, len, at) in parts {
-                if let Some(o) = player.objects.get(&d.res) {
-                    player.op(|| {
-                        let width = player.frame.resources[o.index].desc.width;
-                        format!(
-                            "CPU changes of buffer {} ({width} bytes): {len} bytes at {}",
-                            d.res, d.at
-                        )
-                    });
-                    // SAFETY: an open list; live buffers.
-                    unsafe { list.CopyBufferRegion(&o.res, d.at, staging, *at, *len) };
+        self.upload(
+            "load: CPU changes at the start",
+            &first,
+            &file,
+            |player, list, parts, staging| {
+                for (d, len, at) in parts {
+                    if let Some(o) = player.objects.get(&d.res) {
+                        player.op(|| {
+                            let width = player.frame.resources[o.index].desc.width;
+                            format!(
+                                "CPU changes of buffer {} ({width} bytes): {len} bytes at {}",
+                                d.res, d.at
+                            )
+                        });
+                        // SAFETY: an open list; live buffers.
+                        unsafe { list.CopyBufferRegion(&o.res, d.at, staging, *at, *len) };
+                    }
                 }
-            }
-        })?;
+            },
+        )?;
         // The later ones wait in a buffer of their own.
         let mut later: Vec<((u64, Delta), u64, u64)> = Vec::new();
         let mut total = 0u64;
@@ -2067,13 +2093,20 @@ impl Player {
                 };
             }
             self.deltas = Some(buffer.clone());
-            self.upload("load: later CPU changes", &later, &file, |player, list, parts, staging| {
-                for ((to, d), len, at) in parts {
-                    player.op(|| format!("CPU changes of buffer {} for later, {len} bytes", d.res));
-                    // SAFETY: an open list; live buffers.
-                    unsafe { list.CopyBufferRegion(&buffer, *to, staging, *at, *len) };
-                }
-            })?;
+            self.upload(
+                "load: later CPU changes",
+                &later,
+                &file,
+                |player, list, parts, staging| {
+                    for ((to, d), len, at) in parts {
+                        player.op(|| {
+                            format!("CPU changes of buffer {} for later, {len} bytes", d.res)
+                        });
+                        // SAFETY: an open list; live buffers.
+                        unsafe { list.CopyBufferRegion(&buffer, *to, staging, *at, *len) };
+                    }
+                },
+            )?;
         }
         Ok(())
     }
@@ -2338,7 +2371,9 @@ impl Player {
         for (n, some) in masters.chunks(256).enumerate() {
             let (mut before, mut after) = (Vec::new(), Vec::new());
             for (id, m) in some {
-                let Some(state) = self.start.get(id) else { continue };
+                let Some(state) = self.start.get(id) else {
+                    continue;
+                };
                 let o = &self.objects[id];
                 let to: Vec<u32> = state
                     .iter()
@@ -2813,7 +2848,10 @@ impl Player {
                                 continue;
                             }
                             self.op(|| {
-                                format!("CPU changes of buffer {}: {} bytes at {}", d.res, d.len, d.at)
+                                format!(
+                                    "CPU changes of buffer {}: {} bytes at {}",
+                                    d.res, d.len, d.at
+                                )
                             });
                             open.1.CopyBufferRegion(&ob.res, d.at, from, *at, d.len);
                             if seen.insert(d.res) {
@@ -2823,7 +2861,9 @@ impl Player {
                             }
                         }
                         for _ in 0..after.len().div_ceil(1000) {
-                            self.op(|| "barriers of the changed buffers to the common state".into());
+                            self.op(|| {
+                                "barriers of the changed buffers to the common state".into()
+                            });
                         }
                         barriers(&open.1, &after);
                         if !merges.is_empty() {

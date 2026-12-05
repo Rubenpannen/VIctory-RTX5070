@@ -155,7 +155,7 @@ pub fn set_settings_file(path: PathBuf) {
     // (`VICTORY_TEXTURE_MISS`, `crate::texmiss`).
     if let Some(folder) = path.parent() {
         crate::texmiss::set_folder(folder.to_path_buf());
-        // And for the pictures of the F8 marks (`super::mark`; diagnostics builds).
+        // And for the pictures of the F7 marks (`super::mark`; diagnostics builds).
         #[cfg(feature = "diagnostics")]
         super::mark::set_folder(folder.to_path_buf());
     }

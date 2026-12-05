@@ -45,6 +45,8 @@ pub mod descriptor;
 pub mod device;
 #[cfg(windows)]
 mod draw;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod drawstats;
 pub mod dxgi;
 #[cfg(windows)]
 mod external;

@@ -73,10 +73,11 @@ cargo xtask policy                                         # asset-policy check 
 - A rebuild of the diag binary after a change in `victory-gpu` or `victory-shader` takes 8-10
   minutes (thin LTO). `.claude/skills/run-victory/smoke.ps1` builds it and checks that the CLI
   answers (`config`, a read-only `inspect`) without ever starting the title.
-- Formatting: `rustfmt.toml` (max width 100), for the code you write. The tree is not
-  rustfmt-clean (178 files would change on 2026-12-04) and CI does not check it, so never run
-  `cargo fmt` over the workspace or a whole file you did not write: it buries the change, and
-  formatting took `host.rs` past the size limit once. The workspace lints deny
+- Formatting: `rustfmt.toml` (max width 100). The tree is rustfmt-clean since 93b86c3c9
+  (2026-12-04, `cargo fmt` over its 178 unformatted files): `cargo fmt --all -- --check` lists
+  nothing. CI does not check it, so format the files you change (`rustfmt --edition 2024 <file>`
+  or `cargo fmt --all`) and see that only they changed. Formatting makes a file larger, and took
+  `host.rs` past the size limit once (670 KiB of the 1024 on 2026-12-05). The workspace lints deny
   `unsafe_op_in_unsafe_fn` and `unused_must_use`; a few clippy style lints and
   `undocumented_unsafe_blocks` are allowed in `Cargo.toml` for this fork.
 
@@ -181,7 +182,7 @@ The data flow:
 - The Rust skills (`rust-best-practices`, `rust-review`, `rust-port`; taken from outside, pinned
   in `skills-lock.json`, their files under `.agents/skills` and again under `.claude/skills`) are
   general advice: where they and this file differ, this file wins. In particular the commands are the
-  ones above, not theirs (no `cargo fmt` over the tree, no `cargo test` without `--locked`), and
+  ones above, not theirs (no `cargo test` without `--locked`), and
   the clippy lints `Cargo.toml` allows are not findings. A "port" here is a change taken by hand
   from a sibling fork, Rust to Rust; `rust-port` is for sources in other languages.
 - Commit messages are plain-language sentences describing the behaviour change and the switch that

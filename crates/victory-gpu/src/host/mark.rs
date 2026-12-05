@@ -1,16 +1,16 @@
-//! F8 while playing, with our window in front: a mark. The log says
+//! F7 while playing, with our window in front: a mark. The log says
 //! "MARK <n> at frame <f>" at that moment, so the lines around it tell what
 //! was happening, and the frame being presented is saved as a half-size
 //! picture, `marks\mark-<n>-f<frame>.png` under the data folder, on a thread
 //! of its own once its list has run. For test drives: the player presses it at
-//! anything that looks wrong. In every build. The pictures hold the title's
+//! anything that looks wrong. Diagnostics builds. The pictures hold the title's
 //! data: they go under the data folder only (never into a source tree,
 //! `victory_core::ensure_outside_repo`), and without a data folder only the
 //! line is written.
 //!
 //! `VICTORY_MARK_KEY` (on unless `=0`): `0` turns the key off (for a keyboard
-//! mapping that wants F8). In a diagnostics build with `VICTORY_MEMDIFF=1`,
-//! which takes F8 and F9, the mark is on F7.
+//! mapping that wants F7). F7 and not foxhound's F8, which `VICTORY_MEMDIFF=1`
+//! reads with F9.
 //!
 //! (From foxhound 9ba8dec and aad54d5, readmet3xt-lab.)
 
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F7, VK_F8};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F7};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 /// Marks so far.
@@ -54,17 +54,14 @@ fn folder() -> Option<&'static PathBuf> {
         .as_ref()
 }
 
-/// The key that marks: F8, F7 where `VICTORY_MEMDIFF=1` has F8 (diagnostics
-/// builds); `None` with `VICTORY_MARK_KEY=0`.
+/// The key that marks: F7; `None` with `VICTORY_MARK_KEY=0`.
 fn key() -> Option<u16> {
     static KEY: OnceLock<Option<u16>> = OnceLock::new();
     *KEY.get_or_init(|| {
         if std::env::var_os("VICTORY_MARK_KEY").is_some_and(|v| v == "0") {
             return None;
         }
-        let memdiff = cfg!(feature = "diagnostics")
-            && std::env::var("VICTORY_MEMDIFF").ok().as_deref() == Some("1");
-        Some(if memdiff { VK_F7 } else { VK_F8 })
+        Some(VK_F7)
     })
 }
 

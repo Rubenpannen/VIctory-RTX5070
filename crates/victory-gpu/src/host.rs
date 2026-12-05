@@ -13477,7 +13477,7 @@ impl Host {
             } else {
                 crate::popwatch::take(&self.device, list, texture)
             };
-            // F8: a mark, a line in the log and the picture of what is shown,
+            // F7: a mark, a line in the log and the picture of what is shown,
             // without the panel and the menu (`mark`; diagnostics builds).
             #[cfg(feature = "diagnostics")]
             let marked = if mark::pressed() {

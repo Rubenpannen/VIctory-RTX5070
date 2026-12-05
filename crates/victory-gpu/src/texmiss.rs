@@ -106,6 +106,11 @@ pub(crate) fn set_folder(folder: std::path::PathBuf) {
     let _ = FOLDER.set(folder);
 }
 
+/// The data folder, once known (also for `crate::drawstats`).
+pub(crate) fn folder() -> Option<&'static std::path::PathBuf> {
+    FOLDER.get()
+}
+
 struct File {
     out: std::io::BufWriter<std::fs::File>,
     /// What held each slot up since its last `up_to_date` line: how many
@@ -135,7 +140,7 @@ fn civil(days: u64) -> (u64, u64, u64) {
 
 /// The time now: the date as `yyyymmdd`, and hours, minutes, seconds and
 /// milliseconds of the day (UTC, as the log's lines).
-fn clock() -> (String, [u64; 4]) {
+pub(crate) fn clock() -> (String, [u64; 4]) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();

@@ -3724,6 +3724,35 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64) {
     }
     drop(all);
     if n > 0 {
+        // Also in the log, at most a line every 5 s with what was let go since
+        // the last one (the pass runs at every submission), so a run's log
+        // says whether textures slots still showed were let go.
+        static LOGGED: [std::sync::atomic::AtomicU64; 3] =
+            [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+        let copies = LOGGED[1].fetch_add(n, Relaxed) + n;
+        let kib = LOGGED[2].fetch_add(bytes >> 10, Relaxed) + (bytes >> 10);
+        let last = LOGGED[0].load(Relaxed);
+        if now_ms.saturating_sub(last) >= 5000
+            && LOGGED[0]
+                .compare_exchange(last, now_ms, Relaxed, Relaxed)
+                .is_ok()
+        {
+            LOGGED[1].fetch_sub(copies, Relaxed);
+            LOGGED[2].fetch_sub(kib, Relaxed);
+            tracing::info!(
+                "slots' textures let go under pressure (VICTORY_SLOT_EVICT=1): {copies} host copies ({kib} KiB) since the last line; since the start {} ({} MiB), {} slots put back to waiting, {} made again ({} of them within {} s), {} given up for a use meanwhile; of {} idle-looking now, {} kept for a table's look and {} held by a slot that may not go",
+                SLOT_EVICT[0].load(Relaxed),
+                SLOT_EVICT[1].load(Relaxed) >> 20,
+                SLOT_EVICT[2].load(Relaxed),
+                SLOT_EVICT[3].load(Relaxed),
+                SLOT_EVICT[4].load(Relaxed),
+                FAST_BACK_MS / 1000,
+                SLOT_EVICT[6].load(Relaxed),
+                SLOT_STATE[3].load(Relaxed),
+                SLOT_STATE[1].load(Relaxed),
+                SLOT_STATE[2].load(Relaxed)
+            );
+        }
         crate::host::trail(|| {
             format!(
                 "sweep: {n} host copies let go with their slots under pressure ({} KiB); since the start {} ({} MiB), {} slots put back to waiting, {} made again ({} of them within {} s), {} given up for a use meanwhile; of {} idle-looking now, {} kept for a table's look and {} held by a slot that may not go",
