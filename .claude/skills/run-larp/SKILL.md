@@ -58,7 +58,7 @@ any step fails.
 
 ## Starting the title (not covered)
 
-`larp.exe run <title exe> --execute` starts the title; the release's `bin\launch.ps1` shows
+`larp.exe run <title exe> --execute` starts the title; the launchers in `docs/launchers/` show
 the values it is started with (see `CLAUDE.md`). It opens a game window and needs the GPU and
 many GB of VRAM. An exe started outside a full package folder stops with "no replacement
 shaders": it must lie in a `bin\` folder beside `shader-replace\`, `dlss\` and `fsr\`. It is

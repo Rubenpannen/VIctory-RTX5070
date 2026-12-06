@@ -49,14 +49,11 @@ dumps as the title ships them, and everything else above, stay out.
   game-derived output (caches, prepared images, logs) anywhere below a folder that holds it. So
   the game, the cache, the data and the logs lie outside the repo:
   - the game: `D:\Games\GTA6.Xbox.v1.0.2.1`;
-  - `D:\Larp`: larp's release `v1.1.12` as shipped, with its `cache\`, `data\` and `logs\`.
-    It stays as shipped: no exe of ours is put into it;
-  - `D:\Larp-ours`: a copy of that folder (made 2026-12-06) for exes we build: the exe goes
-    into its `bin\`, and it keeps the shipped `bin\shader-replace` (below). **It is behind
-    the tree since the merge of `main`:** its exe is our build of `v1.1.12` and its
-    `bin\shader-replace` is `v1.1.12`'s, while `main` changed nine files under
-    `shaders/replace/` (one replacement is new). An exe of this tree needs the folder of
-    release `v1.2.0`, which the owner has not downloaded;
+  - `D:\Larp`: the folder the title is run from, **built from this repo** (below): our exe
+    and replacement shaders, the repo's own launchers and NVIDIA's DLSS files, with its
+    `cache\`, `data\` and `logs\` inside. Nothing in it comes from a release of larp: the
+    owner removed the downloaded release folders on 2026-12-07 ("i said to work from this
+    repo") and builds the folder themself;
   - `D:\darner-data`: the Darner tree's cache, data and bench runs;
   - `D:\victory-data`: the first tree's data. Its saves are the originals: never write there.
 - Tests that need real game files take paths from env vars and skip when unset; they assert on
@@ -155,12 +152,32 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the
   newest Windows SDK's: build with `$env:DXC='C:\Tools\dxc\bin\x64\dxc.exe'`, the same folder
   as the validator.
-- **What our build compiles into `target\shader-replace\` is not what the release ships.**
-  Every file differs (the `.views` and `.interface` files only by line endings:
-  `shaders/replace` is checked out with CRLF here), and the shipped `bin\shader-replace` has
-  three files the tagged source does not make. Why the compiled files differ is not found
-  out. So an exe of ours runs from `D:\Larp-ours\bin`, beside the shipped folder, and never
-  from `target\`.
+- **The replacement shaders an exe runs with are the ones this repo's build compiles**
+  (`target\shader-replace\`), so they always match the tree; no release's folder is needed.
+  larp reads them without complaint (the archive pass of 2026-12-06 with that folder: 86
+  usable, none refused). They are not byte for byte what a release ships: against `v1.1.12`
+  every file differed (the `.views` and `.interface` files only by line endings:
+  `shaders/replace` is checked out with CRLF here), and the shipped folder had three files the
+  tagged source does not make. Why the compiled files differ is not found out.
+- **The run folder `D:\Larp` is built from the repo** (owner, 2026-12-07), from the repo's
+  root and not while the title runs:
+
+  ```powershell
+  New-Item -ItemType Directory -Force D:\Larpin\dlss | Out-Null
+  Copy-Item .	argetelease\larp.exe D:\Larpin\larp.exe -Force
+  robocopy .	arget\shader-replace D:\Larpin\shader-replace /MIR
+  Copy-Item .\docs\launchers\*.bat D:\Larp\ -Force
+  Copy-Item D:ictory-data\data
+vidia-sdk\Streamlineind
+vngx_dlss*.dll D:\Larpin\dlss\ -Force
+  Set-Content D:\Larp\game-dir.txt 'D:\Games\GTA6.Xbox.v1.0.2.1'
+  ```
+
+  The exe and the replacement shaders (lines 2 and 3) are copied again after every build.
+  An exe is not started from `target\` itself: it looks for `shader-replace` beside itself
+  or two folders up, not in `target\`. Not in the folder: AMD's FSR files (`binsr`) and a
+  D3D12 runtime of its own (`bin\D3D12`); without the latter larp uses Windows' own, and
+  says so at each start.
 - **Both clippy commands pass with warnings as errors** (since 2026-12-06, owner's word; larp
   itself does not run clippy, and its 108 warnings were dealt with here: `docs/carried-over.md`,
   "Clippy"):
@@ -184,25 +201,22 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
 Running:
 
 ```powershell
-& D:\Larp\series-x.cmd      # the release as shipped, the title as a Series X; series-s.cmd as a Series S
+& D:\Larp-Play-SeriesX-Gamepad-PS.bat    # the title as a Series X, a pad with PlayStation prompts
 ```
 
-- The release's `bin\launch.ps1` **removes every `LARP_*` of the shell it is started in**, then
-  sets `LARP_CACHE_DIR` and `LARP_DATA_DIR` (the package's `cache\` and `data\`),
-  `LARP_FRAME_RATE` (60, from `options.ini`), `LARP_DLSS_PATH` and `LARP_FSR_PATH` (the
-  package's `bin\dlss` and `bin\fsr`), `LARP_DS_TRIGGERS=1`, `LARP_PROMPTS=auto` and
-  `LARP_TRAINER=1`, and starts `larp.exe run <title exe> --execute -- -skipToIIS`. A switch for
-  one run (`LARP_INPUT_SCRIPT` for a run nobody plays, for instance) therefore cannot go
-  through it: start `larp.exe` with those values set by hand.
-- The log is the package's `logs\play.log`, stdout and stderr together, **written anew at each
-  launch**: copy it aside after every run that counts. The frame lines are
-  `larp_gpu::host`'s "N fps, N ms/frame (...)" and "times between presents over N frames".
-- An exe outside a full package folder stops with "no replacement shaders": it must lie in a
-  `bin\` folder beside `shader-replace\`, `dlss\` and `fsr\`.
+- The launchers are larp's own templates, `docs/launchers/` (its `README.md` says what each
+  sets): `3-` keyboard and mouse, `4-` an Xbox pad, `5-` a PlayStation pad, each for a Series
+  S and a Series X. They read the game's folder from `game-dir.txt`, point `LARP_CACHE_DIR`,
+  `LARP_DATA_DIR`, `LARP_DLSS_PATH`, `LARP_FSR_PATH` and `LARP_SHADER_REPLACE` at the
+  folder's own `cache\`, `data\` and `bin\`, and start `larp.exe`. As of 2026-12-07 none of
+  them has been run on this PC yet.
+- The log is `logs\larp-<profile>-<date>-<time>.log` in the folder, a new one at each start.
+  The frame lines are `larp_gpu::host`'s "N fps, N ms/frame (...)" and "times between presents
+  over N frames".
 - **A new cache needs a warm-up of hours, and a warm-up is never measured.** larp queues
   every pipeline the title created in earlier runs (60,620) and makes them at the start; its
   README says input is held until that counter at the top of the window is done. Measured on
-  2026-12-06 in `D:\Larp-ours`: 11 to 13 pipelines a second in the first minute, then about
+  2026-12-06 in a copy of release `v1.1.12`'s folder (since removed): 11 to 13 pipelines a second in the first minute, then about
   2.5 a second, with larp using 19 to 20 of the 24 logical processors and 11 GB (16 workers,
   busy, not waiting); the same with the shader heap at its default and at 2048 MiB. That is
   over 6 hours for a whole cache. What is made is kept when the title is closed.
@@ -231,8 +245,8 @@ Running:
 
 Measuring:
 
-- **There is no baseline on larp yet** (no cache here is warm: about 57,000 pipelines were
-  left in `D:\Larp-ours\cache` on 2026-12-06), and larp has no measuring script (the Darner
+- **There is no baseline on larp yet** (no cache exists: the folders that held partial ones
+  were removed on 2026-12-07), and larp has no measuring script (the Darner
   tree's
   `scripts\bench.ps1` cannot read larp's log). Runs are two minutes in the world, the log
   copied aside, the frame lines summarised with one method that is written down with the
