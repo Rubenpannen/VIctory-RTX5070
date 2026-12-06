@@ -157,6 +157,7 @@ fn said(result: u32) -> String {
 /// Loads the library and enables crash dumps, if the switch is set; says
 /// why not. Before the host device is made: the library takes no device
 /// made earlier.
+#[allow(clippy::missing_transmute_annotations)]
 pub(crate) fn enable() {
     let Some(folder) = folder() else { return };
     if let Err(error) = std::fs::create_dir_all(folder) {

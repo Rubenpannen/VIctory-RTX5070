@@ -84,6 +84,7 @@ fn constrain_then_suspend(constrained: &Notifications, suspend: &Notifications) 
     suspend.notify();
 }
 
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod suspend_tests {
     use super::*;

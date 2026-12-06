@@ -1092,6 +1092,7 @@ mod copy {
     }
 
     /// The painted picture in `d`, blended over the middle of the output.
+    #[allow(clippy::too_many_arguments)]
     fn blended(
         host: &crate::host::Host,
         list: &ID3D12GraphicsCommandList,

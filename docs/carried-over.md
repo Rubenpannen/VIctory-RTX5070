@@ -82,6 +82,36 @@ Left where they were:
 `Cargo.toml` and `Cargo.lock` now differ from larp's: when larp changes them, the merge is
 settled by taking larp's lines and raising the versions again.
 
+## Clippy
+
+On 2026-12-06, at the owner's word, the 108 warnings that
+`cargo clippy --workspace --all-targets` gave in larp's own code (with and without
+`--all-features`; larp does not run clippy) were dealt with, in 54 of larp's files. Both
+commands now pass with `-- -D warnings`. Nothing is meant to behave differently.
+
+- 58 were rewritten by clippy itself (`cargo clippy --fix`): nested `if`s joined (20),
+  `x % n == 0` written as `is_multiple_of` (11), and casts, borrows, returns and the like that
+  did nothing.
+- 19 were rewritten by hand, each to the same effect: six `sort_by` with the operands swapped
+  into `sort_by_key` with `Reverse`; four hexadecimal literals regrouped; two divisions guarded
+  by a test for 0 into `checked_div`; a map looked up and then inserted into, into its entry
+  (`larp-gpu` `texevents.rs`; clippy's own two fixes collided there); two transmutes given
+  their types (`apps/larp` `host_name.rs`); an `if` with two equal arms joined
+  (`gameinput/mouse.rs`); and five single lines.
+- 31 are left as the code was, under an `#[allow(...)]` at the item, because the fix would
+  change larp's design and not only a line: functions of eight to ten arguments (11), the
+  five places in four exported `dlss.rs` functions that read through a pointer argument, test
+  modules that are not last in their file (3), `drop` of a value that is a guard only with
+  the `tracy` feature (3), a large `Err` type (2), `Rc<Arc<_>>` (2), `Vec<Box<_>>`, an enum
+  variant named after its enum, a negated float comparison that also has to catch a value
+  that is no number, a transmute inside a macro whose target type differs at each use, and a
+  struct field kept only for what dropping it does.
+
+Six of the files are among the sources the shader cache's key holds (the translator's
+`emit/lower.rs`, `made.rs`, `mod.rs`, `shader.rs` and `sites.rs`, and `larp-gpu`'s
+`shader_cache.rs`), so the shader cache is emptied. Every later merge of larp can conflict in these 54 files; a conflict is settled
+by taking larp's lines and running clippy again.
+
 ## Held back, with the condition that brings each in
 
 | Piece | Why held | Where it stands, where to start | Brought in when |

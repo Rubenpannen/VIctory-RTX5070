@@ -1199,6 +1199,7 @@ fn read<T: Copy>(desc: *const u8, offset: usize) -> T {
 /// own taken (the title took the FidelityFX path itself), for the default.
 /// A context is written whatever the runtime answered: the title does not
 /// test the result (`gctx_ffx_fsr_create_context_q`).
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8, _alloc: *const c_void) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: create context");
     if context.is_null() || desc.is_null() {
@@ -1245,6 +1246,7 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
 }
 
 /// `ffxDestroyContext(context, allocator)`.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const c_void) -> u32 {
     if context.is_null() {
         return FFX_PARAMETER;
@@ -1276,6 +1278,7 @@ fn halton(index: i32, base: i32) -> f32 {
 
 /// `ffxQuery(context, description)`: on an FSR context the runtime's
 /// answer ([`crate::fsr::query`]), else answered here.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
     if desc.is_null() {
         return FFX_PARAMETER;
@@ -1522,6 +1525,7 @@ pub(crate) fn output_resource<'a>(list: &crate::host::HostList, resource: This) 
 /// `ffxDispatch(context, description)`: on an FSR context the runtime's
 /// dispatch ([`crate::fsr::dispatch`]), else DLSS evaluated where the
 /// title's list stands.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: evaluate");
     if context.is_null() || desc.is_null() {

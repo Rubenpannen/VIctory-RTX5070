@@ -154,6 +154,7 @@ pub(crate) fn say_pick(program: &str, table: u64, offset: u32, slot: u32, holds:
 /// they are all 1 or more again.
 pub(crate) fn floats(program: &str, table: u64, values: [f32; 4]) {
     let bits = values.map(f32::to_bits);
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     let below = values.iter().any(|v| !(*v >= 1.0));
     let mut said = FLOATS.lock().unwrap_or_else(|e| e.into_inner());
     let said = said.get_or_insert_with(HashMap::new);
