@@ -138,20 +138,52 @@ diagnostics` shows whether that still holds.
 
 ## The merge of 2026-12-06
 
-Two things in Darner's tree at `ded06d9aa` are Darner's own faults, for upstream:
+These are faults of Darner's own tree at `ded06d9aa`, for upstream. All but the first are
+fixed here, so these lines differ from Darner's until Darner fixes them: expect small conflicts
+there at a merge of `darner/main`.
 
 - **`cargo xtask policy` fails on Darner's own tree**: `crates/darner-gpu/d3d12ma/D3D12MemAlloc.cpp`
   and `shim.cpp` have a file type that is not on the allowlist (and `D3D12MemAlloc.h` too, on
   Darner's list, which has no `h`). Seen while the check still existed here; this fork deleted
   the `xtask` crate the same day (owner's decision, `docs/asset-policy.md`). Darner's bug: yes.
-- **Both clippy commands with `-D warnings` fail on Darner's own code**: 25 findings in eleven
-  files, none in a line of ours. Eight are the compiler's (seven "direct cast of function item
-  into an integer" in `darner-gpu` `memhook.rs`; "type `Slice` is more private than the item
-  `freed`" in `darner-hle` `modules/xmem/texgive.rs`), the rest clippy's (`darner-gpu`
-  `pagebuf.rs`, `alias_rt.rs`, `host/send.rs`, `host/upq.rs`, `tiles.rs`, `texdiscard.rs` and
-  one line of `host.rs`; `darner-hle` `pager.rs`; `darner-loader` `subthreads/relocate.rs`,
-  where clippy stops first). Left as they are, so that the files stay Darner's. Darner's bug:
-  yes.
+- **Both clippy commands with `-D warnings` failed on Darner's code: 25 findings in eleven
+  files**, eight of them the compiler's own warnings in every build. Fixed here, each with the
+  smallest change that does the same as before (Darner's bug: yes, all):
+  - nine needless `&` at calls of `compute_queue::to_queue`: `darner-gpu` `alias_rt.rs`,
+    `host.rs`, `tiles.rs`, `host/upq.rs` and five in `pagebuf.rs`;
+  - seven function items cast straight to an integer, now by way of `*const ()`: `darner-gpu`
+    `memhook.rs`;
+  - two nested `if`s made one: `darner-loader` `subthreads/relocate.rs` (the bodies keep their
+    old indentation, so that only those lines differ);
+  - two `%` tests written as `is_multiple_of`: `darner-hle` `pager.rs`;
+  - `texgive::freed` is `pub(super)`, not `pub(crate)`: its argument type `Slice` is private
+    to `xmem`, and `xmem` is its only caller (`darner-hle` `modules/xmem/texgive.rs`).
+  Four are silenced with an `#[allow]` at the item and a comment, because a real fix would
+  move or reshape Darner's code: the eight arguments of `Own::record` (`darner-gpu`
+  `host/send.rs`), the items after the test module in `darner-gpu` `texdiscard.rs` and in
+  `texgive.rs`, and one `fold` in `texgive.rs` `give_up` that clippy wants as `.all()`. That
+  last one must stay a `fold`: `.all()` stops at the first refusal, and `reset` has to run on
+  every view.
+- **A debug build with `diagnostics` could not start**: "thread 'main' has overflowed its
+  stack" at every start of `target\debug\darner.exe`, so 12 tests failed in the diagnostics
+  run of the suite (all of `apps/darner` `tests/cache_paths.rs`, `census.rs` and
+  `picked_folders.rs`). Unoptimised, clap's derived `Cli::augment_subcommands` has a frame of
+  549 KB and `replay::Options::augment_args` inside it one of 458 KB, together the whole 1 MB
+  of the first thread. `apps/darner/build.rs` now links binaries built at opt-level 0 with a
+  4 MB stack; the diag and release builds are optimised and keep Windows' 1 MB. Darner's bug:
+  yes (not built on Darner's own tree to confirm; the files involved are the same there).
+- **A stale test**: `darner-gpu` `compose::tests::bgrx_plane_selects_a_typed_view` (compiled
+  only with `diagnostics`) expected `B8G8R8X8_UNORM_SRGB` to keep its format, while
+  `compose::view` reads every sRGB plane as plain UNORM, by its own doc comment and for all
+  three sRGB formats. The test's expected value is corrected; the code is untouched. Darner's
+  bug: yes, in the test. If the code was meant to keep sRGB instead, that is a picture change
+  and was not made.
+
+With these, every test of CI's two test commands passes here: about 3,570 with default
+features and about 3,650 with all features, about 120 ignored in each (measurements, and tests
+that need a card, a window or title data), none of them newly ignored by this fork. The two
+full runs were made before the stack fix and the test correction; the 13 tests those are for
+were run again after them, the whole suite was not.
 
 ## Our switches
 

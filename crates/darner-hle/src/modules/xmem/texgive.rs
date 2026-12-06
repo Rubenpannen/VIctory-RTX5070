@@ -153,7 +153,7 @@ pub(crate) fn written(pages: &[usize], offset: usize, len: usize, replay: Option
 }
 
 /// The title freed these slices: what is known of them goes.
-pub(crate) fn freed(slices: &[Slice]) {
+pub(super) fn freed(slices: &[Slice]) {
     if !on() || slices.is_empty() {
         return;
     }
@@ -279,6 +279,8 @@ pub(crate) fn give_up(at: usize, len: usize, views: &mut Vec<(usize, usize)>) ->
         for (first, n) in runs(bits) {
             let (off, bytes) = (first * SUB, n * SUB);
             // Every view, or the page stays in memory through the others.
+            // Not `.all()`: that stops at the first refusal, and `reset` must run on every view.
+            #[allow(clippy::unnecessary_fold)]
             let all = title.iter().copied().chain(window).fold(true, |all, v| reset(v + off, bytes) && all);
             if all {
                 done |= (((1u32 << n) - 1) << first) as u16;
@@ -446,6 +448,8 @@ pub(crate) fn restore(at: usize, len: usize) -> u64 {
     restored
 }
 
+// Darner's `why` counters follow this module; left where they are for the merges.
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::{SUB, covered, inside, meeting, runs};

@@ -10985,7 +10985,7 @@ impl Host {
                 let _fetching = crate::timeline::span("landing: fetching pieces");
                 if let Some(queue) = &copy_queue {
                     before_send(queue);
-                    let _cq = crate::host::compute_queue::to_queue(&queue);
+                    let _cq = crate::host::compute_queue::to_queue(queue);
                     queue.ExecuteCommandLists(&lists);
                     drop(_cq);
                     queue.Signal(&fence, sent)?;

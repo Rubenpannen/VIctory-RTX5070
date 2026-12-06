@@ -2419,7 +2419,7 @@ pub(crate) fn try_create(
                 };
                 // SAFETY: live reserved texture, live Tier-2 heap chunk, valid coordinate and runs summing to `span`.
                 unsafe {
-                    let _cq = crate::host::compute_queue::to_queue(&queue);
+                    let _cq = crate::host::compute_queue::to_queue(queue);
                     queue.UpdateTileMappings(
                         &texture,
                         1,

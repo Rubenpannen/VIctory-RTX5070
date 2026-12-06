@@ -100,10 +100,13 @@ cargo test -p darner-shader --lib --locked <name> -- --test-threads=1   # one te
   features to mean anything: `darner-gpu`'s `the_key_a_preload_list_is_made_under_follows_the_switches`
   fails without `--features "diagnostics darner-shader/diagnostics"`, and `darner-loader`'s
   `memdiff` and `stacks` tests exist only with `--features diagnostics`.
-- Both clippy commands fail on Darner's own code since the merge of 2026-12-06 (25 findings in
-  eleven files, listed in `docs/carried-over.md`, "The merge of 2026-12-06"); the first stops in
-  `darner-loader`. Only a finding outside that list counts: run clippy without `-- -D warnings`
-  to see them all.
+- Both clippy commands pass and the workspace builds without a warning (2026-12-06, after 25
+  findings in Darner's code were fixed here; `docs/carried-over.md`, "The merge of 2026-12-06").
+  Keep it so: after a merge of `darner/main`, new findings in Darner's code are fixed the same
+  way, smallest change, and listed there.
+- The whole suite, when asked for, is CI's two commands (`.github/workflows/ci.yml`) with
+  `DARNER_DXIL` set. `darner-shader`'s `oracle64::legacy_mul_forms_are_exact` walks every 32-bit
+  float and takes about 28 minutes in a debug build, at one full core: it is not hung.
 - Shader tests validate DXIL with `dxil.dll`; `DARNER_DXIL` names it (this PC's `VICTORY_DXIL`
   is taken over by the launcher only, so set `DARNER_DXIL` for `cargo test`).
 - The diag build takes about 6 minutes from nothing. It needs the C++ compiler of Visual Studio:

@@ -279,7 +279,7 @@ mod tests {
             list.CopyBufferRegion(&back, 0, bounce, 0, 16);
             list.CopyBufferRegion(&back, 16, bounce, (SIZE - 16) as u64, 16);
             list.Close().unwrap();
-            let _cq = crate::host::compute_queue::to_queue(&host.queue());
+            let _cq = crate::host::compute_queue::to_queue(host.queue());
             host.queue().ExecuteCommandLists(&[Some(list.cast().unwrap())]);
             drop(_cq);
             let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();

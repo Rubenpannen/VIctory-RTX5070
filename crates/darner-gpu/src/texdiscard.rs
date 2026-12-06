@@ -331,6 +331,8 @@ pub(crate) fn before_read(start: usize, len: usize) {
     }
 }
 
+// Darner's gate counters follow this module; left where they are for the merges.
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::Given;

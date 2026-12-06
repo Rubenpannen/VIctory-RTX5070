@@ -1226,9 +1226,11 @@ mod tests {
         for (storage, expected) in [
             (DXGI_FORMAT_B8G8R8X8_TYPELESS, DXGI_FORMAT_B8G8R8X8_UNORM),
             (DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM),
+            // This fork's fix of the test: `view` reads every sRGB plane as plain UNORM (its
+            // doc comment, and its arms for formats 29, 91 and 93); the test still expected sRGB.
             (
                 DXGI_FORMAT_B8G8R8X8_UNORM_SRGB,
-                DXGI_FORMAT_B8G8R8X8_UNORM_SRGB,
+                DXGI_FORMAT_B8G8R8X8_UNORM,
             ),
         ] {
             let desc = D3D12_RESOURCE_DESC {

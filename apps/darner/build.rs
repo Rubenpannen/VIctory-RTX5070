@@ -28,6 +28,14 @@ fn main() {
             println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:d3d12.dll");
             println!("cargo:rustc-link-arg-bins=delayimp.lib");
+            // An unoptimised build describes the command line (clap's derived
+            // `augment_subcommands`, and `replay`'s `augment_args` inside it in a diagnostics
+            // build) in frames of 549 KB and 458 KB, which is all of the 1 MB Windows gives the
+            // first thread: every start ended with "has overflowed its stack". Optimised builds
+            // need a fraction of it and keep Windows' size.
+            if std::env::var("OPT_LEVEL").as_deref() == Ok("0") {
+                println!("cargo:rustc-link-arg-bins=/STACK:4194304");
+            }
         }
         _ => {
             let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
