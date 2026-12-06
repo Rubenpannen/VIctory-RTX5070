@@ -13,15 +13,38 @@ of its own, and stays only if it proves itself (`CLAUDE.md`).
 
 ## Kept
 
-None of these is in the code yet: the merge commit holds larp's tree unchanged.
+Pieces 1 and 2 are in the code (2026-12-06); piece 3 waits for its gate.
 
 | # | Piece | From | Where in larp (at `v1.1.12`) | State in larp | Proof before it stays | Status |
 |---|---|---|---|---|---|---|
-| 1 | An image descriptor tells a null view from a bound one. A bound texture 1, 5, 9... texels wide read as no texture; a null view read as 65,536 wide | `d27344523` at `before-larp`; there from the first tree's `1413c9252` | `crates/larp-shader/src/emit/lower.rs`, `descriptor_data`, image branch (8368 to 8404) | The same code as Darner's before the fix | Tests of the values read, on the card and on WARP; the archive translates to the same lists before and after; larp-shader's own tests still pass; the owner's look | to do |
-| 2 | A size query past the view's last level reads sizes of 0, as on the console. D3D12 leaves them undefined there | `d27344523` at `before-larp`; there from the first tree's `5ddac485d` | same file, the image operation 72 (12744 to 12776) | The same code as Darner's before the fix | As 1 | to do |
+| 1 | An image descriptor tells a null view from a bound one. A bound texture 1, 5, 9... texels wide read as no texture; a null view read as 65,536 wide | `d27344523` at `before-larp`; there from the first tree's `1413c9252` | `crates/larp-shader/src/emit/lower.rs`, `descriptor_data`, image branch (8368 to 8404) | The same code as Darner's before the fix | Tests of the values read, on the card and on WARP; the archive translates to the same lists before and after; larp-shader's own tests still pass; the owner's look | **in.** Tests T1 to T4 in `emit/image_tests.rs`: before the fix a null view read `0xC0000000`, `0xFFFFFFFF`, `0xFFFF0FAC` in dwords 1 to 3 and a texture 1 or 5 wide read 0 in dword 1, on both; after it they pass. The owner's look waits for a warm cache |
+| 2 | A size query past the view's last level reads sizes of 0, as on the console. D3D12 leaves them undefined there | `d27344523` at `before-larp`; there from the first tree's `5ddac485d` | same file, the image operation 72 (12744 to 12776) | The same code as Darner's before the fix | As 1 | **in, not word for word.** The Darner fix took the level count from the same query that asks the level past the last; D3D12 leaves the count undefined there too (this PC's card gives the count, WARP gives 0). Here the count is asked at level 0, one more size query for each translated one. Tests T6 to T9: sizes past the last level already read 0 on this card and on WARP before the fix, so that test pins the behaviour here and does not prove the fix; the level count past the last level read 0 on WARP before it and reads the count now. The owner's look waits for a warm cache |
 | 3 | A constant buffer view not on 256 bytes is bound, not left null | `f173adadc` at `before-larp`; there from the first tree's `666217794` | `crates/larp-gpu/src/descriptor/host.rs`, `make`, the `View::Constant` arm (3210) | larp leaves the view null and warns once: "constant view: not on 256 bytes on the host, not made". larp handles such views elsewhere (`draw.rs` `table_constants` and `root_view`: read in the heap view by offset, copied, or filled into the list's scratch memory at submission); the null view is what those leave over | Carried over only if that exact warning shows in a run's log on larp. Then the design is put to the owner before any code, and it extends larp's own path | waits for its gate |
 
-1 and 2 change the translator, so the shader cache is emptied once; they go in together.
+1 and 2 change the translator, so the shader cache is emptied once; they go in together. The
+pipeline files are named by a hash of the translated code (`crates/larp-gpu/src/pipeline/blobs.rs`),
+so only pipelines whose translation really changed are compiled again.
+
+What was checked for both (2026-12-06, nothing of it run in the world):
+- larp-shader's own six tests pass before and after; with the nine new ones, 15.
+- `larp translate --validate --list` over the whole archive, before and after, validated with
+  `C:\Tools\dxcind\dxil.dll`: 26,148 programs translated of 26,148 both times, the
+  68,171 lines for programs identical, the counts of what the validator refuses identical.
+- Not done: no start of the title with the new translator, so the refilled cache and the
+  picture are unseen.
+
+Our changes in larp's own files for these two pieces:
+
+| File | Change | Empties the shader cache |
+|---|---|---|
+| `crates/larp-shader/src/emit/lower.rs` | Pieces 1 and 2 | yes |
+| `crates/larp-shader/src/emit/mod.rs` | One `mod` line for `image_tests` | yes |
+| `crates/larp-shader/src/emit/buffer_tests.rs` | The harness can run with further views in its heap (`MoreViews`, `run_cases_more`), and three of its helpers are visible to `image_tests` | yes |
+| `crates/larp-shader/src/emit/image_tests.rs` | New, ours: the tests | no: `crate::sources` does not list it |
+
+Two planned cases have no test. A size query of an unordered view cannot be built with larp's
+harness (the translation takes that kind from the container's resource list); its code is
+unchanged. And see the open case of piece 2 below.
 
 One thing no test covers: piece 1 sets bit 20 of dword 1 (the lowest bit of the format field)
 for every bound view, where the console has the view's real format code. Title code that reads
@@ -35,12 +58,12 @@ nothing was seen there in play.
 | The title's `VirtualProtect` through the write watch (`f173adadc`) | The same class of fault exists in larp, but ours was never seen to act, adds a lock on every call, and needs a new kernel32 export in `larp-hle` | `crates/darner-gpu/src/watch.rs` `title_memory_protecting` and `crates/darner-hle/src/modules/xmem.rs` at `before-larp` | A diag run with a temporary count (not committed) shows a protection change over a guarded block |
 | The phone camera's photo (`f173adadc`) | larp's copy-back is another design (`copyback/buffers.rs`); ours does not apply, it would be new work. larp's issue 1120 reports black gallery photos | `crates/darner-gpu/src/resource.rs` `linear_target_kind` and `texback.rs` at `before-larp` | The owner takes a photo on larp and it is black, and asks for it |
 | The first tree's fixes that never reached Darner (2, 6, 8, 11, 12, 14 to 17) | Not checked against larp's code | The table in `docs/carried-over.md` at `before-larp`. The first step is the pass below | A later pass, one at a time |
-| The first translate pass: `larp translate --validate --list` over the whole archive | It lists what larp's translator refuses, which is what the fixes of the row above are set against. Step 5 of the move runs the command anyway | Keep the list in `assets\` (never committed) and set each refused program against the fix that handled it in the first tree | Pieces 1 and 2 are being carried over |
+| The first translate pass: `larp translate --validate --list` over the whole archive | It lists what larp's translator refuses, which is what the fixes of the row above are set against. Step 5 of the move runs the command anyway | The pass was run on 2026-12-06 (the lists are in `assets\larp-step5\`, never committed). Nothing is refused by the translator's front: 26,148 of 26,148 translate. Left over: 195 programs whose resources are not tracked ("an address in an SGPR that is no root parameter"), 7 compute programs not emitted (5 "a descriptor read only as data", 2 "a wave sum of 16-bit floats where not every lane runs"), and 152 that the validator refuses. Next: set each of those against the fix that handled it in the first tree | The owner asks for the pass over the old fixes |
 | Darner's own pieces that larp lacks: the frame recorder and `replay`, `DARNER_EXACT64`, the out-of-bounds LDS handling, the water and ambient light without rays, `bench.ps1` and the play launcher | The owner, 2026-12-06: ours now, Darner's later. Not checked against larp's code | The Darner tree at `before-larp` | The owner asks for the pass |
 | A measuring script for larp, `bench.ps1`'s counterpart | Without it every comparison is played and summarised by hand, and two measurements are comparable only by luck | larp reads `LARP_INPUT_SCRIPT=<file>` (timed pad presses, `crates/larp-hle/src/modules/gameinput/script.rs`). Wanted: one script that starts `larp.exe` with an input script into the world (not through the release's launcher, which removes every `LARP_*`), discards a warm-up start, runs two minutes, and summarises the frame lines of the log with one written method (median, 1 % low, card memory). The old one is `scripts\bench.ps1` at `before-larp`. If larp merges its pull request 664 (`tools/measure`), use that instead | An input script that reaches the world exists |
 | Open case of piece 2: a size query's channel that the texture kind lacks (the height of a 1D texture), asked past the last level | Piece 2 leaves it reading 1; the console's value there is not known, so a test can only pin what the code does | `lower.rs`, operation 72, the `present` table. Start: find a title program that asks it (the `--list` output), then read what the console compiler's code does with the result | Piece 2 is in |
 | Open case of piece 3: the title rewrites a constant buffer's memory after its view was made | If piece 3 bound a copy made when the view is made, the copy would go stale and shaders would read old constants, with no message. Our Darner fix relied on `shadow::exact`, which larp does not have | Only matters if piece 3's gate opens. Its design must say how the bytes stay current (larp's `table_constants` fills at submission, which has no such fault) and come with a test | Piece 3's gate opens |
-| A second size query that can pass the last level: `lower.rs:13149` | The same class of fault as piece 2: a filtered sample done as texel reads asks `getDimensions` at a rounded level of detail with no clamp to the view's levels | Not from our tree. The right answer is a clamp to the last level, not zeros. The site is read while piece 2 is carried over and the owner is told before the cache is refilled. Any fix changes the translator, so it should land with pieces 1 and 2 | The reading finds that the level can pass the last, and the owner asks for it |
+| A second size query that can pass the last level: `lower.rs:13149` | The same class of fault as piece 2: a filtered sample done as texel reads asks `getDimensions` at a rounded level of detail with no clamp to the view's levels | Not from our tree. The right answer is a clamp to the last level, not zeros. Read on 2026-12-06: it is the gather at a named level on a 2D image (`image_gather4_l`, also with an offset), which larp does as four texel reads at that level (the title's depth pyramid is read this way). The level is the title's own, rounded, with no clamp; past the last level the host reads zeros where the console would read the last level's texels. Whether any program asks such a level cannot be told from the translator. Any fix changes the translator | A program is found that asks a level past the last, and the owner asks for it |
 
 ## Left at the tag `before-larp`
 

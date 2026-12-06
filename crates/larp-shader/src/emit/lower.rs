@@ -12772,7 +12772,13 @@ impl<'a> Lower<'a> {
         if op == 72 {
             // Width, height, depth or layers, levels (per dmask) of the level
             // in the first address: DXIL's dimensions; a channel DXIL leaves
-            // out reads 1 (UAVs: one level).
+            // out reads 1 (UAVs: one level). A level past the view's last reads
+            // sizes of 0, as on the console (this fork's fix): D3D12 leaves them
+            // undefined there, and a shader looping down to a size of 0 could run
+            // on forever. (From the tree before larp, d27344523 at the tag
+            // `before-larp`; there from the first tree's 5ddac485d at the tag
+            // `before-darner`; there after Kelvaroq's VICTORY_RESINFO_MIP_BOUNDS,
+            // stellarr-studio. Tests: `image_tests`.)
             let h = self.handle(site, src, false, props)?;
             let mip = if uav {
                 self.s.m.undef(self.s.t.i32)
@@ -12793,12 +12799,34 @@ impl<'a> Lower<'a> {
             let Operand::Vector { reg, .. } = *data else {
                 return Err("an image result");
             };
+            // The view's level count, and whether the level asked is one of them.
+            // The count is asked of level 0, not taken from the query above: past
+            // the last level D3D12 leaves the count undefined too (this PC's card
+            // gives the count, WARP gives 0).
+            let levels = (!uav).then(|| {
+                let zero = self.s.m.i32(0);
+                let d0 = self
+                    .s
+                    .op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, zero]);
+                let levels = self.s.m.extract(c, d0, 3);
+                (levels, self.s.m.cmp(c, pred::IULT, mip, levels))
+            });
             for (k, ch) in (0..4u32).filter(|ch| dmask >> ch & 1 != 0).enumerate() {
-                let x = if ch == 3 && uav || !present[ch as usize] {
+                let mut x = if ch == 3 && uav || !present[ch as usize] {
                     one
                 } else {
                     self.s.m.extract(c, d, ch)
                 };
+                if let Some((levels, inside)) = levels
+                    && present[ch as usize]
+                {
+                    x = if ch == 3 {
+                        levels
+                    } else {
+                        let zero = self.s.m.i32(0);
+                        self.s.m.select(c, inside, x, zero)
+                    };
+                }
                 self.write(inst, Reg::V(reg + k as u8), x, guard);
             }
             return Ok(());

@@ -3,6 +3,8 @@
 //! - An image descriptor read as numbers tells a null view from a bound
 //!   one (`lower.rs` `descriptor_data`): a null view's four size dwords are
 //!   0, a bound view's dword 1 is not, whatever its width.
+//! - A size query (`image_get_resinfo`) past the view's last level reads
+//!   sizes of 0, as on the console (`lower.rs` `image`, operation 72).
 //!
 //! Synthetic console programs are translated and run on the host GPU and on
 //! WARP, as `buffer_tests` runs its own, with textures and a null view in
@@ -203,6 +205,12 @@ fn program(body: &[u32]) -> HostShader {
     build_cs(&words, true)
 }
 
+/// `v0` = channel `channel` (width, height, depth, levels) of the size of
+/// level `v1` (root constant 0) of the 2D image.
+fn size_query(channel: u8) -> HostShader {
+    program(&mimg(RESINFO, 0, 1, 12, 1 << channel, DIM_2D))
+}
+
 /// `v0` = dword `word` of the image's descriptor, read as a number. The
 /// size query before it (into `v5`) is what tells the translation that the
 /// descriptor is a 2D image's.
@@ -321,6 +329,91 @@ fn a_bound_image_descriptor_holds_its_sizes() {
             ));
         }
     }
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+/// T6: a size query inside the view's levels reads that level's size.
+#[test]
+fn a_size_query_inside_the_levels_reads_the_levels_size() {
+    let sizes = [[5, 3], [2, 1], [1, 1]];
+    let mut all = Vec::new();
+    for channel in 0..2u8 {
+        let at = [
+            (WIDE_5, 0),
+            (WIDE_5, 1),
+            (WIDE_5, 2),
+            (WIDE_8, 0),
+            (WIDE_1, 0),
+        ];
+        all.extend(wrong(
+            &format!("channel {channel}"),
+            &size_query(channel),
+            &at,
+            |slot, level| match slot {
+                WIDE_5 => sizes[level as usize][usize::from(channel)],
+                WIDE_8 => [8, 4][usize::from(channel)],
+                _ => 1,
+            },
+        ));
+    }
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+/// T7: a size query past the view's last level reads a width and a height
+/// of 0, as on the console; D3D12 leaves them undefined there. So does one
+/// of a null view, which has no level.
+#[test]
+fn a_size_query_past_the_last_level_reads_sizes_of_zero() {
+    let at = [
+        (WIDE_5, 3),
+        (WIDE_5, 4),
+        (WIDE_5, 15),
+        (WIDE_5, 1000),
+        (WIDE_8, 1),
+        (WIDE_1, 1),
+        (NULL, 0),
+        (NULL, 1),
+    ];
+    let mut all = Vec::new();
+    for channel in 0..2u8 {
+        all.extend(wrong(
+            &format!("channel {channel}"),
+            &size_query(channel),
+            &at,
+            |_, _| 0,
+        ));
+    }
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+/// T8: the level count a size query reads is the view's at any level asked,
+/// past the last too.
+#[test]
+fn a_size_query_reads_the_level_count_at_any_level() {
+    let at = [
+        (WIDE_5, 0),
+        (WIDE_5, 2),
+        (WIDE_5, 3),
+        (WIDE_5, 1000),
+        (WIDE_8, 0),
+        (WIDE_8, 7),
+        (NULL, 0),
+    ];
+    let all = wrong("levels", &size_query(3), &at, |slot, _| match slot {
+        WIDE_5 => 3,
+        WIDE_8 => 1,
+        _ => 0,
+    });
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+/// T9: the depth of a 2D image, which D3D12's query leaves out, reads 1 at
+/// any level. Past the last level this is what the translation does today,
+/// not what the console is known to read there.
+#[test]
+fn a_size_query_reads_a_depth_of_one_for_a_2d_image() {
+    let at = [(WIDE_5, 0), (WIDE_5, 3), (NULL, 0)];
+    let all = wrong("depth", &size_query(2), &at, |_, _| 1);
     assert!(all.is_empty(), "{}", all.join("\n"));
 }
 
