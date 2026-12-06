@@ -47,7 +47,8 @@ dumps as the title ships them, and everything else above, stay out.
   - the game: `D:\Games\GTA6.Xbox.v1.0.2.1`;
   - `D:\Larp`: larp's release `v1.1.12` as shipped, with its `cache\`, `data\` and `logs\`.
     It stays as shipped: no exe of ours is put into it;
-  - `D:\Larp-ours`: a copy of that folder for exes we build (not made yet);
+  - `D:\Larp-ours`: a copy of that folder (made 2026-12-06) for exes we build: the exe goes
+    into its `bin\`, and it keeps the shipped `bin\shader-replace` (below);
   - `D:\darner-data`: the Darner tree's cache, data and bench runs;
   - `D:\victory-data`: the first tree's data. Its saves are the originals: never write there.
 - Tests that need real game files take paths from env vars and skip when unset; they assert on
@@ -131,8 +132,20 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   is not the one to use.
 - larp's translator tests that run programs (`emit/buffer_tests.rs`) run them on the card and
   on WARP, one at a time: hence `--test-threads=1`.
+- Both builds succeed at the pin (2026-12-06: release 2 min 55 s with the dependencies
+  already built, diag 1 min 31 s after it) with two warnings, both in larp's own code and left
+  alone: `slots` is never used (`larp-hle`), the field `renamed` is never read (`larp`).
 - The build needs the C++ compiler of Visual Studio (`larp-gpu`'s `build.rs` compiles D3D12MA
-  through the `cc` crate) and `dxc.exe` of the Windows SDK.
+  through the `cc` crate) and dxc: `apps/larp/build.rs` compiles the replacement shaders of
+  `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the
+  newest Windows SDK's: build with `$env:DXC='C:\Tools\dxc\bin\x64\dxc.exe'`, the same folder
+  as the validator.
+- **What our build compiles into `target\shader-replace\` is not what the release ships.**
+  Every file differs (the `.views` and `.interface` files only by line endings:
+  `shaders/replace` is checked out with CRLF here), and the shipped `bin\shader-replace` has
+  three files the tagged source does not make. Why the compiled files differ is not found
+  out. So an exe of ours runs from `D:\Larp-ours\bin`, beside the shipped folder, and never
+  from `target\`.
 - larp does not run clippy, and this fork does not hold larp's code to it.
 - In Git Bash, `git show <ref>:<path>` with a ref that has slashes (`refs/larp/pin:README.md`)
   needs `MSYS_NO_PATHCONV=1` in front, or the argument is rewritten as a Windows path.
@@ -155,13 +168,28 @@ Running:
   `larp_gpu::host`'s "N fps, N ms/frame (...)" and "times between presents over N frames".
 - An exe outside a full package folder stops with "no replacement shaders": it must lie in a
   `bin\` folder beside `shader-replace\`, `dlss\` and `fsr\`.
-- **The first start of an exe, or of a new cache, is a warm-up and is never measured.** larp
-  then makes about 59,000 host pipelines (on 2026-12-06 at about 5 a second in the first
-  minutes of the release's first start), and its README says input is held until that counter
-  at the top of the window is done.
+- **A new cache needs a warm-up of hours, and a warm-up is never measured.** larp queues
+  every pipeline the title created in earlier runs (60,620) and makes them at the start; its
+  README says input is held until that counter at the top of the window is done. Measured on
+  2026-12-06 in `D:\Larp-ours`: 11 to 13 pipelines a second in the first minute, then about
+  2.5 a second, with larp using 19 to 20 of the 24 logical processors and 11 GB (16 workers,
+  busy, not waiting); the same with the shader heap at its default and at 2048 MiB. That is
+  over 6 hours for a whole cache. What is made is kept when the title is closed.
+- **Never start a warm-up unless the owner says so** (owner, 2026-12-06). What needs the title
+  in the world waits for it and is reported as waiting.
+- **An exe we build from the unchanged pin reuses the cache the shipped exe filled** (seen
+  2026-12-06: it took over the shipped exe's pipeline lists and files). So one warm cache
+  serves both: `D:\Larp-ours\cache` copied to `D:\Larp\cache`, or the other way.
 - `larp.exe nv-profile --mb 2048` sets the driver's shader heap for `larp.exe` and needs a
-  PowerShell started as administrator (on 2026-12-06 it failed from a plain one with
+  PowerShell started as administrator (from a plain one it fails with
   `NvAPI_DRS_SetSetting failed (-137)`); `larp.exe nv-profile` shows the setting without it.
+  The owner set it on 2026-12-06: 2048 MiB.
+- Ending the title from a script is not solved: a close request posted to its window (class
+  `sgaWindowClass`) ended the process only after 39 seconds and not cleanly (no "window
+  closed" line in the log, exit code `0xC000013A`); `CloseMainWindow` did not reach it at all.
+  Closed by hand it ends at once.
+- The title's output size is the Resolution entry of F10 (`resolution` in `settings.ini`,
+  applied at the next start); left at `default` the window was 3840x2160.
 - In the title: F10 the menu (upscaler, its mode, frame generation; kept in the package's
   `data\<title id>\settings.ini`), F9 the performance panel, F7 the first-person view.
 - The title's saves are in `data\7952987A\saves`, beside `storage\`; larp's README says both
@@ -169,7 +197,9 @@ Running:
 
 Measuring:
 
-- **There is no baseline on larp yet**, and larp has no measuring script (the Darner tree's
+- **There is no baseline on larp yet** (no cache here is warm: about 57,000 pipelines were
+  left in `D:\Larp-ours\cache` on 2026-12-06), and larp has no measuring script (the Darner
+  tree's
   `scripts\bench.ps1` cannot read larp's log). Runs are two minutes in the world, the log
   copied aside, the frame lines summarised with one method that is written down with the
   numbers.
