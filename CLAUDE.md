@@ -243,8 +243,6 @@ Measuring:
   `docs/carried-over.md` and `scripts\bench.ps1` among them). The remote `darner` is for
   reading only.
 - The first tree: `git show before-darner:<path>` (its paths begin `crates/victory-*`).
-- `C:\Users\janpa\Documents\Darner`: an untouched clone of Darner at `75441c1b5`. Do not
-  change it.
 
 ## Commit messages
 
