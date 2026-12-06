@@ -1,28 +1,31 @@
+/target
+**/*.rs.bk
+
+
 # ---------------------------------------------------------------------------
-# RULE #1: nothing from the game (or any other proprietary source) is ever
-# committed.
-# Everything is built from files the user supplies at runtime.
-# This file is the first line of defence. (This fork has no automatic check
-# behind it since 2026-12-06: Darner's `cargo xtask policy` was taken out.)
-# See docs/asset-policy.md.
+# From here on: this fork's block, not larp's (larp's lines are the ones above).
+# RULE #1: nothing from the game is ever committed, except the title's shader
+# programs in translated form (CLAUDE.md). No automatic check stands behind
+# this file: the rule is kept by hand, and files are added to git by name.
 # ---------------------------------------------------------------------------
 
-# Build output
-/target/
-/tests/fixtures/*/target/
-
-# Local configuration (contains paths to YOUR files)
+# This PC's own files and folders
+/assets/
 /darner.toml
+/victory.toml
+/.idea/
+/.claude/settings.local.json
+/.claude/worktrees/
 
 # Places people tend to drop data into. Keep data outside the repo instead.
 /game/
 /games/
-/assets/
 /data/
 /dump/
 /dumps/
 /extracted/
 /cache/
+/logs/
 /out/
 
 # Executables, libraries, symbols
@@ -43,13 +46,14 @@
 *.cab
 *.msi
 
-# Typical game data (non-exhaustive on purpose; the policy check is an allowlist)
+# Typical game data (not a complete list)
 *.bin
-# The one exception (docs/asset-policy.md): the BCPack format's constant tables.
-!/crates/darner-formats/src/bcpack-tables.bin
+# The one .bin larp tracks: the BCPack format's constant tables.
+!/crates/larp-formats/src/bcpack-tables.bin
 *.dat
 *.pak
 *.rpf
+*.ttpf
 *.dds
 *.ktx
 *.ktx2
@@ -70,19 +74,13 @@
 *.7z
 *.rar
 
-# Editor / OS noise
+# Editor and OS noise
 .vs/
-.idea/
 *.swp
 Thumbs.db
 .DS_Store
 
-# NVIDIA's own files (Get-NVIDIA-DLSS.cmd fetches them from NVIDIA; never part of this repository)
+# NVIDIA's and AMD's own files, and what the title's menu or a mod's overlay saves
 /nvidia-sdk/
-# AMD's own files (Get-AMD-FSR.cmd fetches them from AMD; never part of this repository)
 /amd-sdk/
-# What the F1 menu saved
-/darner-settings.txt
-/darner-settings.*.txt
-# A mod's overlay settings (DLSS Enabler writes it into the folder the launcher runs from)
 /imgui.ini
