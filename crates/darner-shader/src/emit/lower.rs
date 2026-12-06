@@ -151,6 +151,26 @@ pub(crate) fn nan_scrub() -> bool {
     *ON.get_or_init(|| std::env::var_os("DARNER_NAN_SCRUB").is_some_and(|v| v == "1"))
 }
 
+/// This fork's addition (from the old tree, where it was `VICTORY_INT_NATIVE`, on there; there
+/// from foxhound 22c44cc, readmet3xt-lab, carrying foxhound PR 381 by HDFreitas):
+/// `DARNER_INT_NATIVE=1` (off by default) lowers integer bit-field extracts and min/max/med3
+/// to DXIL's native operations (`ibfe`/`ubfe`, `imax`/`imin`/`umax`/`umin`) instead of a
+/// compare and a select, and the extract by shifts. Part of the translation: the shader cache
+/// keys on it.
+fn int_native() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_INT_NATIVE").is_some_and(|v| v == "1"))
+}
+
+/// This fork's addition (from the old tree, where it was `VICTORY_D16_BITS`, on there):
+/// `DARNER_D16_BITS=1` (off by default) makes d16 image loads and gathers through views of
+/// integer formats keep their 16 bits ([`Lower::d16_bits`]). Part of the translation: the
+/// shader cache keys on it.
+fn d16_bits_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_D16_BITS").is_some_and(|v| v == "1"))
+}
+
 /// Whether dword-or-wider `buffer_load_*`/`buffer_store_*` clear the two low
 /// bits of their byte address, as the console does in DWORD alignment mode
 /// (RDNA2 ISA 8.1.7). `DARNER_VMEM_ALIGN4=0`: off. A console that runs
@@ -4404,6 +4424,29 @@ impl<'a> Lower<'a> {
 
     fn as_float(&mut self, x: V) -> V {
         self.s.m.cast(self.cur, Cast::Bitcast, x, self.s.t.f32)
+    }
+
+    /// This fork's addition (from the old tree, `VICTORY_D16_BITS`): a d16 load's 16 bits
+    /// from `x`, the 32-bit value a float-typed image load returned. Through a view of an
+    /// integer format the host passes the integer's bits unconverted: a 16-bit unsigned (or
+    /// non-negative signed) value is a tiny denormal there (bits up to 0xFFFF), a negative
+    /// signed one sign-extended (bits from 0xFFFF8000), and the console's d16 load gives its
+    /// low 16 bits; converting them as a float gave 0 (or NaN). Every other value is
+    /// converted to a half as before. Only with `DARNER_D16_BITS=1`.
+    fn d16_bits(&mut self, x: V) -> V {
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let half = self.s.op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[x]);
+        if !d16_bits_on() {
+            return half;
+        }
+        let bits = self.as_int(x);
+        let (top, neg) = (self.s.m.i32(0xFFFF), self.s.m.i32(0xFFFF_7FFF));
+        let small = self.s.m.cmp(c, pred::IULE, bits, top);
+        let negative = self.s.m.cmp(c, pred::IUGT, bits, neg);
+        let integer = self.s.m.bin(c, Bin::Or, small, negative);
+        let low = self.s.m.bin(c, Bin::And, bits, top);
+        self.s.m.select(c, integer, low, half)
     }
 
     fn as_int(&mut self, f: V) -> V {
@@ -11930,8 +11973,14 @@ impl<'a> Lower<'a> {
             }
             "v_bfe_u32" | "v_bfe_i32" => {
                 let (a, off, w) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
+                // Ours (`DARNER_INT_NATIVE`): DXIL's `ibfe`/`ubfe`.
+                if int_native() {
+                    let op = if name == "v_bfe_i32" { 51 } else { 52 };
+                    self.s.op(c, "tertiary.i32", Attr::ReadNone, self.s.t.i32, op, &[w, off, a])
+                } else {
                 let w = m31(self, w);
                 self.bfe(a, off, w, name == "v_bfe_i32")
+                }
             }
             "v_bfi_b32" => {
                 let (m, a, b) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
@@ -11940,6 +11989,17 @@ impl<'a> Lower<'a> {
                 let x = self.s.m.bin(c, Bin::And, m, a);
                 let y = self.s.m.bin(c, Bin::And, nm, b);
                 self.s.m.bin(c, Bin::Or, x, y)
+            }
+            "v_max_i32" | "v_min_i32" | "v_max_u32" | "v_min_u32" if int_native() => {
+                // Ours (`DARNER_INT_NATIVE`): DXIL's `imax`/`imin`/`umax`/`umin`.
+                let (a, b) = (s(self, 0)?, s(self, 1)?);
+                let op = match name {
+                    "v_max_i32" => 37,
+                    "v_min_i32" => 38,
+                    "v_max_u32" => 39,
+                    _ => 40,
+                };
+                self.s.op(c, "binary.i32", Attr::ReadNone, self.s.t.i32, op, &[a, b])
             }
             "v_max_i32" | "v_min_i32" | "v_max_u32" | "v_min_u32" => {
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
@@ -12071,6 +12131,16 @@ impl<'a> Lower<'a> {
                     (pred::IULT, pred::IUGT)
                 };
                 let pick = |l: &mut Self, p, x, y| {
+                    // Ours (`DARNER_INT_NATIVE`): DXIL's integer min and max.
+                    if int_native() {
+                        let op = match (p == lt, signed) {
+                            (true, true) => 38,
+                            (false, true) => 37,
+                            (true, false) => 40,
+                            (false, false) => 39,
+                        };
+                        return l.s.op(c, "binary.i32", Attr::ReadNone, l.s.t.i32, op, &[x, y]);
+                    }
                     let t = l.s.m.cmp(c, p, x, y);
                     l.s.m.select(c, t, x, y)
                 };
@@ -13844,9 +13914,15 @@ impl<'a> Lower<'a> {
             xs.push(if *d16 {
                 // shortcut: d16 results are taken as floats (rounded to
                 // nearest even); integer formats would keep 16 bits.
-                let i32t = self.s.t.i32;
-                self.s
-                    .op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[x])
+                // Ours (`DARNER_D16_BITS`): a load or gather keeps them
+                // ([`Self::d16_bits`]); samples are always floats.
+                if matches!(op, 66 | 73) {
+                    self.d16_bits(x)
+                } else {
+                    let i32t = self.s.t.i32;
+                    self.s
+                        .op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[x])
+                }
             } else {
                 self.as_int(x)
             });
@@ -14320,6 +14396,31 @@ impl<'a> Lower<'a> {
                 }
                 vals = wide;
             }
+            // Ours (from the old tree, `VICTORY_TYPED_STORE_BASE`, there from foxhound
+            // 465a1e9, readmet3xt-lab): a full-width typed store whose offset comes from a
+            // scalar register or the descriptor's built base alone (`off`, with no vector or
+            // constant offset) leaves that offset out of the element index, so another element
+            // is written where it is not 0. With `DARNER_TYPED_STORE_BASE=1` (off by default)
+            // the store is made only where it is 0 at run time (dropped elsewhere): which of
+            // the two is less wrong on screen is not measured. In the shader cache's key.
+            let guard = if typed
+                && count == 4
+                && !*offen
+                && *offset == 0
+                && self.s.m.int_value(off) != Some(0)
+                && {
+                    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                    *ON.get_or_init(|| std::env::var_os("DARNER_TYPED_STORE_BASE").is_some_and(|v| v == "1"))
+                } {
+                let zero = self.s.m.i32(0);
+                let at_start = self.s.m.cmp(c, pred::EQ, off, zero);
+                Some(match guard {
+                    Some(g) => self.s.m.bin(c, Bin::And, g, at_start),
+                    None => at_start,
+                })
+            } else {
+                guard
+            };
             let mut args = Vec::new();
             let (op, name) = if typed {
                 // shortcut: typed stores are taken to write all four channels

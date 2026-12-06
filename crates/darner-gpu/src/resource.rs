@@ -32,6 +32,11 @@ mod park;
 #[cfg(windows)]
 pub(crate) mod quality;
 
+/// Ours: `DARNER_CARD_ROOM_FOR_TARGETS_MADE_MB` and `_AFTER_MB`, two settings
+/// of the flat room kept for render targets.
+#[cfg(windows)]
+mod targets_room;
+
 /// Since the start, by `DARNER_TEX_PARK=2`: copies parked and their bytes,
 /// copies brought back to the card and their bytes (`crate::pool`'s line).
 #[cfg(windows)]
@@ -3800,7 +3805,9 @@ pub(crate) fn targets_room_kept(memory: Option<[u64; 4]>) -> u64 {
     GREW[1].store(since, Relaxed);
     static FLAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *FLAT.get_or_init(|| std::env::var_os("DARNER_CARD_ROOM_FOR_TARGETS_MB").is_some()) {
-        return targets_kept(most, targets, now.saturating_sub(since), settle);
+        // (Ours: through `targets_room`, which is this unless
+        // `DARNER_CARD_ROOM_FOR_TARGETS_MADE_MB` or `_AFTER_MB` is set.)
+        return targets_room::kept(most, targets, now.saturating_sub(since), settle);
     }
     targets_kept_from_peak(most, targets, peak)
 }

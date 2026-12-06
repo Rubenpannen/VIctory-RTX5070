@@ -208,7 +208,7 @@ Status, 2026-12-05:
     whatever the milliseconds asked for (92,372 of the third run's lines have `turn`), and
     `not_shown` goes through the milliseconds (4 lines, where Darner's log counts 13,959).
 
-### Tier 2: carried over behind a switch, off (8)
+### Tier 2: carried over behind a switch, off (8; six in, two not needed)
 
 | Switch | Nearest thing in Darner | What is carried |
 |---|---|---|
@@ -270,9 +270,55 @@ Status, 2026-12-06:
     slots, not levels).
   - Store look-ups take 0.8 to 1.0 s a run (1,500 to 1,700 of them read from the folder). The
     folder is 4.0 GB after four runs and is never trimmed.
-  - Verdict open: textures are sharp sooner and the frame time does not change, but more slots
-    are late by one to five seconds. The picture has not been seen by the owner (a copy made
-    whole from another texture's larger levels would look wrong).
+  - The owner looked in play (2026-12-06): it stays as it is, off unless set.
+- `D16_BITS` is in as `DARNER_D16_BITS=1`, off unless set (on in the old tree), in
+  `darner-shader` `emit/lower.rs` at Darner's own shortcut ("integer formats would keep 16
+  bits"): a d16 image load or gather keeps the low 16 bits where the host passed an integer's
+  bits through a float-typed load; samples stay floats.
+- `TYPED_STORE_BASE` is in as `DARNER_TYPED_STORE_BASE=1`, off unless set (off in the old tree
+  too), at the full-width typed buffer store of the same file: a store whose offset comes only
+  from a scalar register or the built base is made only where that offset is 0. Fix 2 (partial
+  typed stores) stays out, as above; the guard does not need it.
+- `INT_NATIVE` is in as `DARNER_INT_NATIVE=1`, off unless set (on in the old tree): `v_bfe_*`,
+  `v_min/max_{i,u}32` and `v_min3/max3/med3_{i,u}32` as DXIL's integer operations. The three
+  translator switches are in the shader cache's key (`KEYED`). Adding them there, and the
+  translator's change, makes the cache again once, whether they are set or not.
+- `CARD_ROOM_FOR_TARGETS_MADE_MB` and `_AFTER_MB` are in as `DARNER_CARD_ROOM_FOR_TARGETS_MADE_MB`
+  and `DARNER_CARD_ROOM_FOR_TARGETS_AFTER_MB`, both unset by default (`crates/darner-gpu/src/resource/targets_room.rs`).
+  They act only on Darner's flat reserve (`DARNER_CARD_ROOM_FOR_TARGETS_MB` set). Without that
+  setting Darner sizes the room by the targets' peak, which the old tree had as an option only,
+  and has no settling to change. They are through one marked line in `targets_room_kept`; unset,
+  that line is Darner's `targets_kept` as before.
+- Checked for these five, 2026-12-06:
+  - `darner shaders` over the whole archive, the three translator switches off and on: the
+    same 25,789 translated and the same 196 refused (195 containers with no program, 1 lane
+    mask), 63 and 64 s.
+  - Darner's own shader tests of `v_bfe`, the integer min/max/med3 forms and the d16 and typed
+    buffer paths pass with the switches off and on (validated and run on the card). None of them
+    has a d16 image load, so `D16_BITS` is not exercised by a test.
+  - Four bench runs (120 s, one each):
+
+    | Run | Median ms | Card MB (mean) | World after |
+    |---|---|---|---|
+    | No switch (this build) | 35.6 | 10,392 | 46 s |
+    | `D16_BITS`, `TYPED_STORE_BASE`, `INT_NATIVE` | 37.9 | 10,218 | 70 s |
+    | Flat target room (`DARNER_CARD_ROOM_FOR_TARGETS_MB=3072`) | 34.4 | 9,843 | 41 s |
+    | The same, made from 1,024 MB, back after 512 MB | 35.0 | 9,879 | 41 s |
+
+    - All four medians lie within the baseline's spread (31.8 to 38.2), and no switch moves
+      the median beyond what one run each can tell.
+    - The translator run waited longer for the world only because its pipelines were new.
+    - The texture queue's room lines: Darner's default (sized by the peak) kept 800 to 960 MB
+      for render targets throughout. The flat room kept 0 MB in 15 of its lines, and with the
+      two settings in 26.
+    - The owner looked at `D16_BITS` and `TYPED_STORE_BASE` during the translator run
+      (2026-12-06) and had them committed, off unless set.
+- `BLOCK_DRAIN` is not carried: Darner has its remaining case. `DARNER_TEX_DEFRAG=1` (with
+  `DARNER_TEX_RESIDENCY=2`; `resource/texres.rs`) moves the textures of the emptiest blocks,
+  slots and all, into the holes of fuller ones, copied on the card. Ours made them anew from
+  title memory. The idle ones Darner's compaction lets go already.
+- `WATER_ALL_WRITE` is not carried: the owner sees the water right with `DARNER_WATER_LIGHT=1`
+  (2026-12-05), which the launcher sets, so the condition for carrying it is not met.
 
 ### Darner has it: nothing to do (43)
 
