@@ -101,6 +101,11 @@ mod bitcode;
 /// Typed buffer accesses run on the host GPU (normalized codes, d16 data).
 #[cfg(test)]
 mod buffer_tests;
+/// Image descriptors read as numbers and image size queries, run on the host
+/// GPU (this fork's tests; `crate::sources` does not list the file, so a change
+/// to them does not empty the shader cache).
+#[cfg(all(test, windows))]
+mod image_tests;
 pub(crate) mod by_hash;
 pub use by_hash::{code_key, rules_for};
 pub mod sites;

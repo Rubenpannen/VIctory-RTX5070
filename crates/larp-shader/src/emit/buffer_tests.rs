@@ -111,7 +111,7 @@ fn normalized_quotients_are_nearest_for_every_code() {
 }
 
 #[cfg(windows)]
-mod gpu {
+pub(super) mod gpu {
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
@@ -126,7 +126,7 @@ mod gpu {
     const S_ENDPGM: u32 = 0xBF81_0000;
 
     /// SOP1 `s_mov_b32 sdst, src0`.
-    const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
+    pub(in crate::emit) const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
         0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
     }
 
@@ -136,7 +136,7 @@ mod gpu {
     }
 
     /// VOP1 `op vdst, src0` (`src0`: 0..105 = SGPR, 256..511 = VGPR).
-    const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
+    pub(in crate::emit) const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
         0x7E00_0000 | (vdst as u32) << 17 | (op as u32) << 9 | (src0 as u32 & 0x1FF)
     }
 
@@ -189,7 +189,7 @@ mod gpu {
     /// [`build_valu_cs`], with `heap` the view heap's address in `s6` (a
     /// `ResourceHeap` parameter; the body sets `s7`), for descriptors the
     /// body picks from it.
-    fn build_cs(body: &[u32], heap: bool) -> HostShader {
+    pub(in crate::emit) fn build_cs(body: &[u32], heap: bool) -> HostShader {
         let mut words = vec![s_mov_b32(5, 0x80)];
         words.extend_from_slice(&s_load_dwordx4(8, 4));
         for i in 0..4u8 {
@@ -372,6 +372,10 @@ mod gpu {
         }
     }
 
+    /// Further views for the heap [`run`] fills (this fork's).
+    pub(in crate::emit) type MoreViews<'a> =
+        &'a dyn Fn(&ID3D12Device, D3D12_CPU_DESCRIPTOR_HANDLE, usize) -> Vec<ID3D12Resource>;
+
     /// What the view heap holds besides the raw view of the buffer at slot
     /// 0: at `slot`, a typed view of `format` of 4 elements, and the host's
     /// table of strides by slot ([`super::super::SLOT_STRIDES`]) its
@@ -380,7 +384,7 @@ mod gpu {
     /// and does not write as a shader resource), or with `read` a shader
     /// resource view of other memory whose first two dwords are those.
     #[derive(Clone, Copy)]
-    struct Typed {
+    pub(in crate::emit) struct Typed {
         slot: u32,
         format: DXGI_FORMAT,
         stride: u32,
@@ -391,8 +395,17 @@ mod gpu {
     /// `host`; the dword it stores, per case. The table's list (t252), the
     /// shifts (t253) and every other root view the translation declares
     /// read zeros (the table's descriptor is the raw view at heap slot 0),
-    /// but the table of strides, which holds `typed`'s.
-    fn run(host: &Host, shader: &HostShader, cases: &[[u32; 4]], typed: Option<Typed>) -> Result<Vec<u32>, String> {
+    /// but the table of strides, which holds `typed`'s. `more` makes further
+    /// views in the heap (this fork's, for `image_tests`): given the device,
+    /// the heap's first handle and its step, it returns what must outlive
+    /// the dispatches.
+    fn run(
+        host: &Host,
+        shader: &HostShader,
+        cases: &[[u32; 4]],
+        typed: Option<Typed>,
+        more: MoreViews,
+    ) -> Result<Vec<u32>, String> {
         let (root, pso) = host.compute_pipeline(shader)?;
         let device = &host.device;
         let n = cases.len() as u64;
@@ -480,6 +493,7 @@ mod gpu {
                 }
             }
             strides.Unmap(0, None);
+            let _more = more(device, cpu, step);
             list.SetDescriptorHeaps(&[Some(heap.clone())]);
             list.SetComputeRootSignature(&root);
             list.SetPipelineState(&pso);
@@ -568,6 +582,18 @@ mod gpu {
         shader: &HostShader,
         cases: &[[u32; 4]],
         typed: Option<Typed>,
+        check: impl FnMut(&str, [u32; 4], u32),
+    ) {
+        run_cases_more(shader, cases, typed, &|_, _, _| Vec::new(), check);
+    }
+
+    /// [`run_cases_with`], with further views in the heap ([`MoreViews`];
+    /// this fork's, for `image_tests`).
+    pub(in crate::emit) fn run_cases_more(
+        shader: &HostShader,
+        cases: &[[u32; 4]],
+        typed: Option<Typed>,
+        more: MoreViews,
         mut check: impl FnMut(&str, [u32; 4], u32),
     ) {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -580,7 +606,7 @@ mod gpu {
                     continue;
                 }
             };
-            let got = run(&host, shader, cases, typed).unwrap_or_else(|e| panic!("{label}: {e}"));
+            let got = run(&host, shader, cases, typed, more).unwrap_or_else(|e| panic!("{label}: {e}"));
             for (case, got) in cases.iter().zip(got) {
                 check(label, *case, got);
             }
