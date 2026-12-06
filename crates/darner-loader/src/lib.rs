@@ -56,6 +56,8 @@ pub mod memdiff;
 #[cfg(windows)]
 pub mod ps5_rumble;
 #[cfg(windows)]
+pub mod subthreads;
+#[cfg(windows)]
 mod threads;
 #[cfg(windows)]
 mod thunks;

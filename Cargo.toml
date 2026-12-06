@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
+members = ["crates/*", "apps/*"]
 # Fixtures are standalone crates built on demand by integration tests.
 exclude = ["tests/fixtures"]
 
@@ -37,6 +37,8 @@ windows-sys = "0.101.0"
 windows = "0.101.0"
 windows-core = "0.101.0"
 blake3 = "1.8.9"
+# x86-64 decoding for moving the title's per-thread tables (`darner-loader` `subthreads`).
+iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
 memchr = "2.8.3"
 # SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).
 zlib-rs = { version = "0.6.9", default-features = false, features = ["std"] }

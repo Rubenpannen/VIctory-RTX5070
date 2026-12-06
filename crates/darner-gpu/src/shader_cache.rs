@@ -1239,7 +1239,6 @@ mod tests {
             "DARNER_PROBE",
             "DARNER_REF_VS",
             "DARNER_REF_PS",
-            "DARNER_SHADER_SOURCE_HASH",
             "DARNER_SHADER_SWITCHES",
             "DARNER_REQUIRE_HW_GPU",
             // (the lane-exact model's tests: where the console programs are)

@@ -1,12 +1,11 @@
 # Smoke check of the darner app without starting the title: build, CLI answers, config,
-# a read-only look at the title's executable, and the asset-policy check.
-#   powershell -ExecutionPolicy Bypass -File .claude\skills\run-darner\smoke.ps1 [-NoBuild] [-Exe <title exe>] [-Policy]
+# and a read-only look at the title's executable.
+#   powershell -ExecutionPolicy Bypass -File .claude\skills\run-darner\smoke.ps1 [-NoBuild] [-Exe <title exe>]
 # -Exe defaults to the executable named in <game_dir>\MicrosoftGame.config, if game_dir is set
 # (darner.toml or DARNER_GAME_DIR). Nothing is written inside the repository.
 param(
     [switch]$NoBuild,
-    [string]$Exe = '',
-    [switch]$Policy
+    [string]$Exe = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
@@ -50,8 +49,6 @@ try {
     } else {
         Write-Host '== inspect skipped: no -Exe and no game_dir with a MicrosoftGame.config'
     }
-
-    if ($Policy) { Invoke-Step 'asset policy' { cargo xtask policy } }
 } finally {
     Pop-Location
 }

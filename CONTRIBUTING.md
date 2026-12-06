@@ -31,7 +31,7 @@ go up.
 3. Otherwise, open one issue per problem, with both logs (see the top of the
    [README](README.md)), your GPU, Windows version and release.
 
-Ask questions in [Issues](https://git.gtahub.st/TrustNo1/Darner/issues).
+For published builds and known issues, see the [release notes](https://github.com/tyr0nsur/Darner/releases/latest).
 
 ## Sending a pull request
 
@@ -45,8 +45,8 @@ Ask questions in [Issues](https://git.gtahub.st/TrustNo1/Darner/issues).
    activity for a while, ask on the issue before starting.
 3. Make one change per pull request, on a branch from the latest `main`.
 4. Fill in the template. If it fixes an issue, write `Fixes #123`. Start the title
-   with tags such as `[pr-fix][memory]`. This host has no labels yet, so the tags stay
-   in the title.
+   with tags such as `[pr-fix][memory]`; a bot turns them into labels (see "Labels" in
+   [AGENTS.md](AGENTS.md)). A pull request opened by an agent also takes `[MULDER]`.
 5. Say what you ran and what you didn't. If it hasn't been run in the game, say so
    plainly at the top. A change of a default (any switch or value that changes
    behaviour for users who set nothing) needs an A/B result on the cards it affects

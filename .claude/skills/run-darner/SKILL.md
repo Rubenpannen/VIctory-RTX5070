@@ -1,6 +1,6 @@
 ---
 name: run-darner
-description: Build, smoke-test and check the darner app (the Xbox Series compatibility layer) on Windows. Use when asked to build darner.exe, run or start darner, check that a change still builds and answers, inspect the title's executable, or run the asset-policy check, without starting the title.
+description: Build, smoke-test and check the darner app (the Xbox Series compatibility layer) on Windows. Use when asked to build darner.exe, run or start darner, check that a change still builds and answers, or inspect the title's executable, without starting the title.
 ---
 
 # Run darner
@@ -9,7 +9,7 @@ description: Build, smoke-test and check the darner app (the Xbox Series compati
 its own process and runs it on host D3D12. The agent path is the smoke script
 `.claude/skills/run-darner/smoke.ps1`. It builds the diag binary, checks that the CLI
 answers, prints the resolved config, runs a read-only `inspect` of the title's executable when
-one is known, and can run the asset-policy check. **It never starts the title.** Paths here are
+one is known. **It never starts the title.** Paths here are
 relative to the repo root. Commands are PowerShell on Windows (the project is
 `x86_64-pc-windows-msvc` only).
 
@@ -34,10 +34,10 @@ unit), so run it in the background with a 10-minute timeout. The one warning it 
 ## Run (agent path): the smoke script
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .claude\skills\run-darner\smoke.ps1 -NoBuild -Policy
+powershell -ExecutionPolicy Bypass -File .claude\skills\run-darner\smoke.ps1 -NoBuild
 ```
 
-Without a game folder this printed `version`, `config` and `asset policy: <n> files ok`, then
+Without a game folder this printed `version` and `config`, then
 `smoke OK` with exit 0. Leave out `-NoBuild` to build first.
 
 With the title's folder set, it finds the executable from `<game_dir>\MicrosoftGame.config`
@@ -64,8 +64,6 @@ window and need the GPU and many GB of VRAM. Neither is run from this skill.
 - `darner.toml` is looked for in the **current folder**. The script `Push-Location`s to the
   repo root, so it works from any folder. A bare `target\diag\darner.exe config` run elsewhere
   reports `config file : (none)`.
-- `cargo xtask policy` checks the tracked files only. New untracked files are first checked at
-  commit time by the pre-commit hook (`cargo xtask policy --staged`).
 - `inspect` prints the title's PDB path and section layout: fine for a terminal, but **never save
   that output in the repo** (asset policy).
 - In PowerShell strings, `"$var:"` is a parse error (it reads as a drive-qualified variable).

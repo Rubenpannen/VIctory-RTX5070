@@ -103,6 +103,13 @@ const SETTINGS: &[(&str, &str)] = &[
     // OFF again 2026-12-01: with it on by default the device was lost with "invalid call"
     // (0x887A0001) 3.6 s after the start, before the menu (the user's run, v2026.12.01.02).
     // ("DARNER_NO_NEUTRAL", "2"),
+    // 2026-12-05: mode 3 instead, the tiny copy alone, only for 2D texture slots, only from
+    // frame 900 (DARNER_NO_NEUTRAL_FROM); the first seconds stay as before. Distant trees kept
+    // other textures' colours (green/purple), road tiles went black and smoke drew as squares
+    // while their textures streamed in.
+    // OFF again the same day: fps fell to about 2-3 (each slot look re-asked, list translation
+    // threads went from ~120 ms to ~400-500 ms a frame); the user's game was fine with it off.
+    // ("DARNER_NO_NEUTRAL", "3"),
     // Shared render targets (DARNER_ALIAS_TARGETS=2, about 0.8 GB of the card) are off again:
     // in the 2026-12-01 test build ~25 testers saw streaked car paint and glass, colour fringes
     // and outlines, and uninitialised probe data in cutscenes. Mode 2 cannot show that a target
@@ -1731,11 +1738,10 @@ fn fetch(to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Where new builds are posted: the exe is not attached to releases (the
-/// repository host's download quota), only announced there.
-const DOWNLOAD_AT: &str = "https://fluxer.gg/tvbi7U5D";
+/// Where new builds are published.
+const DOWNLOAD_AT: &str = "https://github.com/tyr0nsur/Darner/releases/latest";
 /// The newest release's tag, from the repository host's public API (no file is downloaded).
-const LATEST_RELEASE_API: &str = "https://git.gtahub.st/api/v1/repos/TrustNo1/Darner/releases/latest";
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/tyr0nsur/Darner/releases/latest";
 
 /// The release tag a build name stands on: `v2026.12.02.01-3` (three commits
 /// after the tag) is `v2026.12.02.01`; a name that is no release tag (a

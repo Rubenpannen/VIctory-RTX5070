@@ -131,6 +131,28 @@ do the same as before:
 These lines, and the version lines in `Cargo.toml` and `Cargo.lock`, differ from Darner's until
 Darner raises its own versions: expect conflicts there at a merge of `darner/main`.
 
+At the merge of Darner's `main` at `ded06d9aa` (2026-12-06) the one conflict from this was the
+version lines in `Cargo.toml`. Darner's code added since the first merge (11,833 lines) compiles
+against the raised crates unchanged. After each later merge, `cargo check -p darner --features
+diagnostics` shows whether that still holds.
+
+## The merge of 2026-12-06
+
+Two things in Darner's tree at `ded06d9aa` are Darner's own faults, for upstream:
+
+- **`cargo xtask policy` fails on Darner's own tree**: `crates/darner-gpu/d3d12ma/D3D12MemAlloc.cpp`
+  and `shim.cpp` have a file type that is not on the allowlist (and `D3D12MemAlloc.h` too, on
+  Darner's list, which has no `h`). Seen while the check still existed here; this fork deleted
+  the `xtask` crate the same day (owner's decision, `docs/asset-policy.md`). Darner's bug: yes.
+- **Both clippy commands with `-D warnings` fail on Darner's own code**: 25 findings in eleven
+  files, none in a line of ours. Eight are the compiler's (seven "direct cast of function item
+  into an integer" in `darner-gpu` `memhook.rs`; "type `Slice` is more private than the item
+  `freed`" in `darner-hle` `modules/xmem/texgive.rs`), the rest clippy's (`darner-gpu`
+  `pagebuf.rs`, `alias_rt.rs`, `host/send.rs`, `host/upq.rs`, `tiles.rs`, `texdiscard.rs` and
+  one line of `host.rs`; `darner-hle` `pager.rs`; `darner-loader` `subthreads/relocate.rs`,
+  where clippy stops first). Left as they are, so that the files stay Darner's. Darner's bug:
+  yes.
+
 ## Our switches
 
 One line for each of the 127 names only this repo's tree read, without their old `VICTORY_`

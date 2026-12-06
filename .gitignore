@@ -2,8 +2,8 @@
 # RULE #1: nothing from the game (or any other proprietary source) is ever
 # committed.
 # Everything is built from files the user supplies at runtime.
-# This file is the first line of defence; `cargo xtask policy` (also run by
-# the pre-commit hook in .githooks/) is the second and is authoritative.
+# This file is the first line of defence. (This fork has no automatic check
+# behind it since 2026-12-06: Darner's `cargo xtask policy` was taken out.)
 # See docs/asset-policy.md.
 # ---------------------------------------------------------------------------
 
