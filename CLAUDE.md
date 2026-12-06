@@ -159,25 +159,23 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   every file differed (the `.views` and `.interface` files only by line endings:
   `shaders/replace` is checked out with CRLF here), and the shipped folder had three files the
   tagged source does not make. Why the compiled files differ is not found out.
-- **The run folder `D:\Larp` is built from the repo** (owner, 2026-12-07), from the repo's
-  root and not while the title runs:
+- **The run folder `D:\Larp` is built from the repo by `scripts\make-larp-folder.ps1`**
+  (ours; owner, 2026-12-07), from the repo's root and not while the title runs:
 
   ```powershell
-  New-Item -ItemType Directory -Force D:\Larpin\dlss | Out-Null
-  Copy-Item .	argetelease\larp.exe D:\Larpin\larp.exe -Force
-  robocopy .	arget\shader-replace D:\Larpin\shader-replace /MIR
-  Copy-Item .\docs\launchers\*.bat D:\Larp\ -Force
-  Copy-Item D:ictory-data\data
-vidia-sdk\Streamlineind
-vngx_dlss*.dll D:\Larpin\dlss\ -Force
-  Set-Content D:\Larp\game-dir.txt 'D:\Games\GTA6.Xbox.v1.0.2.1'
+  .\scripts\make-larp-folder.ps1           # fills D:\Larp from the release build that is there
+  .\scripts\make-larp-folder.ps1 -Build    # builds the release exe first
   ```
 
-  The exe and the replacement shaders (lines 2 and 3) are copied again after every build.
-  An exe is not started from `target\` itself: it looks for `shader-replace` beside itself
-  or two folders up, not in `target\`. Not in the folder: AMD's FSR files (`binsr`) and a
-  D3D12 runtime of its own (`bin\D3D12`); without the latter larp uses Windows' own, and
-  says so at each start.
+  It copies `target\release\larp.exe` and `target\shader-replace` into the folder's `bin\`,
+  larp's launchers from `docs/launchers`, and NVIDIA's DLSS files from where they lie on this
+  PC, and writes `game-dir.txt`; `-Folder`, `-GameDir` and `-DlssFrom` name other places. It
+  leaves the folder's `cache\`, `data\` and `logs\` alone, refuses a folder inside the repo
+  and a folder whose title is running, and says when the code is newer than the exe. Run it
+  again after every build. An exe is not started from `target\` itself: it looks for
+  `shader-replace` beside itself or two folders up, not in `target\`. Not in the folder:
+  AMD's FSR files (`bin\fsr`) and a D3D12 runtime of its own (`bin\D3D12`); without the
+  latter larp uses Windows' own, and says so at each start.
 - **Both clippy commands pass with warnings as errors** (since 2026-12-06, owner's word; larp
   itself does not run clippy, and its 108 warnings were dealt with here: `docs/carried-over.md`,
   "Clippy"):
