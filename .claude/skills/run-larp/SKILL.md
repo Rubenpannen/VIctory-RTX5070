@@ -13,8 +13,8 @@ the title.** Paths here are relative to the repo root. Commands are PowerShell o
 project is `x86_64-pc-windows-msvc` only).
 
 This skill was carried over from the Darner tree on 2026-12-06 (`run-darner` at the tag
-`before-larp`) and pointed at larp. What it says of larp's build time and of the script's
-output is not yet seen on larp: correct it after the first build here.
+`before-larp`) and pointed at larp. The build and the script were run on larp that day; the
+times and outputs below are from those runs.
 
 ## Prerequisites
 
@@ -31,8 +31,12 @@ output is not yet seen on larp: correct it after the first build here.
 cargo build --locked --profile diag -p larp --features diagnostics
 ```
 
-This makes `target\diag\larp.exe`. The profile is release code generation with thin LTO, so
-run it in the background with a 10-minute timeout.
+This makes `target\diag\larp.exe`. With the dependencies already built it took about 1 min 30 s
+to 1 min 40 s, the release build (`cargo build --locked --release -p larp`) between 1 min 20 s
+and 3 min; from nothing it is longer (thin LTO), so give it a 10-minute timeout. Set
+`$env:DXC='C:\Tools\dxc\bin\x64\dxc.exe'` first: the build compiles the replacement shaders
+with dxc and otherwise takes the Windows SDK's. The one warning it gives (the field `renamed`
+is never read, `apps/larp/src/host_name.rs`) is larp's own and expected.
 
 ## Run (agent path): the smoke script
 
@@ -40,8 +44,9 @@ run it in the background with a 10-minute timeout.
 powershell -ExecutionPolicy Bypass -File .claude\skills\run-larp\smoke.ps1 -NoBuild
 ```
 
-It prints `--version` and `--help`, then `smoke OK` with exit 0. Leave out `-NoBuild` to build
-first. With the title's folder set, it also prints `larp config` and finds the executable from
+It prints `--version` (`larp 0.1.0`) and `--help`, then `smoke OK` with exit 0; before each it
+prints a line about the D3D12 runtime ("asking Windows for SDK version 616"), which is not an
+error. Leave out `-NoBuild` to build first. With the title's folder set, it also prints `larp config` and finds the executable from
 `<game_dir>\MicrosoftGame.config` for `larp inspect` (PE headers, sections, TLS, imports):
 
 ```powershell
