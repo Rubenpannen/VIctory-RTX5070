@@ -161,7 +161,15 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   three files the tagged source does not make. Why the compiled files differ is not found
   out. So an exe of ours runs from `D:\Larp-ours\bin`, beside the shipped folder, and never
   from `target\`.
-- larp does not run clippy, and this fork does not hold larp's code to it.
+- larp does not run clippy, and this fork does not hold larp's code to its warnings. On
+  2026-12-06 `cargo clippy --workspace --all-targets --all-features --locked` ended without
+  an error and with 111 warnings, all in larp's own code and left alone (fixing them would
+  touch about twenty of larp's files for every later merge to conflict with). Our own files
+  are kept free of them.
+- **The packages are at their newest releases since 2026-12-06** (owner's word), the `windows`
+  crates at 0.101 among them: `docs/carried-over.md`, "Package versions", says which, what
+  larp's code needed for it and what was left pinned. `Cargo.toml` and `Cargo.lock` differ
+  from larp's for it.
 - In Git Bash, `git show <ref>:<path>` with a ref that has slashes (`refs/larp/pin:README.md`)
   needs `MSYS_NO_PATHCONV=1` in front, or the argument is rewritten as a Windows path.
 

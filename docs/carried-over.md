@@ -53,6 +53,35 @@ for every bound view, where the console has the view's real format code. Title c
 the format out of dword 1 would see format 1. It was the same on Darner from `d27344523` on and
 nothing was seen there in play.
 
+## Package versions
+
+On 2026-12-06 the packages in larp's `Cargo.toml` were raised to their newest releases, at the
+owner's word: the `windows`, `windows-core` and `windows-sys` crates from 0.62.2 and 0.61.2 to
+0.101.0, and anyhow (1.0.105), clap (4.6.10), blake3 (1.8.9), memchr (2.8.4), zlib-rs (0.6.9)
+and opus-pure (0.2.6) by a patch release each; `Cargo.lock` follows. The same was done in the
+Darner tree (`62e26cf19` at `before-larp`). larp has the `windows` bump open as its pull request 1257.
+
+The new `windows` crates need six lines of larp's code changed, each doing the same as before:
+
+- `crates/larp-hle/src/modules/gameinput/playstation.rs`: a `BOOLEAN` is a `u8`, no longer a
+  `bool`. The four `HidD_*` results are compared with 0.
+- `crates/larp-hle/src/settings/share.rs`: `HRESULT::from_win32(code)` is gone;
+  `WIN32_ERROR(code).to_hresult()` makes the same value.
+
+Left where they were:
+
+- `tracy-client` 0.19.0 and `tracy-client-sys` 0.30.1 (0.19.1 and 0.31.0 exist): larp pins both
+  exactly (`=`), as a profiler's client is pinned to its viewer's protocol; the `tracy` feature
+  is off in every build made here.
+- `generator` 0.8.11 (0.8.13 exists): the newer one needs Rust 1.95, and the workspace says
+  1.88 (`rust-version`), which cargo keeps to.
+- The lock file of the separate `tools/audio-tests` workspace (one package there is a patch
+  release behind): that workspace refuses to build on Windows, so a change to it cannot be
+  checked on this PC.
+
+`Cargo.toml` and `Cargo.lock` now differ from larp's: when larp changes them, the merge is
+settled by taking larp's lines and raising the versions again.
+
 ## Held back, with the condition that brings each in
 
 | Piece | Why held | Where it stands, where to start | Brought in when |
