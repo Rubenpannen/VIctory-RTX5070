@@ -5,10 +5,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 This repository is **larp** (github.com/gamingwithhomie/larp, the "Community Enhanced Fork": a
 compatibility layer that runs an Xbox Series title's x86-64 code unchanged inside a Windows
 process and supplies the console around it) with this fork's own additions on top. On
-2026-12-06 larp's release `v1.1.12` (commit `0890fd3009923a129944a3ae8eff21adc47c72c7`, **the
-pin**) was merged in with its history, by the owner's decision, and the code keeps larp's
-names: crates `larp-*`, switches `LARP_*`, `larp.exe`. Before that the repository held two
-other trees, both still reachable:
+2026-12-06 larp's release `v1.1.12` (commit `0890fd3009923a129944a3ae8eff21adc47c72c7`) was
+merged in with its history, by the owner's decision, and the code keeps larp's names: crates
+`larp-*`, switches `LARP_*`, `larp.exe`. Later the same day larp's `main` as it stood was
+merged, again by the owner's decision: commit `56e8ad001364c9a73f36d90db61b56c558f78ed6`, 72
+commits past `v1.1.12` and 7 past the release `v1.2.0` (`05e5f00aa226cfe34a59321f898fce24e9fbbc67`;
+those 7 touch neither the translator nor the replacement shaders). That commit is **the pin**
+now: `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
+Before larp the repository held two other trees, both still reachable:
 
 - until 2026-12-05 a tree of its own (VIctory-RTX5070, crates `victory-*`): the tag
   `before-darner`;
@@ -48,7 +52,11 @@ dumps as the title ships them, and everything else above, stay out.
   - `D:\Larp`: larp's release `v1.1.12` as shipped, with its `cache\`, `data\` and `logs\`.
     It stays as shipped: no exe of ours is put into it;
   - `D:\Larp-ours`: a copy of that folder (made 2026-12-06) for exes we build: the exe goes
-    into its `bin\`, and it keeps the shipped `bin\shader-replace` (below);
+    into its `bin\`, and it keeps the shipped `bin\shader-replace` (below). **It is behind
+    the tree since the merge of `main`:** its exe is our build of `v1.1.12` and its
+    `bin\shader-replace` is `v1.1.12`'s, while `main` changed nine files under
+    `shaders/replace/` (one replacement is new). An exe of this tree needs the folder of
+    release `v1.2.0`, which the owner has not downloaded;
   - `D:\darner-data`: the Darner tree's cache, data and bench runs;
   - `D:\victory-data`: the first tree's data. Its saves are the originals: never write there.
 - Tests that need real game files take paths from env vars and skip when unset; they assert on
@@ -58,22 +66,29 @@ dumps as the title ships them, and everything else above, stay out.
 
 - **larp's code keeps larp's layout and conventions.** Do not move, rename or reformat it:
   every needless difference is a conflict at the next merge. larp's tree is not rustfmt-clean
-  (`cargo fmt --all --check` at the pin: 4,990 places), so never run `cargo fmt` over it; format
+  (`cargo fmt --all --check` at `v1.1.12`: 4,990 places), so never run `cargo fmt` over it; format
   only new files of ours (`rustfmt --edition 2024 <file>`) and, in larp's files, only the lines
   we add.
-- **Updates are a merge of a named release, never of `main` as it stands.** larp's `main`
-  moves by about 250 commits a day, and an upstream branch can be rewritten (Darner's was).
-  The release's tag is fetched into `refs/larp/pin` and its hash is compared with the one the
-  release names, before anything is merged:
+- **Updates are a merge of one named commit of larp's, a release unless the owner says
+  otherwise.** larp's `main` moves by about 250 commits a day, and an upstream branch can be
+  rewritten (Darner's was). A release's tag is fetched into a ref of ours and its hash is
+  compared with the one the release names, before anything is merged:
 
   ```powershell
-  git fetch larp --no-tags "+refs/tags/<tag>:refs/larp/pin"    # no tag of larp's is made here: their names can meet ours
-  git rev-parse "refs/larp/pin^{commit}"                       # must be the release's commit
+  git fetch larp --no-tags "+refs/tags/<tag>:refs/larp/next"   # no tag of larp's is made here: their names can meet ours
+  git rev-parse "refs/larp/next^{commit}"                      # must be the release's commit
   git fetch larp --no-tags                                     # the branches, for reading
-  git merge refs/larp/pin
+  git merge --no-commit --no-ff refs/larp/next
   ```
 
-  The new pin's hash goes into the commit message and into this file.
+  When the owner asks for `main` as it stands (they did on 2026-12-06: "just merge the latest
+  main commit"), the commit is still named by its full hash, after
+  `git merge-base --is-ancestor refs/larp/pin larp/main` has shown that `main` was not
+  rewritten. Before the merge commit is made: larp-shader's tests, the line-ending check below
+  and `cargo metadata --locked`; and a look at whether larp changed a place a piece of ours
+  touches (`docs/carried-over.md`): where larp fixed it itself, ours yields. After it:
+  `git update-ref refs/larp/pin <the merged commit>`, and the new pin's hash goes into the
+  commit message and into this file.
 - **No second solution.** Before anything is added or carried over from the earlier trees, look
   for larp's counterpart by concept, not by name. Where larp has one, ours is not put beside it:
   what ours handles that larp's does not (a case, a guard, a fix, a test) goes into larp's
@@ -132,9 +147,9 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   is not the one to use.
 - larp's translator tests that run programs (`emit/buffer_tests.rs`) run them on the card and
   on WARP, one at a time: hence `--test-threads=1`.
-- Both builds succeed at the pin (2026-12-06: release 2 min 55 s with the dependencies
-  already built, diag 1 min 31 s after it) with two warnings, both in larp's own code and left
-  alone: `slots` is never used (`larp-hle`), the field `renamed` is never read (`larp`).
+- Both builds succeed (2026-12-06, at `v1.1.12` and again at the pin: release about 3 min
+  with the dependencies already built, diag about 1 min 30 s after it) with one warning,
+  in larp's own code and left alone: the field `renamed` is never read (`larp`).
 - The build needs the C++ compiler of Visual Studio (`larp-gpu`'s `build.rs` compiles D3D12MA
   through the `cc` crate) and dxc: `apps/larp/build.rs` compiles the replacement shaders of
   `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the
@@ -177,9 +192,12 @@ Running:
   over 6 hours for a whole cache. What is made is kept when the title is closed.
 - **Never start a warm-up unless the owner says so** (owner, 2026-12-06). What needs the title
   in the world waits for it and is reported as waiting.
-- **An exe we build from the unchanged pin reuses the cache the shipped exe filled** (seen
-  2026-12-06: it took over the shipped exe's pipeline lists and files). So one warm cache
-  serves both: `D:\Larp-ours\cache` copied to `D:\Larp\cache`, or the other way.
+- **An exe we built from unchanged `v1.1.12` reused the cache the shipped `v1.1.12` exe
+  filled** (seen 2026-12-06: it took over the shipped exe's pipeline lists and files). An exe
+  of this tree does not share a shader cache with either: `main` and our two pieces changed
+  the translator. Pipeline files are named by a hash of the translated code
+  (`crates/larp-gpu/src/pipeline/blobs.rs`), so those of programs whose translation did not
+  change are found again.
 - `larp.exe nv-profile --mb 2048` sets the driver's shader heap for `larp.exe` and needs a
   PowerShell started as administrator (from a plain one it fails with
   `NvAPI_DRS_SetSetting failed (-137)`); `larp.exe nv-profile` shows the setting without it.

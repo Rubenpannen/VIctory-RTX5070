@@ -1,7 +1,9 @@
 # What of the tree before larp is carried over
 
 This file is this fork's, not larp's. On 2026-12-06 the repository was moved from Darner onto
-larp (release `v1.1.12`, commit `0890fd3009923a129944a3ae8eff21adc47c72c7`). The Darner tree
+larp (release `v1.1.12`, commit `0890fd3009923a129944a3ae8eff21adc47c72c7`; the same day larp's
+`main` at `56e8ad001364c9a73f36d90db61b56c558f78ed6` was merged on top, which changed neither of
+the two places pieces 1 and 2 are in; the line numbers below are `v1.1.12`'s). The Darner tree
 with our 15 commits on top is at the tag `before-larp`; its own `docs/carried-over.md` there
 says what had come over from the first tree (tag `before-darner`), and the numbers 1 to 17 used
 below are that file's.
