@@ -2197,6 +2197,39 @@ pub(crate) fn placed_bytes_from(desc: &[u32; 14], first: u32) -> Option<u64> {
     })
 }
 
+/// This fork's addition (from the old tree, 9386b8285): the larger levels of
+/// placed texture `r`, for a host copy made for its views
+/// (`DARNER_TEXTURE_STORE`, `crate::texstore`): the level the title's memory
+/// is read from, and the levels below it as the host lays them out, if the
+/// store has them. None while the card has no room (the texture pass let
+/// the copy be made for the bytes of the levels its views show) and for a
+/// texture parked in the PC's memory.
+#[cfg(windows)]
+fn stored_levels(r: &Resource) -> Option<(u32, std::sync::Arc<Vec<u8>>)> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !crate::texstore::on() || r.host.park.load(Relaxed) || !room_lately() {
+        return None;
+    }
+    let t = texture_layout(&r.desc).filter(|t| t.planes.len() == 1)?;
+    let layout = &t.planes[0].layout;
+    if layout.desc.swizzle.xor() {
+        return None;
+    }
+    let wanted = r.host.wanted.load(Relaxed);
+    let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
+    let first = wanted.min(viewed);
+    if first == u32::MAX {
+        return None;
+    }
+    let level = read_from(layout, first);
+    let len = crate::texstore::key_len(layout, level)?;
+    let mut smaller = vec![0u8; len];
+    if crate::host::read_there(r.data().cast_const(), &mut smaller) != len {
+        return None;
+    }
+    crate::texstore::find(layout, level, &smaller).map(|bytes| (level, bytes))
+}
+
 /// Host copies replaced by ones with more levels, for as long as a thread
 /// that asked for one may still be about to record its use
 /// ([`host_resource`]): when, and the copy.
@@ -3132,6 +3165,21 @@ fn hosted_with(
                 quality::Why::Other
             });
         }
+        // Ours (`DARNER_TEXTURE_STORE`): a copy that would begin at the
+        // level its views show (not made small, not cut for the quality
+        // setting, not made level by level) is made whole if the store has
+        // its larger levels ([`stored_levels`]); they are copied in by its
+        // first upload.
+        let mut stored = None;
+        if base > 0
+            && held_base == u32::MAX
+            && tiled.is_none()
+            && r.host.small.load(Relaxed) == 0
+            && let Some(found) = stored_levels(r)
+        {
+            base = 0;
+            stored = Some(found);
+        }
         let alias = (!fills(&r.desc)).then(|| (r.data() as usize, footprint(&r.desc).map_or(0, |f| f.size)));
         let created = match texture {
             Some(texture) => Ok(Some((texture, None))),
@@ -3174,6 +3222,9 @@ fn hosted_with(
             (None, None) => HostTexture::new(texture, state),
         };
         host.base = base;
+        if let Some((levels, bytes)) = stored {
+            crate::texstore::pending(host.serial, levels, bytes); // ours: DARNER_TEXTURE_STORE
+        }
         host.grown.store(r.host.grown.swap(false, Relaxed), Relaxed);
         if cut_saved > 0 {
             host.cut_saved = cut_saved;

@@ -1714,6 +1714,12 @@ pub(crate) fn digest(bytes: &[u8]) -> Digest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Digest(u128);
 
+/// This fork's addition: [`digest`] as a number, for `crate::texstore`'s
+/// keys (`DARNER_TEXTURE_STORE`).
+pub(crate) fn digest_u128(bytes: &[u8]) -> u128 {
+    digest(bytes).0
+}
+
 /// [`upload`] of the levels from `first` on, the ones a view shows: of a
 /// texture the title placed there may be no memory of the larger ones, and
 /// what lies there is another texture's. (After darner-amd 4436f8f1.)
@@ -1860,6 +1866,10 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         if upload.hoisted.is_some() {
             hoist::push(upload.clone());
         }
+        // Ours (`DARNER_TEXTURE_STORE`): a host copy made whole from the
+        // store has its larger levels copied in by this list (the prelude
+        // copies the rest), and its slots show them once it has run.
+        crate::texstore::prefill(list, resource, &upload.copy, upload.staging.memory as u64);
         list.defer_prelude_upload(upload);
         return;
     }
@@ -1888,6 +1898,9 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         fill_ahead(&staging);
     }
     record_upload(list, resource, texture, &staging, staging.copy_source(), staging.copy_base());
+    // Ours (`DARNER_TEXTURE_STORE`): as on the prelude's way above, after
+    // the aliasing barrier `record_upload` gives a texture's first upload.
+    crate::texstore::prefill(list, resource, &copy, staging.memory as u64);
     // On the card's way: the list's prelude detiles the staging buffer into
     // the buffer the copies above read, at submission.
     if staging.gpu.is_some() {
@@ -2883,6 +2896,7 @@ impl Staging {
                     last.hash = Some(hash);
                     found_blind(last);
                     self.detile(bytes);
+                    self.keep_whole(bytes, hash); // ours: DARNER_TEXTURE_STORE
                 }
                 true
             }) {
@@ -2969,6 +2983,7 @@ impl Staging {
                 last.hash = Some(hash);
                 found_blind(last);
                 self.detile(tiled);
+                self.keep_whole(tiled, hash); // ours: DARNER_TEXTURE_STORE
                 #[cfg(feature = "diagnostics")]
                 crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
                 size
@@ -2986,6 +3001,7 @@ impl Staging {
         last.hash = Some(hash);
         found_blind(last);
         self.detile(tiled);
+        self.keep_whole(tiled, hash); // ours: DARNER_TEXTURE_STORE
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
         size
@@ -3008,6 +3024,7 @@ impl Staging {
             if last.hash != Some(hash) {
                 last.hash = Some(hash);
                 self.detile(read);
+                self.keep_whole(read, hash); // ours: DARNER_TEXTURE_STORE
             }
             true
         });
@@ -3130,6 +3147,36 @@ impl Staging {
         crate::gpudetile::STATS[0].fetch_add(1, Relaxed);
         crate::gpudetile::STATS[1].fetch_add(gpu.jobs.len() as u64, Relaxed);
         true
+    }
+
+    /// This fork's addition (from the old tree, 9386b8285 and 7e82cf510):
+    /// `tiled`, the texture's memory read whole with every page there and
+    /// just detiled, of digest `hash`, is given to the store of larger
+    /// levels (`crate::texstore`, `DARNER_TEXTURE_STORE`) if it is all the
+    /// levels from level 0 of a copy that begins there, and no slot views
+    /// the texture from a smaller level (then the larger levels' memory may
+    /// be another texture's).
+    fn keep_whole(&self, tiled: &[u8], hash: Digest) {
+        if !crate::texstore::on()
+            || self.first != 0
+            || self.level0 != 0
+            || self.on_demand
+            || self.layout.slices != 1
+            || tiled.len() as u64 != self.layout.size
+            || self.footprints.len() != self.mips as usize
+            || crate::descriptor::host::first_viewed(self.memory as u64).is_some_and(|first| first > 0)
+        {
+            return;
+        }
+        // (The detiling, digests and writing on the store's thread: here
+        // only a copy of the memory, once per content.)
+        let parts: Vec<(u64, u32, u32)> = self
+            .footprints
+            .iter()
+            .zip(&self.rows)
+            .map(|(f, &rows)| (f.Offset, f.Footprint.RowPitch, rows * f.Footprint.Depth))
+            .collect();
+        crate::texstore::keep(&self.layout, tiled, parts, hash.0);
     }
 
     /// Detiles `tiled` (the texture's memory) into the staging buffer.

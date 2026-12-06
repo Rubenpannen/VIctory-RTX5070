@@ -19836,6 +19836,10 @@ impl Meter {
                     crate::resource::SWEPT_US[2].load(Ordering::Relaxed) as f64 / 1e3
                 );
             }
+            // Ours: the store of larger levels (`DARNER_TEXTURE_STORE`).
+            if let Some(line) = crate::texstore::line() {
+                tracing::info!("{line}");
+            }
             // `SLOT_EVICT` and `SLOT_STATE` were counted but never said: whether
             // the memory stack's eviction frees anything on a small card was not
             // to be seen.

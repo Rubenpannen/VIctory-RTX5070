@@ -369,6 +369,9 @@ mod tdr;
 // This fork's addition: `DARNER_TEXTURE_MISS`.
 #[cfg(all(windows, feature = "diagnostics"))]
 mod texmiss;
+// This fork's addition: `DARNER_TEXTURE_STORE`.
+#[cfg(windows)]
+mod texstore;
 #[cfg(windows)]
 mod texture;
 pub mod timeline;

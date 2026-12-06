@@ -8561,6 +8561,11 @@ fn make_twinned(
                     let levels = u32::from(unsafe { texture.GetDesc() }.MipLevels);
                     from_base(desc, copy.base, levels);
                 }
+                // Ours (`DARNER_TEXTURE_STORE`): made whole from the store,
+                // all its levels once they were copied in.
+                if let Some(desc) = &mut desc {
+                    crate::texstore::show_prefilled(copy.serial, desc);
+                }
                 // SAFETY: a live texture and a slot of our heap.
                 crate::copystat::create(|| unsafe {
                     device.CreateShaderResourceView(

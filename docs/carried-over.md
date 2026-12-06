@@ -221,6 +221,59 @@ Status, 2026-12-05:
 | `D16_BITS` | `emit/lower.rs`, a marked shortcut | d16 loads through integer views keep their 16 bits |
 | `TYPED_STORE_BASE` | `emit/lower.rs` drops the offset unguarded | The guard, with fix 2 above (partial typed stores) |
 
+Status, 2026-12-06:
+
+- `TEXTURE_STORE` is in as `DARNER_TEXTURE_STORE` (`crates/darner-gpu/src/texstore.rs`, whose
+  header says what it keeps and when it makes a copy whole), off unless set.
+  - Darner has nothing like it: its `PreludeUpload` was ported without the store's prefill,
+    the park keeps whole copies for the current run only, and `SMALL_WHEN_FULL` and
+    `TEXTURE_QUALITY` make copies smaller.
+  - Kept: a staging buffer read whole from level 0 by one of the four ways that read every
+    page (not the write-watched, partly mapped or first-fill ways, which put zeros where a page
+    is away), of a copy that begins at level 0, unless a slot shaders pick by index views the
+    texture from a smaller level.
+  - Made whole: only a copy that would begin at the level its views show, not one made small,
+    cut for the quality setting, made level by level or parked, and only while the card has
+    room. It is made as any whole copy, so the pool, the park and the card's books count all
+    its bytes.
+  - Its larger levels are copied in by the list of its first upload (on the prelude's way
+    too, recorded in that list). Its slots show them once that list's submission has run
+    (`levels_changed_after`).
+  - Hooks: `texture.rs` (`keep_whole` in four branches of the refresh, the prefill in
+    `upload_from`), `resource.rs` (`stored_levels`, at `hosted_with`), `descriptor/host.rs`
+    (the view), `host.rs` (its line).
+  - Beyond the old tree: the shape comes from the console layout (on both sides), the queue to
+    the store's thread is capped at 512 MB, and the line gives the time spent in look-ups.
+  - Five bench runs (120 s), `DARNER_TEXTURE_MISS=1000` in each:
+
+    | Run | Median ms | Card MB (mean) | Peak private | Made whole | Replaced by more levels | `up_to_date` of 1 s or more |
+    |---|---|---|---|---|---|---|
+    | Store, first (fills it) | 33.1 | 10,364 | 32.7 GB | 1,865 | 8,515 | 19,987 |
+    | Store, second | 31.9 | 10,442 | 30.4 GB | 2,759 | 6,097 | 30,987 |
+    | Store, third | 33.9 | 10,350 | 30.9 GB | 2,971 | 6,094 | 30,008 |
+    | No store | 34.6 | 10,410 | 28.8 GB | - | 9,584 | 18,245 |
+    | No store | 33.1 | 10,175 | 28.8 GB | - | 9,130 | 21,365 |
+
+  - All five medians lie within the baseline's spread (31.8 to 38.2); the store moves none.
+    Card memory moves by no more than the runs differ. Peak private memory is 1.6 to 2.1 GB
+    higher (the levels held in memory).
+  - It is shown: the third store run made 6,526 views from level 0 for the 2,971 copies made
+    whole (counted where the view is rewritten). Darner's own count of copies "replaced by one
+    with more levels" falls by a third.
+  - The cost: slots that waited a second or more to be brought up to date, 30,008 to 30,987
+    against 18,245 to 21,365 without it. They wait for their turn in the pass (28,758 to
+    29,435 against 17,210 to 20,084) and with the card over its line (14,872 to 18,637
+    against 8,993 to 10,801). Waits of 5 s or more are the same (4,910 to 5,006 against
+    4,653 to 5,035). Whole copies take more of the pass and the card, so other slots wait
+    longer. The file's other events do not change beyond the runs' spread: `shown_new` of a
+    second or more is 52 to 192 in all runs, and `shown_sharper` is 0 to 2 (the file times
+    slots, not levels).
+  - Store look-ups take 0.8 to 1.0 s a run (1,500 to 1,700 of them read from the folder). The
+    folder is 4.0 GB after four runs and is never trimmed.
+  - Verdict open: textures are sharp sooner and the frame time does not change, but more slots
+    are late by one to five seconds. The picture has not been seen by the owner (a copy made
+    whole from another texture's larger levels would look wrong).
+
 ### Darner has it: nothing to do (43)
 
 | Switch | Where in Darner |
