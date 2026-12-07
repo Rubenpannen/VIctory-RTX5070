@@ -35,8 +35,9 @@ This makes `target\diag\larp.exe`. With the dependencies already built it took a
 to 1 min 40 s, the release build (`cargo build --locked --release -p larp`) between 1 min 20 s
 and 3 min; from nothing it is longer (thin LTO), so give it a 10-minute timeout. Set
 `$env:DXC='C:\Tools\dxc\bin\x64\dxc.exe'` first: the build compiles the replacement shaders
-with dxc and otherwise takes the Windows SDK's. The one warning it gives (the field `renamed`
-is never read, `apps/larp/src/host_name.rs`) is larp's own and expected.
+with dxc and otherwise takes the Windows SDK's. Up to larp's `main` of 2026-12-06 the build
+gave one warning (the field `renamed` is never read, `apps/larp/src/host_name.rs`); larp
+renamed the field `_renamed` since, and at the pin of 2026-12-07 clippy shows no warning.
 
 ## Run (agent path): the smoke script
 

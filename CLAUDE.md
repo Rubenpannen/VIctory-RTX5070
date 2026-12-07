@@ -2,7 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-This repository is **larp** (github.com/gamingwithhomie/larp, the "Community Enhanced Fork": a
+This repository is **larp** (github.com/larpcity/larp, formerly github.com/gamingwithhomie/larp,
+which still leads to the same repository; the "Community Enhanced Fork": a
 compatibility layer that runs an Xbox Series title's x86-64 code unchanged inside a Windows
 process and supplies the console around it) with this fork's own additions on top. On
 2026-12-06 larp's release `v1.1.12` (commit `0890fd3009923a129944a3ae8eff21adc47c72c7`) was
@@ -10,8 +11,12 @@ merged in with its history, by the owner's decision, and the code keeps larp's n
 `larp-*`, switches `LARP_*`, `larp.exe`. Later the same day larp's `main` as it stood was
 merged, again by the owner's decision: commit `56e8ad001364c9a73f36d90db61b56c558f78ed6`, 72
 commits past `v1.1.12` and 7 past the release `v1.2.0` (`05e5f00aa226cfe34a59321f898fce24e9fbbc67`;
-those 7 touch neither the translator nor the replacement shaders). That commit is **the pin**
-now: `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
+those 7 touch neither the translator nor the replacement shaders). On 2026-12-07 `main` was
+merged once more, at the owner's word: commit `17ded0064dbada860b19ea109546745100a0a7b8`, 136
+commits past `56e8ad00`, with no file under `shaders/replace/` changed. That commit is **the
+pin** now: `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is
+ours. `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
+clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
 Before larp the repository held two other trees, both still reachable:
 
 - until 2026-12-05 a tree of its own (VIctory-RTX5070, crates `victory-*`): the tag
@@ -81,8 +86,8 @@ dumps as the title ships them, and everything else above, stay out.
   git merge --no-commit --no-ff refs/larp/next
   ```
 
-  When the owner asks for `main` as it stands (they did on 2026-12-06: "just merge the latest
-  main commit"), the commit is still named by its full hash, after
+  When the owner asks for `main` as it stands (they did on 2026-12-06, "just merge the latest
+  main commit", and again on 2026-12-07), the commit is still named by its full hash, after
   `git merge-base --is-ancestor refs/larp/pin larp/main` has shown that `main` was not
   rewritten. Before the merge commit is made: larp-shader's tests, the line-ending check below
   and `cargo metadata --locked`; and a look at whether larp changed a place a piece of ours
@@ -147,9 +152,11 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   is not the one to use.
 - larp's translator tests that run programs (`emit/buffer_tests.rs`) run them on the card and
   on WARP, one at a time: hence `--test-threads=1`.
-- Both builds succeed (2026-12-06, at `v1.1.12` and again at the pin: release about 3 min
+- Both builds succeed (2026-12-06, at `v1.1.12` and again at `56e8ad00`: release about 3 min
   with the dependencies already built, diag about 1 min 30 s after it) with one warning,
-  in larp's own code and left alone: the field `renamed` is never read (`larp`).
+  in larp's own code: the field `renamed` is never read (`larp`). larp renamed the field
+  `_renamed` in the `main` merged on 2026-12-07, so that warning is gone; clippy at that pin
+  shows no other, but no build has been made there.
 - The build needs the C++ compiler of Visual Studio (`larp-gpu`'s `build.rs` compiles D3D12MA
   through the `cc` crate) and dxc: `apps/larp/build.rs` compiles the replacement shaders of
   `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the
