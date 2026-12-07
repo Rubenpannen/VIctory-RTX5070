@@ -135,8 +135,9 @@ dumps as the title ships them, and everything else above, stay out.
 
 Windows only; the toolchain is pinned in `rust-toolchain.toml` (1.98.1). larp's README builds
 with `RUSTUP_TOOLCHAIN=stable` instead; here the pinned file is used and that variable is not
-set. Builds may be made without asking (owner, 2026-12-05); commits are asked for first, go to
-main, and are never pushed.
+set. Builds may be made without asking (owner, 2026-12-05); commits are asked for first and go
+to main. `main` is pushed to `origin` only when the owner asks for it (owner, 2026-12-07), and
+only as a fast-forward, after a look that nothing of the game is in what goes out.
 
 ```powershell
 cargo build --locked --profile diag -p larp --features diagnostics    # target\diag\larp.exe
