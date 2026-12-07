@@ -1,9 +1,11 @@
 # Builds the folder the title is run from, out of what this repo builds (this fork's script,
 # not larp's): the exe, the replacement shaders the build compiled, larp's own launchers from
-# docs\launchers, and NVIDIA's DLSS files.
+# docs\launchers, NVIDIA's DLSS files, and Microsoft's Direct3D 12 runtime (fetched from
+# nuget.org the first time; see below).
 #
 #   .\scripts\make-larp-folder.ps1                 fills D:\Larp from the release build
 #   .\scripts\make-larp-folder.ps1 -Build          builds the release exe first
+#   .\scripts\make-larp-folder.ps1 -NoD3D12        leaves Microsoft's runtime out
 #   .\scripts\make-larp-folder.ps1 -Folder E:\Larp -GameDir E:\Games\TheTitle
 #
 # Run it again after every build: it copies the exe and the replacement shaders anew. It never
@@ -20,9 +22,81 @@ param(
     # Where NVIDIA's DLSS files (nvngx_dlss*.dll) lie on this PC. Skipped with a note if absent.
     [string]$DlssFrom = 'D:\victory-data\data\nvidia-sdk\Streamline\bin\x64',
     # Build the release exe first (cargo build --locked --release -p larp).
-    [switch]$Build
+    [switch]$Build,
+    # Leave Microsoft's Direct3D 12 runtime out (larp then uses Windows' own).
+    [switch]$NoD3D12
 )
 $ErrorActionPreference = 'Stop'
+
+# Microsoft's Direct3D 12 runtime, the D3D12 Agility SDK: the one larp is written for
+# (`apps\larp\src\agility.rs`: D3D12SDKVersion 620). It is the one part of the folder that
+# neither this repo builds nor this PC already has: Microsoft's own package
+# Microsoft.Direct3D.D3D12 from nuget.org (33 MB), of which two DLLs are kept. Without it larp
+# runs on Windows' own runtime, which has no buffer views by byte offset
+# (`crates\larp-gpu\src\byteviews.rs`): a view ending past a buffer's first 4 GiB then removes
+# the device. The package and the DLLs are checked against the SHA-256 of the copies this fork
+# was tried with, and the DLLs against Microsoft's signature. Microsoft's licence is saved
+# beside them; this repository does not carry the files.
+$D3D12 = @{
+    Version = '1.620.2'
+    Package = '70489669C2BBEAF318B62D72B0AC3E753D521387BFC848C9763791C4E920BFCC'
+    Files   = [ordered]@{
+        'D3D12Core.dll'      = '70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0'
+        'd3d12SDKLayers.dll' = '3140822F550003D322B0A0681E0C40AF7364C561296A1D7EEB96B3258C9CD32D'
+    }
+}
+
+# Puts the two DLLs into `$dir` unless they are there already; what to say of it.
+function Get-D3D12Runtime([string]$dir) {
+    $there = $true
+    foreach ($name in $D3D12.Files.Keys) {
+        $file = Join-Path $dir $name
+        if (-not (Test-Path $file) -or (Get-FileHash $file -Algorithm SHA256).Hash -ne $D3D12.Files[$name]) { $there = $false }
+    }
+    if ($there) { return "Microsoft's $($D3D12.Version), as it was" }
+    $version = $D3D12.Version
+    $url = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/$version/microsoft.direct3d.d3d12.$version.nupkg"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $part = Join-Path $dir "microsoft.direct3d.d3d12.$version.nupkg.part"
+    $progress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Write-Host "getting Microsoft's Direct3D 12 runtime $version from nuget.org (33 MB) ..."
+        Invoke-WebRequest -Uri $url -OutFile $part -UseBasicParsing
+        $hash = (Get-FileHash $part -Algorithm SHA256).Hash
+        if ($hash -ne $D3D12.Package) { throw "the package is not the one this fork was tried with (SHA-256 $hash)" }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::OpenRead($part)
+        try {
+            foreach ($name in $D3D12.Files.Keys) {
+                $entry = $zip.Entries | Where-Object FullName -eq "build/native/bin/x64/$name"
+                if (-not $entry) { throw "the package has no build/native/bin/x64/$name" }
+                $new = Join-Path $dir "$name.part"
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $new, $true)
+                $hash = (Get-FileHash $new -Algorithm SHA256).Hash
+                $signature = Get-AuthenticodeSignature $new
+                if ($hash -ne $D3D12.Files[$name]) { throw "$name is not the file this fork was tried with (SHA-256 $hash)" }
+                if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike 'CN=Microsoft Corporation,*') {
+                    throw "$name is not validly signed by Microsoft ($($signature.Status))"
+                }
+            }
+            $licence = $zip.Entries | Where-Object FullName -eq 'LICENSE.txt'
+            if ($licence) { [IO.Compression.ZipFileExtensions]::ExtractToFile($licence, (Join-Path $dir 'microsoft-d3d12-license.txt'), $true) }
+        } finally {
+            $zip.Dispose()
+        }
+        # Both checked: only now do they take their names.
+        foreach ($name in $D3D12.Files.Keys) { Move-Item (Join-Path $dir "$name.part") (Join-Path $dir $name) -Force }
+        return "Microsoft's $version, fetched from nuget.org"
+    } catch {
+        Write-Warning "Microsoft's Direct3D 12 runtime was not put in place: $($_.Exception.Message)"
+        return "none: larp uses Windows' own (see the warning above)"
+    } finally {
+        $ProgressPreference = $progress
+        Get-ChildItem $dir -Filter '*.part' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+}
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $exe = Join-Path $repo 'target\release\larp.exe'
 $replacements = Join-Path $repo 'target\shader-replace'
@@ -77,6 +151,9 @@ if ($dlss) {
     $dlss | Copy-Item -Destination (Join-Path $bin 'dlss') -Force
 }
 
+# Microsoft's Direct3D 12 runtime, beside the exe where larp looks for it.
+$runtime = if ($NoD3D12) { "not asked for (-NoD3D12): larp uses Windows' own" } else { Get-D3D12Runtime (Join-Path $bin 'D3D12') }
+
 # The game's folder, as the launchers read it: one line, no byte order mark.
 $gameFile = Join-Path $full 'game-dir.txt'
 $game = $GameDir.Trim().Trim('"').TrimEnd('\')
@@ -100,6 +177,7 @@ if ($dlss) {
 } else {
     Write-Host "DLSS          none copied: no nvngx_dlss*.dll in $DlssFrom"
 }
+Write-Host "D3D12 runtime $runtime"
 if (Test-Path $gameFile) { Write-Host "game          $((Get-Content $gameFile -TotalCount 1).Trim())" }
 foreach ($kept in 'cache', 'data', 'logs') {
     if (Test-Path (Join-Path $full $kept)) { Write-Host "kept as it is $kept\" }

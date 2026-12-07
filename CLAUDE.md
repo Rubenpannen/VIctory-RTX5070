@@ -168,14 +168,24 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   ```
 
   It copies `target\release\larp.exe` and `target\shader-replace` into the folder's `bin\`,
-  larp's launchers from `docs/launchers`, and NVIDIA's DLSS files from where they lie on this
-  PC, and writes `game-dir.txt`; `-Folder`, `-GameDir` and `-DlssFrom` name other places. It
+  larp's launchers from `docs/launchers`, NVIDIA's DLSS files from where they lie on this PC
+  and Microsoft's Direct3D 12 runtime (below), and writes `game-dir.txt`; `-Folder`,
+  `-GameDir` and `-DlssFrom` name other places. It
   leaves the folder's `cache\`, `data\` and `logs\` alone, refuses a folder inside the repo
   and a folder whose title is running, and says when the code is newer than the exe. Run it
   again after every build. An exe is not started from `target\` itself: it looks for
   `shader-replace` beside itself or two folders up, not in `target\`. Not in the folder:
-  AMD's FSR files (`bin\fsr`) and a D3D12 runtime of its own (`bin\D3D12`); without the
-  latter larp uses Windows' own, and says so at each start.
+  AMD's FSR files (`bin\fsr`).
+- **Microsoft's Direct3D 12 runtime is the one part of the folder that is fetched.** The
+  script gets the package `Microsoft.Direct3D.D3D12` 1.620.2 from nuget.org the first time
+  (33 MB) and keeps `D3D12Core.dll` and `d3d12SDKLayers.dll` in `bin\D3D12`, checked against
+  the hashes it carries and against Microsoft's signature; `-NoD3D12` leaves it out. larp is
+  written for that runtime (`apps/larp/src/agility.rs`). Without it larp uses Windows' own
+  and says so at each start ("asking Windows for SDK version 616"), and its log then reads
+  `byteviews ... supported=false`: a buffer view ending past a buffer's first 4 GiB then
+  removes the device (`crates/larp-gpu/src/byteviews.rs`).
+- larp's launchers pipe the exe's log through Windows PowerShell, which shows the first line
+  as a red `NativeCommandError` block and breaks the lines after it oddly. It is not an error.
 - **Both clippy commands pass with warnings as errors** (since 2026-12-06, owner's word; larp
   itself does not run clippy, and its 108 warnings were dealt with here: `docs/carried-over.md`,
   "Clippy"):
