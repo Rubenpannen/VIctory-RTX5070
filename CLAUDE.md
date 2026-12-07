@@ -16,8 +16,11 @@ merged once more, at the owner's word: commit `17ded0064dbada860b19ea10954674510
 commits past `56e8ad00`, with no file under `shaders/replace/` changed; and later that day
 again: commit `54c5a3de1be8bd8ff9399e6b21709ff879048694`, 32 commits past `17ded006`, which
 changed neither the translator nor `shaders/replace/` and made mimalloc the global allocator
-of `larp.exe`. That commit is **the pin** now: `refs/larp/pin` names it, and
-`git diff --stat refs/larp/pin HEAD` lists what is ours. `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
+of `larp.exe`; and once more: commit `5807999432e8636aa619180ee2defe1999cb8c0e`, 2 commits
+past `54c5a3de`, which changed only `larp-gpu` (pipeline making and the present path, with a
+warm manifest, below) and no translator file. That commit is **the pin** now:
+`refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
+`refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
 Before larp the repository held two other trees, both still reachable:
 
@@ -89,7 +92,7 @@ dumps as the title ships them, and everything else above, stay out.
   ```
 
   When the owner asks for `main` as it stands (they did on 2026-12-06, "just merge the latest
-  main commit", and twice again on 2026-12-07), the commit is still named by its full hash, after
+  main commit", and three times again on 2026-12-07), the commit is still named by its full hash, after
   `git merge-base --is-ancestor refs/larp/pin larp/main` has shown that `main` was not
   rewritten. Before the merge commit is made: larp-shader's tests, the line-ending check below
   and `cargo metadata --locked`; and a look at whether larp changed a place a piece of ours
@@ -161,7 +164,8 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   `_renamed` in the `main` merged on 2026-12-07. At `17ded006` the diag build succeeds with
   no warning (2026-12-07: 3 min 40 s, with no release build made before it); the release
   build has not been made there. At the pin `54c5a3de` the diag build succeeds with no
-  warning too (2026-12-07: 3 min 27 s); the release build has not been made there.
+  warning too (2026-12-07: 3 min 27 s); the release build has not been made there. Neither
+  build has been made at the pin `58079994`.
 - The build needs the C++ compiler of Visual Studio (`larp-gpu`'s `build.rs` compiles D3D12MA
   through the `cc` crate) and dxc: `apps/larp/build.rs` compiles the replacement shaders of
   `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the
@@ -217,7 +221,11 @@ Running:
   2026-12-06 in `D:\Larp-ours`: 11 to 13 pipelines a second in the first minute, then about
   2.5 a second, with larp using 19 to 20 of the 24 logical processors and 11 GB (16 workers,
   busy, not waiting); the same with the shader heap at its default and at 2048 MiB. That is
-  over 6 hours for a whole cache. What is made is kept when the title is closed.
+  over 6 hours for a whole cache. What is made is kept when the title is closed. Since the
+  pin `58079994` larp keeps a warm manifest beside the compiled pipelines
+  (`warm-manifest-v1.bin`, `LARP_WARM_MANIFEST`, on by default): a later start of the same
+  build skips the pipelines already on disk without translating their shaders first. How much
+  that shortens a start here is not measured.
 - **Never start a warm-up unless the owner says so** (owner, 2026-12-06). What needs the title
   in the world waits for it and is reported as waiting.
 - **An exe we built from unchanged `v1.1.12` reused the cache the shipped `v1.1.12` exe

@@ -3,10 +3,11 @@
 This file is this fork's, not larp's. On 2026-12-06 the repository was moved from Darner onto
 larp (release `v1.1.12`, commit `0890fd3009923a129944a3ae8eff21adc47c72c7`; the same day larp's
 `main` at `56e8ad001364c9a73f36d90db61b56c558f78ed6` was merged on top, and on 2026-12-07
-`main` at `17ded0064dbada860b19ea109546745100a0a7b8` and later at
-`54c5a3de1be8bd8ff9399e6b21709ff879048694`; none changed the two places pieces 1 and 2 are in
+`main` at `17ded0064dbada860b19ea109546745100a0a7b8`, later at
+`54c5a3de1be8bd8ff9399e6b21709ff879048694` and at `5807999432e8636aa619180ee2defe1999cb8c0e`;
+none changed the two places pieces 1 and 2 are in
 (`17ded006` only replaced two lookups in `descriptor_data`, outside the image branch, by tables
-made once; `54c5a3de` did not touch the translator); the line numbers below are `v1.1.12`'s). The Darner tree
+made once; `54c5a3de` and `58079994` did not touch the translator); the line numbers below are `v1.1.12`'s). The Darner tree
 with our 15 commits on top is at the tag `before-larp`; its own `docs/carried-over.md` there
 says what had come over from the first tree (tag `before-darner`), and the numbers 1 to 17 used
 below are that file's.
@@ -133,6 +134,9 @@ fix gave way to larp's. In `Cargo.toml` larp's new `mimalloc` (0.1.52, the newes
 `libmimalloc-sys` 0.1.49) was added beside our raised `opus-pure`. One new clippy finding in
 larp's new code was settled: a `return` that did nothing in the test helper `alone`
 (`larp-gpu` `host.rs`).
+
+The third merge of that day (`58079994`, two commits of larp's in `larp-gpu` only) had no
+conflict.
 
 ## Held back, with the condition that brings each in
 
