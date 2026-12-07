@@ -12,6 +12,11 @@ use std::path::{Path, PathBuf};
 /// the translator's.
 const DATA_ENTRIES: &str = "// The entries of ";
 
+/// This fork's test files (ours, not larp's): they are kept out of
+/// `larp_shader::sources` on purpose, so that editing a test of ours does
+/// not change the key of every kept translation.
+const FORK_TESTS: &[&str] = &["emit/image_tests.rs"];
+
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -49,6 +54,8 @@ fn sources_holds_every_source_but_the_data_entries_once() {
                 !listed,
                 "{name}: data entries are not the translator's sources"
             );
+        } else if FORK_TESTS.contains(&name.as_str()) {
+            assert!(!listed, "{name}: this fork's tests are not listed");
         } else {
             code += 1;
             if !listed {

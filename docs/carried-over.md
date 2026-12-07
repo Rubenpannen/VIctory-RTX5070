@@ -165,6 +165,13 @@ After the merge commit `543890bae` one new finding in larp's new code was settle
 as `thunks + 0 * THUNK_SIZE`, which clippy refuses as always zero. larp's line stays, under
 `#[allow(clippy::erasing_op)]` at the test. The file is not in the shader cache's key.
 
+The same merge brought larp's test `sources_holds_every_source_but_the_data_entries_once`
+(`larp-shader` `tests/sources.rs`, larp's `dc8fb7bd8`), which wants every file under `src/` in
+`larp_shader::sources`. Our `emit/image_tests.rs` is left out of that list on purpose (editing
+a test of ours must not empty the shader cache), so the test failed. It now knows this fork's
+test files by name (`FORK_TESTS`) and checks that they stay unlisted. The test file is not in
+the shader cache's key.
+
 ## Held back, with the condition that brings each in
 
 | Piece | Why held | Where it stands, where to start | Brought in when |
