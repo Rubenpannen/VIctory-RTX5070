@@ -155,8 +155,9 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
 - Both builds succeed (2026-12-06, at `v1.1.12` and again at `56e8ad00`: release about 3 min
   with the dependencies already built, diag about 1 min 30 s after it) with one warning,
   in larp's own code: the field `renamed` is never read (`larp`). larp renamed the field
-  `_renamed` in the `main` merged on 2026-12-07, so that warning is gone; clippy at that pin
-  shows no other, but no build has been made there.
+  `_renamed` in the `main` merged on 2026-12-07. At that pin the diag build succeeds with no
+  warning (2026-12-07: 3 min 40 s, with no release build made before it); the release build
+  has not been made there.
 - The build needs the C++ compiler of Visual Studio (`larp-gpu`'s `build.rs` compiles D3D12MA
   through the `cc` crate) and dxc: `apps/larp/build.rs` compiles the replacement shaders of
   `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the
