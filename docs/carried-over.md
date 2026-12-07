@@ -178,6 +178,15 @@ there is removed (17 functions carry one now). The allow at `count` in `rt.rs` s
 allow, with its reason at the line: its lint fires only without `diagnostics`. None of
 these files is in the shader cache's key.
 
+The merge of 2026-12-08 (`cb5d7f63`, 11 commits of larp's) had one conflict: in `larp-gpu`
+`copyback/readbacks.rs` larp rewrote `closing` and `check`, where two of our `is_multiple_of`
+lines were; larp's lines were taken. Three new findings in larp's new code were then settled:
+`seq % 2 != 0` written as `!seq.is_multiple_of(2)` in `compare_seqlocked` (the same file); a
+`let` that was only returned in the test helper `test_readback` (`readbacks/tests.rs`); and a
+`clone()` of a `Copy` hash in `apps/larp` `run.rs`. None of these files is in the shader
+cache's key; larp's own taking back of `LARP_HOST_FLOAT` in that merge changed the translator
+and empties the cache.
+
 The same merge brought larp's test `sources_holds_every_source_but_the_data_entries_once`
 (`larp-shader` `tests/sources.rs`, larp's `dc8fb7bd8`), which wants every file under `src/` in
 `larp_shader::sources`. Our `emit/image_tests.rs` is left out of that list on purpose (editing
