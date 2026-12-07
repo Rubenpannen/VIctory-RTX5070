@@ -720,9 +720,11 @@ static DECLARED: Mutex<Vec<(String, [u64; 3])>> = Mutex::new(Vec::new());
 /// Counts `what` for the program with this hash (as logs name it): in [`P`] if it is in the
 /// table, else (diagnostics builds) in [`DECLARED`]: a structure slot outside the table is
 /// one a replacement declares.
+#[allow(clippy::needless_return)]
 fn count(hash: &str, what: usize) {
     if let Some(k) = u64::from_str_radix(hash, 16).ok().and_then(larp_shader::emit::sites::program) {
         P[k][what].fetch_add(1, Ordering::Relaxed);
+        return;
     }
     #[cfg(feature = "diagnostics")]
     if what < 3 {

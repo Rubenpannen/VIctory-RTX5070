@@ -24,6 +24,11 @@ function Invoke-Step([string]$name, [scriptblock]$body) {
 Push-Location $root
 try {
     if (-not $NoBuild) {
+        # The build compiles the replacement shaders with dxc: the one beside the validator
+        # this fork uses, where it is there (else the build takes the Windows SDK's), as
+        # scripts\make-larp-folder.ps1 does. A build with another dxc makes them all again.
+        $dxc = 'C:\Tools\dxc\bin\x64\dxc.exe'
+        if (-not $env:DXC -and (Test-Path $dxc)) { $env:DXC = $dxc }
         Invoke-Step 'build diag' { cargo build --locked --profile diag -p larp --features diagnostics }
     }
     if (-not (Test-Path $larp)) { Write-Host "No ${larp}: build first."; exit 1 }

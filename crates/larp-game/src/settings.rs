@@ -302,7 +302,9 @@ pub const SETTINGS: &[Setting] = &[
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("30", 30.0), c("40", 40.0), c("60", 60.0)],
+        // 90 and 120 are this fork's: the menu offers them beside the
+        // title's own three (LARP_FRAME_RATE takes any rate from 1 to 1000).
+        choices: &[c("30", 30.0), c("40", 40.0), c("60", 60.0), c("90", 90.0), c("120", 120.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },

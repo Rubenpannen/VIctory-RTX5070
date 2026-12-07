@@ -927,6 +927,7 @@ fn free_texture_va(texture: u64) {
 /// In place of `tex_mip_release_levels_q(texinfo, entry)` 0x140121C70: a
 /// job whose memory changed gives the old memory back (entry +8) after its
 /// swap-in; the slot's counters and view as the title's.
+#[allow(clippy::collapsible_if)]
 extern "system" fn release_levels(texinfo: u64, entry: u64) -> u64 {
     let t = at();
     let (texinfo, entry) = (texinfo as usize, Entry(entry as usize));
@@ -955,10 +956,11 @@ extern "system" fn release_levels(texinfo: u64, entry: u64) -> u64 {
         }
         let size = t.round_size(u32::from(class.pages(class.first(entry.cur()))) << 12);
         // 0x140121EE7: `xmem_mip_free_gpu_only`; 0x140121F02 the count.
-        if let Some(bytes) = release_whole(entry.memory(), size).or((!small(size)).then_some(size))
-            && bytes != 0 {
+        if let Some(bytes) = release_whole(entry.memory(), size).or((!small(size)).then_some(size)) {
+            if bytes != 0 {
                 t.pool_release(u64::from(bytes));
             }
+        }
     } else if n >= w {
         // 0x140121CD4: the old in-place memory (in place -> whole).
         slot.set_requested(w);
@@ -1098,6 +1100,7 @@ fn swap_levels(t: &At, texinfo: usize, entry: Entry) {
 /// texture` 0x14516B5D0, with `tex_mip_free_fresh_range_q`: the slot
 /// texture's handle released and the count given back (a small range at
 /// its size), the slot returned to the free list.
+#[allow(clippy::collapsible_if)]
 extern "system" fn slot_free_memory(texinfo: u64, at_texture: u64) -> u64 {
     let t = at();
     let texinfo = texinfo as usize;
@@ -1123,11 +1126,12 @@ extern "system" fn slot_free_memory(texinfo: u64, at_texture: u64) -> u64 {
             let owner = slot.texture();
             let given = release_whole(memory(owner), size).or((!small(size)).then_some(size));
             set_memory(owner, 0);
-            if let Some(bytes) = given
-                && bytes != 0 {
+            if let Some(bytes) = given {
+                if bytes != 0 {
                     // 0x14516B69D
                     t.pool_release(u64::from(bytes));
                 }
+            }
         }
     }
     // SAFETY: as above; `tex_mip_slot_push_free_q(texinfo)`.

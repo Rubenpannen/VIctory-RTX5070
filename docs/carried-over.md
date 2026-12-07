@@ -35,7 +35,7 @@ so only pipelines whose translation really changed are compiled again.
 What was checked for both (2026-12-06, nothing of it run in the world):
 - larp-shader's own six tests pass before and after; with the nine new ones, 15.
 - `larp translate --validate --list` over the whole archive, before and after, validated with
-  `C:\Tools\dxcind\dxil.dll`: 26,148 programs translated of 26,148 both times, the
+  `C:\Tools\dxc\bin\x64\dxil.dll`: 26,148 programs translated of 26,148 both times, the
   68,171 lines for programs identical, the counts of what the validator refuses identical.
 - Not done: no start of the title with the new translator, so the refilled cache and the
   picture are unseen.
@@ -57,6 +57,14 @@ One thing no test covers: piece 1 sets bit 20 of dword 1 (the lowest bit of the 
 for every bound view, where the console has the view's real format code. Title code that reads
 the format out of dword 1 would see format 1. It was the same on Darner from `d27344523` on and
 nothing was seen there in play.
+
+## Changes of our own to larp's code
+
+Not from an earlier tree: made here, at the owner's word.
+
+| File | Change | Empties the shader cache |
+|---|---|---|
+| `crates/larp-game/src/settings.rs` | The menu's "Frame-rate cap" (`frame_rate`) offers 90 and 120 beside larp's 30, 40 and 60 (owner, 2026-12-07). The value goes into the title's own field as before; `LARP_FRAME_RATE` already took any rate from 1 to 1000. Not seen in play: how the title's game clock behaves above 60 is unknown | no |
 
 ## Package versions
 
@@ -94,15 +102,24 @@ On 2026-12-06, at the owner's word, the 108 warnings that
 `--all-features`; larp does not run clippy) were dealt with, in 54 of larp's files. Both
 commands now pass with `-- -D warnings`. Nothing is meant to behave differently.
 
-- 58 were rewritten by clippy itself (`cargo clippy --fix`): nested `if`s joined (20),
-  `x % n == 0` written as `is_multiple_of` (11), and casts, borrows, returns and the like that
-  did nothing.
+- 37 were rewritten by clippy itself (`cargo clippy --fix`): `x % n == 0` written as
+  `is_multiple_of` (11), and casts, borrows, returns and the like that did nothing.
+- 20 nested `if`s that clippy had joined are larp's own lines again since 2026-12-07, under
+  `#[allow(clippy::collapsible_if)]` at their 18 functions: the joined form left the bodies
+  indented as before and the brace on the condition's line, 20 places a merge of larp could
+  conflict in for nothing.
+- One of clippy's own rewrites changed what the code does and is taken back (2026-12-07,
+  found in a review): the `return` it removed from `count` in `larp-gpu` `rt.rs` is needed in
+  builds with `diagnostics`, where a program of the table would otherwise be counted among
+  the declared ones too. It stands under `#[allow(clippy::needless_return)]`.
 - 19 were rewritten by hand, each to the same effect: six `sort_by` with the operands swapped
   into `sort_by_key` with `Reverse`; four hexadecimal literals regrouped; two divisions guarded
   by a test for 0 into `checked_div`; a map looked up and then inserted into, into its entry
   (`larp-gpu` `texevents.rs`; clippy's own two fixes collided there); two transmutes given
   their types (`apps/larp` `host_name.rs`); an `if` with two equal arms joined
-  (`gameinput/mouse.rs`); and five single lines.
+  (`gameinput/mouse.rs`); and five single lines. A twentieth, `ask_generator` in `larp-gpu`
+  `dlssfg.rs`, is larp's `match` again since 2026-12-07 under an `#[allow(...)]`:
+  `unwrap_or_default` let a number outside 1 to 4 through, which the `match` turns into 0.
 - 31 are left as the code was, under an `#[allow(...)]` at the item, because the fix would
   change larp's design and not only a line: functions of eight to ten arguments (11), the
   five places in four exported `dlss.rs` functions that read through a pointer argument, test

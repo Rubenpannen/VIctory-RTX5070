@@ -566,6 +566,7 @@ mod player {
     /// `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`.
     const FLOAT_SUBTYPE: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
+    #[allow(clippy::collapsible_if)]
     pub fn run() {
         // SAFETY: COM on this thread of ours.
         if let Err(e) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
@@ -580,10 +581,11 @@ mod player {
                 Ok(Some((device, name))) => {
                     announced = false;
                     // SAFETY: as above.
-                    if let Err(e) = unsafe { play(&device, &name) }
-                        && !STOPPING.load(Ordering::Acquire) {
+                    if let Err(e) = unsafe { play(&device, &name) } {
+                        if !STOPPING.load(Ordering::Acquire) {
                             tracing::warn!(error = %e, "haptics: playback stopped; looking for the controller again");
                         }
+                    }
                 }
                 Ok(None) if !announced => {
                     tracing::warn!(

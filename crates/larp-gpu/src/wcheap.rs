@@ -648,6 +648,7 @@ fn open() -> std::sync::MutexGuard<'static, BTreeMap<usize, Open>> {
 /// `tex_lock` returned true for `lock`: a lock that may write (any mode
 /// but read) over the heap ends what is final there before the title has
 /// its pointer, and is noted open.
+#[allow(clippy::collapsible_if)]
 pub fn locked(lock: Lock) {
     if lock.ptr == 0 || lock.size == 0 {
         return;
@@ -674,7 +675,8 @@ pub fn locked(lock: Lock) {
     if lock.mode == 1 {
         if let Some(resource) = lock.resource
             && is_taken(&resource)
-            && READ_LOCKS_TAKEN.fetch_add(1, Relaxed) == 0 {
+        {
+            if READ_LOCKS_TAKEN.fetch_add(1, Relaxed) == 0 {
                 tracing::warn!(
                     memory = format_args!("{:#x}", resource.memory),
                     len = resource.len,
@@ -683,6 +685,7 @@ pub fn locked(lock: Lock) {
                      title memory does not hold (said once; counted)"
                 );
             }
+        }
         return;
     }
     let Some(end) = lock.ptr.checked_add(lock.size) else { return };

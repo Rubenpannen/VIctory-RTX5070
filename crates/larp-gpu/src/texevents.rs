@@ -2897,6 +2897,7 @@ pub(crate) fn seen(resource: crate::object::This) -> String {
 }
 
 /// A title texture was created (`kind`); counted if the title fills it.
+#[allow(clippy::collapsible_if)]
 pub(crate) fn object_created(resource: crate::object::This, kind: crate::resource::Creation) {
     if crate::resource::title_fills(resource) {
         add(OBJECT_CREATED + kind.index(), 1);
@@ -2905,12 +2906,13 @@ pub(crate) fn object_created(resource: crate::object::This, kind: crate::resourc
     // events said of the bytes there says nothing of this one's (seen in a run:
     // streamed textures created where another object had been filled by an
     // event were taken as filled at their making).
-    if kind != crate::resource::Creation::PlacedView
-        && let Some((memory, _)) = crate::resource::texture_memory(resource) {
+    if kind != crate::resource::Creation::PlacedView {
+        if let Some((memory, _)) = crate::resource::texture_memory(resource) {
             with_objects(|o| {
                 o.filled.remove(&(memory as u64));
             });
         }
+    }
     #[cfg(feature = "diagnostics")]
     {
         let chain = crate::writers::title_chain();

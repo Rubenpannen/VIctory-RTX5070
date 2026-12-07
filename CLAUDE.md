@@ -231,7 +231,7 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
 Running:
 
 ```powershell
-& D:\Larp-Play-SeriesX-Gamepad-PS.bat    # the title as a Series X, a pad with PlayStation prompts
+& D:\Larp\5-Play-SeriesX-Gamepad-PS.bat    # the title as a Series X, a pad with PlayStation prompts
 ```
 
 - The launchers are larp's own templates, `docs/launchers/` (its `README.md` says what each

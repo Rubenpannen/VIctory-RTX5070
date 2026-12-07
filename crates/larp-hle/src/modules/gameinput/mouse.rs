@@ -542,6 +542,7 @@ struct Bindings {
     flight: FlightBinds,
 }
 
+#[allow(clippy::collapsible_if)]
 fn parse_vk(name: &str) -> Option<u8> {
     let s = name.trim().to_ascii_uppercase();
     if s.len() == 1 {
@@ -550,10 +551,11 @@ fn parse_vk(name: &str) -> Option<u8> {
             return Some(b);
         }
     }
-    if let Some(hex) = s.strip_prefix("0X")
-        && let Ok(v) = u8::from_str_radix(hex, 16) {
+    if let Some(hex) = s.strip_prefix("0X") {
+        if let Ok(v) = u8::from_str_radix(hex, 16) {
             return Some(v);
         }
+    }
     match s.as_str() {
         "MOUSE1" | "LMB" | "LEFTMOUSE" => Some(0x01),
         "MOUSE2" | "RMB" | "RIGHTMOUSE" => Some(0x02),
@@ -761,6 +763,7 @@ struct LiveStore {
     profile: Profile,
 }
 
+#[allow(clippy::collapsible_if)]
 fn default_controls_save_path() -> PathBuf {
     if let Ok(explicit) = std::env::var("LARP_CONTROLS_INI") {
         let trimmed = explicit.trim();
@@ -768,8 +771,8 @@ fn default_controls_save_path() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(bin) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin) = exe.parent() {
             if bin
                 .file_name()
                 .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
@@ -779,6 +782,7 @@ fn default_controls_save_path() -> PathBuf {
             }
             return bin.join("controls.ini");
         }
+    }
     PathBuf::from("controls.ini")
 }
 
@@ -982,6 +986,7 @@ fn sync_atomics(s: &LiveStore) {
     STORE_INIT.store(true, Ordering::Release);
 }
 
+#[allow(clippy::collapsible_if)]
 fn store() -> &'static Mutex<LiveStore> {
     static STORE: OnceLock<Mutex<LiveStore>> = OnceLock::new();
     STORE.get_or_init(|| {
@@ -1052,9 +1057,11 @@ fn store() -> &'static Mutex<LiveStore> {
             .get("sensitivity")
             .or_else(|| custom.get("mouse_sensitivity"))
             .and_then(|s| s.parse::<f32>().ok())
-            && v.is_finite() && v >= 0.01 {
+        {
+            if v.is_finite() && v >= 0.01 {
                 sens = v;
             }
+        }
         if let Some(v) = custom.get("invert_y") {
             invert_y = v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on");
         }

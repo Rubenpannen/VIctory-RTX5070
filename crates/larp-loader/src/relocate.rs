@@ -192,6 +192,7 @@ unsafe fn decode(base: usize, begin: u32, end: u32, mut each: impl FnMut(&Instru
 ///
 /// # Safety
 /// `base` is a PE32+ image laid out as mapped.
+#[allow(clippy::collapsible_if)]
 pub unsafe fn search(base: usize, moved: &[Moved]) -> Result<(Vec<Site>, u32, u32, Vec<Range<u32>>), MoveError> {
     // SAFETY: a mapped image, by contract.
     let layout = unsafe { layout(base) }.ok_or(MoveError::Headers)?;
@@ -266,17 +267,19 @@ pub unsafe fn search(base: usize, moved: &[Moved]) -> Result<(Vec<Site>, u32, u3
                 let offsets = decoder.get_constant_offsets(ins);
                 if ins.is_ip_rel_memory_operand() {
                     let to = ins.ip_rel_memory_address().wrapping_sub(base as u64);
-                    if let Some(range) = u32::try_from(to).ok().and_then(|to| holder(&ranges, to))
-                        && offsets.displacement_size() == 4 {
+                    if let Some(range) = u32::try_from(to).ok().and_then(|to| holder(&ranges, to)) {
+                        if offsets.displacement_size() == 4 {
                             sites.push(Site { field: rva + offsets.displacement_offset() as u32, range });
                             counts[range] += 1;
                         }
+                    }
                 } else if ins.memory_base() != Register::None || ins.memory_index() != Register::None {
                     let displacement = ins.memory_displacement64();
-                    if offsets.displacement_size() == 4
-                        && let Some(range) = holder(&ranges, displacement as u32) {
+                    if offsets.displacement_size() == 4 {
+                        if let Some(range) = holder(&ranges, displacement as u32) {
                             image_relative.get_or_insert((rva, range));
                         }
+                    }
                 }
             });
         }

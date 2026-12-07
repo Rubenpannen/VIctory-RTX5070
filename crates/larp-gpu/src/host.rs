@@ -10693,6 +10693,7 @@ impl Host {
     /// queue `queue` (the graphics queue without `late`), behind the flights
     /// `after` names, and what is to be done once they have run comes back
     /// with the submission lock still held.
+    #[allow(clippy::collapsible_if)]
     fn submit<'a>(
         &'a self,
         runs: &[&HostList],
@@ -10975,10 +10976,11 @@ impl Host {
         // Copies of the textures the title reads by raw address
         // (`crate::copyback`), behind the lists that wrote them; every
         // host texture's layouts are as the lists leave them.
-        if !own
-            && let Some(behind) = crate::copyback::behind(self, runs, this_submission, &mut noted.moves) {
+        if !own {
+            if let Some(behind) = crate::copyback::behind(self, runs, this_submission, &mut noted.moves) {
                 lists.push(Some(behind));
             }
+        }
         crate::submitzones::to(crate::submitzones::Place::Flush);
         batch.flush();
         batch.refreshes.reuse();

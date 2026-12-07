@@ -57,6 +57,7 @@ fn mfg_asked() -> bool {
 /// Where an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) is
 /// looked for, in order: `LARP_MFG_UNLOCKER_DLL` alone when set, else the
 /// `mfg` folders, falling back to a `winmm.dll` proxy beside `larp.exe`.
+#[allow(clippy::collapsible_if)]
 fn mfg_candidates() -> Vec<PathBuf> {
     if let Some(explicit) = std::env::var_os("LARP_MFG_UNLOCKER_DLL")
         .filter(|v| !v.is_empty())
@@ -66,14 +67,15 @@ fn mfg_candidates() -> Vec<PathBuf> {
     }
     let mut dirs = Vec::new();
     let mut bin_winmm = None;
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(bin_dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin_dir) = exe.parent() {
             dirs.push(bin_dir.join("mfg"));
             if let Some(root) = bin_dir.parent() {
                 dirs.push(root.join("mfg"));
             }
             bin_winmm = Some(bin_dir.join("winmm.dll"));
         }
+    }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         dirs.push(local.join("larp").join("mfg"));
         dirs.push(local.join("larp").join("mfg-unlocker"));
@@ -275,18 +277,20 @@ fn warn_ampere_external_unlocker_dlss() {
 }
 
 /// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`.
+#[allow(clippy::collapsible_if)]
 pub fn load_mods() {
     if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
     }
     let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(bin_dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin_dir) = exe.parent() {
             if let Some(root) = bin_dir.parent() {
                 dirs.push(root.join("mods"));
             }
             dirs.push(bin_dir.join("mods"));
         }
+    }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         dirs.push(local.join("larp").join("mods"));
     }
@@ -310,10 +314,11 @@ pub fn load_mods() {
             .collect();
         found.sort();
         for path in found {
-            if let Some(file_name) = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase())
-                && seen_names.insert(file_name) {
+            if let Some(file_name) = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) {
+                if seen_names.insert(file_name) {
                     dlls.push(path);
                 }
+            }
         }
     }
 

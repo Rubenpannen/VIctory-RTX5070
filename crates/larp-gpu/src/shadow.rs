@@ -2788,6 +2788,7 @@ impl Shadow {
     /// At submission: copies what changed of `[address, address + len)`
     /// since it was last copied (all of it if the memory is not
     /// write-watched). Returns the bytes copied.
+    #[allow(clippy::collapsible_if)]
     pub(crate) fn update(&self, address: usize, len: usize) -> usize {
         let _zone = larp_tracy::zone_fine!("mirror: bring a range up to date");
         // Memory the GPU owns: the copy holds its bytes.
@@ -2822,10 +2823,11 @@ impl Shadow {
         }
         // Final ranges there (`crate::finals`): taken once per generation,
         // never asked about; the rest as below.
-        if crate::finals::touches(from, to)
-            && let Some(bytes) = self.update_final(&outside(from, to, busy.clone())) {
+        if crate::finals::touches(from, to) {
+            if let Some(bytes) = self.update_final(&outside(from, to, busy.clone())) {
                 return bytes;
             }
+        }
         if !busy.is_empty() {
             // Around ranges shaders are writing: the gaps, each as below
             // (in the world most submissions have such ranges; copying the

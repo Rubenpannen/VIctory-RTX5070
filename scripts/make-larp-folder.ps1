@@ -91,6 +91,11 @@ function Get-D3D12Runtime([string]$dir) {
         return "Microsoft's $version, fetched from nuget.org"
     } catch {
         Write-Warning "Microsoft's Direct3D 12 runtime was not put in place: $($_.Exception.Message)"
+        # larp takes whatever D3D12Core.dll lies there (`apps\larp\src\agility.rs`), so an
+        # older copy left in place is said, not passed over as "none".
+        if (Test-Path (Join-Path $dir 'D3D12Core.dll')) {
+            return "not Microsoft's ${version}: the files already in $dir stay and larp uses those (see the warning above)"
+        }
         return "none: larp uses Windows' own (see the warning above)"
     } finally {
         $ProgressPreference = $progress
@@ -103,7 +108,9 @@ $replacements = Join-Path $repo 'target\shader-replace'
 $launchers = Join-Path $repo 'docs\launchers'
 
 # The folder holds a cache and logs of the game: never below the repository.
-$full = [IO.Path]::GetFullPath($Folder).TrimEnd('\')
+# A relative -Folder is taken from PowerShell's own location: .NET's current directory is
+# the one the process was started in, which `cd` does not move.
+$full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Folder).TrimEnd('\')
 if (($full + '\').StartsWith($repo.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw "$full lies inside the repository: choose a folder outside it"
 }
@@ -156,7 +163,7 @@ $runtime = if ($NoD3D12) { "not asked for (-NoD3D12): larp uses Windows' own" } 
 
 # The game's folder, as the launchers read it: one line, no byte order mark.
 $gameFile = Join-Path $full 'game-dir.txt'
-$game = $GameDir.Trim().Trim('"').TrimEnd('\')
+$game = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($GameDir.Trim().Trim('"')).TrimEnd('\')
 if (Test-Path (Join-Path $game 'game_scarlett_master.exe')) {
     [IO.File]::WriteAllText($gameFile, $game + "`r`n", (New-Object Text.UTF8Encoding($false)))
 } elseif (Test-Path $gameFile) {
