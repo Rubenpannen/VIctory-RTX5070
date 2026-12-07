@@ -3,9 +3,10 @@
 This file is this fork's, not larp's. On 2026-12-06 the repository was moved from Darner onto
 larp (release `v1.1.12`, commit `0890fd3009923a129944a3ae8eff21adc47c72c7`; the same day larp's
 `main` at `56e8ad001364c9a73f36d90db61b56c558f78ed6` was merged on top, and on 2026-12-07
-`main` at `17ded0064dbada860b19ea109546745100a0a7b8`; neither changed the two places pieces 1
-and 2 are in (the later one only replaced two lookups in `descriptor_data`, outside the image
-branch, by tables made once); the line numbers below are `v1.1.12`'s). The Darner tree
+`main` at `17ded0064dbada860b19ea109546745100a0a7b8` and later at
+`54c5a3de1be8bd8ff9399e6b21709ff879048694`; none changed the two places pieces 1 and 2 are in
+(`17ded006` only replaced two lookups in `descriptor_data`, outside the image branch, by tables
+made once; `54c5a3de` did not touch the translator); the line numbers below are `v1.1.12`'s). The Darner tree
 with our 15 commits on top is at the tag `before-larp`; its own `docs/carried-over.md` there
 says what had come over from the first tree (tag `before-darner`), and the numbers 1 to 17 used
 below are that file's.
@@ -123,6 +124,15 @@ in `host.rs`; byte strings for three slices of byte characters in tests (`gamein
 `settings/menu.rs`); and the PlayStation reader's `pads()` (`gameinput/playstation.rs`), which
 larp's own change to `pads_into` left used only by an ignored pad test, compiled only for
 tests together with its re-export. None of these files is in the shader cache's key.
+
+The second merge of that day (`54c5a3de`) had three conflicts. In `apps/larp` `ziplogs.rs` larp
+rewrote the block our clippy line was in; larp's lines were taken and its nested `if` joined
+again. In
+`gameinput/playstation.rs` larp moved `pads()` into the pad tests itself, so our `cfg(test)`
+fix gave way to larp's. In `Cargo.toml` larp's new `mimalloc` (0.1.52, the newest, as is its
+`libmimalloc-sys` 0.1.49) was added beside our raised `opus-pure`. One new clippy finding in
+larp's new code was settled: a `return` that did nothing in the test helper `alone`
+(`larp-gpu` `host.rs`).
 
 ## Held back, with the condition that brings each in
 
