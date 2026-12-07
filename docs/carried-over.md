@@ -160,6 +160,11 @@ The fourth merge of that day (`7c24b49b`, 11 commits of larp's) had no conflict 
 its 22 files are among the 54 of the clean-up; larp's changes and ours lay in different lines of
 each. Both clippy commands gave no new finding.
 
+After the merge commit `543890bae` one new finding in larp's new code was settled: the test
+`patch_rewrites_load_within_reach` (`larp-loader` `tls.rs`) writes the first thunk's address
+as `thunks + 0 * THUNK_SIZE`, which clippy refuses as always zero. larp's line stays, under
+`#[allow(clippy::erasing_op)]` at the test. The file is not in the shader cache's key.
+
 ## Held back, with the condition that brings each in
 
 | Piece | Why held | Where it stands, where to start | Brought in when |

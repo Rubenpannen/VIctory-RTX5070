@@ -214,6 +214,8 @@ mod tests {
     }
 
     #[test]
+    // Ours: `0 * THUNK_SIZE` names the first thunk (the load's register is rax).
+    #[allow(clippy::erasing_op)]
     fn patch_rewrites_load_within_reach() {
         let at = 0x0000_7FF6_8000_0000;
         let thunks = 0x0000_7FF6_9000_0000;
