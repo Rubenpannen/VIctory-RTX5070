@@ -2,8 +2,12 @@
 
 This file is this fork's, not larp's. On 2026-12-06 the repository was moved from Darner onto
 larp (release `v1.1.12`, commit `0890fd3009923a129944a3ae8eff21adc47c72c7`; the same day larp's
-`main` at `56e8ad001364c9a73f36d90db61b56c558f78ed6` was merged on top, which changed neither of
-the two places pieces 1 and 2 are in; the line numbers below are `v1.1.12`'s). The Darner tree
+`main` at `56e8ad001364c9a73f36d90db61b56c558f78ed6` was merged on top, and on 2026-12-07
+`main` at `17ded0064dbada860b19ea109546745100a0a7b8`, later at
+`54c5a3de1be8bd8ff9399e6b21709ff879048694` and at `5807999432e8636aa619180ee2defe1999cb8c0e`;
+none changed the two places pieces 1 and 2 are in
+(`17ded006` only replaced two lookups in `descriptor_data`, outside the image branch, by tables
+made once; `54c5a3de` and `58079994` did not touch the translator); the line numbers below are `v1.1.12`'s). The Darner tree
 with our 15 commits on top is at the tag `before-larp`; its own `docs/carried-over.md` there
 says what had come over from the first tree (tag `before-darner`), and the numbers 1 to 17 used
 below are that file's.
@@ -112,6 +116,28 @@ Six of the files are among the sources the shader cache's key holds (the transla
 `shader_cache.rs`), so the shader cache is emptied. Every later merge of larp can conflict in these 54 files; a conflict is settled
 by taking larp's lines and running clippy again.
 
+The merge of larp's `main` on 2026-12-07 was settled that way. Three conflicts (`apps/larp`
+`host_name.rs`, `larp-gpu` `finals.rs` and `host.rs`) took larp's lines. larp had renamed the
+struct field to `_renamed` itself, so its allow is gone. Six new findings in larp's new code
+were then settled: `can_coalesce_span` (nine arguments, `heapfeed.rs`) and a test module that is
+not last in `gameinput.rs` under an allow; `or_default()` in `draw.rs`; `runs` for `&runs[..]`
+in `host.rs`; byte strings for three slices of byte characters in tests (`gameinput.rs`,
+`settings/menu.rs`); and the PlayStation reader's `pads()` (`gameinput/playstation.rs`), which
+larp's own change to `pads_into` left used only by an ignored pad test, compiled only for
+tests together with its re-export. None of these files is in the shader cache's key.
+
+The second merge of that day (`54c5a3de`) had three conflicts. In `apps/larp` `ziplogs.rs` larp
+rewrote the block our clippy line was in; larp's lines were taken and its nested `if` joined
+again. In
+`gameinput/playstation.rs` larp moved `pads()` into the pad tests itself, so our `cfg(test)`
+fix gave way to larp's. In `Cargo.toml` larp's new `mimalloc` (0.1.52, the newest, as is its
+`libmimalloc-sys` 0.1.49) was added beside our raised `opus-pure`. One new clippy finding in
+larp's new code was settled: a `return` that did nothing in the test helper `alone`
+(`larp-gpu` `host.rs`).
+
+The third merge of that day (`58079994`, two commits of larp's in `larp-gpu` only) had no
+conflict.
+
 ## Held back, with the condition that brings each in
 
 | Piece | Why held | Where it stands, where to start | Brought in when |
@@ -121,7 +147,7 @@ by taking larp's lines and running clippy again.
 | The first tree's fixes that never reached Darner (2, 6, 8, 11, 12, 14 to 17) | Not checked against larp's code | The table in `docs/carried-over.md` at `before-larp`. The first step is the pass below | A later pass, one at a time |
 | The first translate pass: `larp translate --validate --list` over the whole archive | It lists what larp's translator refuses, which is what the fixes of the row above are set against. Step 5 of the move runs the command anyway | The pass was run on 2026-12-06 (the lists are in `assets\larp-step5\`, never committed). Nothing is refused by the translator's front: 26,148 of 26,148 translate. Left over: 195 programs whose resources are not tracked ("an address in an SGPR that is no root parameter"), 7 compute programs not emitted (5 "a descriptor read only as data", 2 "a wave sum of 16-bit floats where not every lane runs"), and 152 that the validator refuses. Next: set each of those against the fix that handled it in the first tree | The owner asks for the pass over the old fixes |
 | Darner's own pieces that larp lacks: the frame recorder and `replay`, `DARNER_EXACT64`, the out-of-bounds LDS handling, the water and ambient light without rays, `bench.ps1` and the play launcher | The owner, 2026-12-06: ours now, Darner's later. Not checked against larp's code | The Darner tree at `before-larp` | The owner asks for the pass |
-| A measuring script for larp, `bench.ps1`'s counterpart | Without it every comparison is played and summarised by hand, and two measurements are comparable only by luck | larp reads `LARP_INPUT_SCRIPT=<file>` (timed pad presses, `crates/larp-hle/src/modules/gameinput/script.rs`). Wanted: one script that starts `larp.exe` with an input script into the world (not through the release's launcher, which removes every `LARP_*`), discards a warm-up start, runs two minutes, and summarises the frame lines of the log with one written method (median, 1 % low, card memory). The old one is `scripts\bench.ps1` at `before-larp`. If larp merges its pull request 664 (`tools/measure`), use that instead | An input script that reaches the world exists |
+| A measuring script for larp, `bench.ps1`'s counterpart | Without it every comparison is played and summarised by hand, and two measurements are comparable only by luck | larp reads `LARP_INPUT_SCRIPT=<file>` (timed pad presses, `crates/larp-hle/src/modules/gameinput/script.rs`). Wanted: one script that starts `larp.exe` with an input script into the world (not through the release's launcher, which removes every `LARP_*`), discards a warm-up start, runs two minutes, and summarises the frame lines of the log with one written method (median, 1 % low, card memory). The old one is `scripts\bench.ps1` at `before-larp`. If larp merges its pull request 664 (`tools/measure`), use that instead. Since the merge of 2026-12-07 the tree has half of it: `tools/measure/analyze.py` (larp's 1645), which reads what 664's `Measure-Scene.ps1` and PresentMon write and reports on one run; the scripts that make the run are not in larp yet | An input script that reaches the world exists |
 | Open case of piece 2: a size query's channel that the texture kind lacks (the height of a 1D texture), asked past the last level | Piece 2 leaves it reading 1; the console's value there is not known, so a test can only pin what the code does | `lower.rs`, operation 72, the `present` table. Start: find a title program that asks it (the `--list` output), then read what the console compiler's code does with the result | Piece 2 is in |
 | Open case of piece 3: the title rewrites a constant buffer's memory after its view was made | If piece 3 bound a copy made when the view is made, the copy would go stale and shaders would read old constants, with no message. Our Darner fix relied on `shadow::exact`, which larp does not have | Only matters if piece 3's gate opens. Its design must say how the bytes stay current (larp's `table_constants` fills at submission, which has no such fault) and come with a test | Piece 3's gate opens |
 | A second size query that can pass the last level: `lower.rs:13149` | The same class of fault as piece 2: a filtered sample done as texel reads asks `getDimensions` at a rounded level of detail with no clamp to the view's levels | Not from our tree. The right answer is a clamp to the last level, not zeros. Read on 2026-12-06: it is the gather at a named level on a 2D image (`image_gather4_l`, also with an offset), which larp does as four texel reads at that level (the title's depth pyramid is read this way). The level is the title's own, rounded, with no clamp; past the last level the host reads zeros where the console would read the last level's texels. Whether any program asks such a level cannot be told from the translator. Any fix changes the translator | A program is found that asks a level past the last, and the owner asks for it |
