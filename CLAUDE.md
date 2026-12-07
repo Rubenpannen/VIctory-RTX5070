@@ -2,7 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-This repository is **larp** (github.com/gamingwithhomie/larp, the "Community Enhanced Fork": a
+This repository is **larp** (github.com/larpcity/larp, formerly github.com/gamingwithhomie/larp,
+which still leads to the same repository; the "Community Enhanced Fork": a
 compatibility layer that runs an Xbox Series title's x86-64 code unchanged inside a Windows
 process and supplies the console around it) with this fork's own additions on top. On
 2026-12-06 larp's release `v1.1.12` (commit `0890fd3009923a129944a3ae8eff21adc47c72c7`) was
@@ -10,8 +11,21 @@ merged in with its history, by the owner's decision, and the code keeps larp's n
 `larp-*`, switches `LARP_*`, `larp.exe`. Later the same day larp's `main` as it stood was
 merged, again by the owner's decision: commit `56e8ad001364c9a73f36d90db61b56c558f78ed6`, 72
 commits past `v1.1.12` and 7 past the release `v1.2.0` (`05e5f00aa226cfe34a59321f898fce24e9fbbc67`;
-those 7 touch neither the translator nor the replacement shaders). That commit is **the pin**
-now: `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
+those 7 touch neither the translator nor the replacement shaders). On 2026-12-07 `main` was
+merged once more, at the owner's word: commit `17ded0064dbada860b19ea109546745100a0a7b8`, 136
+commits past `56e8ad00`, with no file under `shaders/replace/` changed; and later that day
+again: commit `54c5a3de1be8bd8ff9399e6b21709ff879048694`, 32 commits past `17ded006`, which
+changed neither the translator nor `shaders/replace/` and made mimalloc the global allocator
+of `larp.exe`; and once more: commit `5807999432e8636aa619180ee2defe1999cb8c0e`, 2 commits
+past `54c5a3de`, which changed only `larp-gpu` (pipeline making and the present path, with a
+warm manifest, below) and no translator file; and in the evening once more: commit
+`7c24b49b3ecb252393a9cce9dc21b18e5b36b869`, 11 commits past `58079994`, fixes, tests and
+speed work in `apps/larp`, `larp-gpu`, `larp-hle`, `larp-game` and `larp-loader`, with no
+translator file, `shader_cache.rs`, file under `shaders/replace/` or Cargo file changed (the
+shader cache is kept). That commit is **the pin** now:
+`refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
+`refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
+clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
 Before larp the repository held two other trees, both still reachable:
 
 - until 2026-12-05 a tree of its own (VIctory-RTX5070, crates `victory-*`): the tag
@@ -78,8 +92,8 @@ dumps as the title ships them, and everything else above, stay out.
   git merge --no-commit --no-ff refs/larp/next
   ```
 
-  When the owner asks for `main` as it stands (they did on 2026-12-06: "just merge the latest
-  main commit"), the commit is still named by its full hash, after
+  When the owner asks for `main` as it stands (they did on 2026-12-06, "just merge the latest
+  main commit", and four times again on 2026-12-07), the commit is still named by its full hash, after
   `git merge-base --is-ancestor refs/larp/pin larp/main` has shown that `main` was not
   rewritten. Before the merge commit is made: larp-shader's tests, the line-ending check below
   and `cargo metadata --locked`; and a look at whether larp changed a place a piece of ours
@@ -125,8 +139,9 @@ dumps as the title ships them, and everything else above, stay out.
 
 Windows only; the toolchain is pinned in `rust-toolchain.toml` (1.98.1). larp's README builds
 with `RUSTUP_TOOLCHAIN=stable` instead; here the pinned file is used and that variable is not
-set. Builds may be made without asking (owner, 2026-12-05); commits are asked for first, go to
-main, and are never pushed.
+set. Builds may be made without asking (owner, 2026-12-05); commits are asked for first and go
+to main. `main` is pushed to `origin` only when the owner asks for it (owner, 2026-12-07), and
+only as a fast-forward, after a look that nothing of the game is in what goes out.
 
 ```powershell
 cargo build --locked --profile diag -p larp --features diagnostics    # target\diag\larp.exe
@@ -144,9 +159,16 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   is not the one to use.
 - larp's translator tests that run programs (`emit/buffer_tests.rs`) run them on the card and
   on WARP, one at a time: hence `--test-threads=1`.
-- Both builds succeed (2026-12-06, at `v1.1.12` and again at the pin: release about 3 min
+- Both builds succeed (2026-12-06, at `v1.1.12` and again at `56e8ad00`: release about 3 min
   with the dependencies already built, diag about 1 min 30 s after it) with one warning,
-  in larp's own code and left alone: the field `renamed` is never read (`larp`).
+  in larp's own code: the field `renamed` is never read (`larp`). larp renamed the field
+  `_renamed` in the `main` merged on 2026-12-07. At `17ded006` the diag build succeeds with
+  no warning (2026-12-07: 3 min 40 s, with no release build made before it); the release
+  build has not been made there. At `54c5a3de` the diag build succeeds with no
+  warning too (2026-12-07: 3 min 27 s); the release build has not been made there. Neither
+  build was made at `58079994`. At the pin `7c24b49b` the diag build succeeds with no
+  warning (2026-12-07: 1 min 28 s, the dependencies already built); the release build has
+  not been made there.
 - The build needs the C++ compiler of Visual Studio (`larp-gpu`'s `build.rs` compiles D3D12MA
   through the `cc` crate) and dxc: `apps/larp/build.rs` compiles the replacement shaders of
   `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the
@@ -227,7 +249,11 @@ Running:
   2026-12-06 in a copy of release `v1.1.12`'s folder (since removed): 11 to 13 pipelines a second in the first minute, then about
   2.5 a second, with larp using 19 to 20 of the 24 logical processors and 11 GB (16 workers,
   busy, not waiting); the same with the shader heap at its default and at 2048 MiB. That is
-  over 6 hours for a whole cache. What is made is kept when the title is closed.
+  over 6 hours for a whole cache. What is made is kept when the title is closed. Since
+  `58079994` larp keeps a warm manifest beside the compiled pipelines
+  (`warm-manifest-v1.bin`, `LARP_WARM_MANIFEST`, on by default): a later start of the same
+  build skips the pipelines already on disk without translating their shaders first. How much
+  that shortens a start here is not measured.
 - **Never start a warm-up unless the owner says so** (owner, 2026-12-06). What needs the title
   in the world waits for it and is reported as waiting.
 - **An exe we built from unchanged `v1.1.12` reused the cache the shipped `v1.1.12` exe
