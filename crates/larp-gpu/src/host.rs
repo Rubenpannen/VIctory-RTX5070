@@ -10707,7 +10707,7 @@ impl Host {
     /// queue `queue` (the graphics queue without `late`), behind the flights
     /// `after` names, and what is to be done once they have run comes back
     /// with the submission lock still held.
-    #[allow(clippy::collapsible_if)]
+    #[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
     fn submit<'a>(
         &'a self,
         runs: &[&HostList],

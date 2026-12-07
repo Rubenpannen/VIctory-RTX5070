@@ -2897,7 +2897,7 @@ pub(crate) fn seen(resource: crate::object::This) -> String {
 }
 
 /// A title texture was created (`kind`); counted if the title fills it.
-#[allow(clippy::collapsible_if)]
+#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
 pub(crate) fn object_created(resource: crate::object::This, kind: crate::resource::Creation) {
     if crate::resource::title_fills(resource) {
         add(OBJECT_CREATED + kind.index(), 1);

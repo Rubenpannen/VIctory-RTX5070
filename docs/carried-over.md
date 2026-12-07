@@ -65,6 +65,8 @@ Not from an earlier tree: made here, at the owner's word.
 | File | Change | Empties the shader cache |
 |---|---|---|
 | `crates/larp-game/src/settings.rs` | The menu's "Frame-rate cap" (`frame_rate`) offers 90 and 120 beside larp's 30, 40 and 60 (owner, 2026-12-07). The value goes into the title's own field as before; `LARP_FRAME_RATE` already took any rate from 1 to 1000. Not seen in play: how the title's game clock behaves above 60 is unknown | no |
+| `crates/larp-core/src/logging.rs` | The log lines carry colour codes only when stderr is a console (owner's report, 2026-12-07). larp's launchers pipe stderr into the log file, where the codes showed as `[2m`, `[32m`, `[0m` around every field. A fix, no switch. Checked with `cargo check -p larp-core` only: no exe built, no log seen | no |
+| `docs/launchers/3-`, `4-` and `5-Play-*.bat` (six files) | The play launchers set `LARP_D3D12_DRED=1` unless the variable is already set (owner, 2026-12-07, after a GPU hang, `0x887A0006`, whose log could not name the command: device-removed data was off). larp's own default stays `0`; `LARP_D3D12_DRED=0` set before a launcher is started turns it off. Not run yet | no |
 
 ## Package versions
 
@@ -164,6 +166,17 @@ After the merge commit `543890bae` one new finding in larp's new code was settle
 `patch_rewrites_load_within_reach` (`larp-loader` `tls.rs`) writes the first thunk's address
 as `thunks + 0 * THUNK_SIZE`, which clippy refuses as always zero. larp's line stays, under
 `#[allow(clippy::erasing_op)]` at the test. The file is not in the shader cache's key.
+
+After the merge commit `9ceba31d5` one new finding in larp's new code was settled (found in a
+review, 2026-12-07): `side` in `larp-gpu` `barriers.rs` has an `if` whose first two arms both
+give `SYNC_ALL`, which clippy refuses as identical blocks. larp's lines stay, under
+`#[allow(clippy::if_same_then_else)]` at the function. In the same change the
+`collapsible_if` allows became `#[expect(clippy::collapsible_if, reason = "...")]`, so that
+clippy says when larp has joined an `if` itself and ours can go: it said so at once for
+`sanitize_text` in `apps/larp` `ziplogs.rs`, which larp had rewritten, and the attribute
+there is removed (17 functions carry one now). The allow at `count` in `rt.rs` stays an
+allow, with its reason at the line: its lint fires only without `diagnostics`. None of
+these files is in the shader cache's key.
 
 The same merge brought larp's test `sources_holds_every_source_but_the_data_entries_once`
 (`larp-shader` `tests/sources.rs`, larp's `dc8fb7bd8`), which wants every file under `src/` in

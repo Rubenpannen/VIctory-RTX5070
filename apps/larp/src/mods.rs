@@ -57,7 +57,7 @@ fn mfg_asked() -> bool {
 /// Where an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) is
 /// looked for, in order: `LARP_MFG_UNLOCKER_DLL` alone when set, else the
 /// `mfg` folders, falling back to a `winmm.dll` proxy beside `larp.exe`.
-#[allow(clippy::collapsible_if)]
+#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
 fn mfg_candidates() -> Vec<PathBuf> {
     if let Some(explicit) = std::env::var_os("LARP_MFG_UNLOCKER_DLL")
         .filter(|v| !v.is_empty())
@@ -277,7 +277,7 @@ fn warn_ampere_external_unlocker_dlss() {
 }
 
 /// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`.
-#[allow(clippy::collapsible_if)]
+#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
 pub fn load_mods() {
     if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;

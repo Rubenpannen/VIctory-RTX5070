@@ -927,7 +927,7 @@ fn free_texture_va(texture: u64) {
 /// In place of `tex_mip_release_levels_q(texinfo, entry)` 0x140121C70: a
 /// job whose memory changed gives the old memory back (entry +8) after its
 /// swap-in; the slot's counters and view as the title's.
-#[allow(clippy::collapsible_if)]
+#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
 extern "system" fn release_levels(texinfo: u64, entry: u64) -> u64 {
     let t = at();
     let (texinfo, entry) = (texinfo as usize, Entry(entry as usize));
@@ -1100,7 +1100,7 @@ fn swap_levels(t: &At, texinfo: usize, entry: Entry) {
 /// texture` 0x14516B5D0, with `tex_mip_free_fresh_range_q`: the slot
 /// texture's handle released and the count given back (a small range at
 /// its size), the slot returned to the free list.
-#[allow(clippy::collapsible_if)]
+#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
 extern "system" fn slot_free_memory(texinfo: u64, at_texture: u64) -> u64 {
     let t = at();
     let texinfo = texinfo as usize;

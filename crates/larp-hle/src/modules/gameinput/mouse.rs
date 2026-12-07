@@ -547,7 +547,7 @@ struct Bindings {
     flight: FlightBinds,
 }
 
-#[allow(clippy::collapsible_if)]
+#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
 fn parse_vk(name: &str) -> Option<u8> {
     let s = name.trim().to_ascii_uppercase();
     if s.len() == 1 {
@@ -803,7 +803,7 @@ fn place_key(path: &std::path::Path) -> String {
     path.to_string_lossy().replace('/', "\\").to_lowercase()
 }
 
-#[allow(clippy::collapsible_if)]
+#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
 fn default_controls_save_path() -> PathBuf {
     if let Ok(explicit) = std::env::var("LARP_CONTROLS_INI") {
         let trimmed = explicit.trim();
@@ -1049,7 +1049,7 @@ fn sync_atomics(s: &LiveStore) {
     STORE_INIT.store(true, Ordering::Release);
 }
 
-#[allow(clippy::collapsible_if)]
+#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
 fn store() -> &'static Mutex<LiveStore> {
     static STORE: OnceLock<Mutex<LiveStore>> = OnceLock::new();
     STORE.get_or_init(|| {

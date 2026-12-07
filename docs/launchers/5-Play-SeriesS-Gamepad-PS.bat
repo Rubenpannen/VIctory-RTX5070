@@ -45,6 +45,9 @@ set "LARP_DS_TRIGGERS=1"
 set "LARP_KEYBOARD_DRIVING=0"
 set "LARP_DISPLAY_MODE=borderless"
 set "LARP_PRELOAD_THREADS=high"
+rem This fork: device-removed data on, so the log of a GPU hang names the command
+rem each list stopped at (set LARP_D3D12_DRED=0 before starting to turn it off).
+if not defined LARP_D3D12_DRED set "LARP_D3D12_DRED=1"
 
 echo Starting Larp (Series S, PlayStation DualSense/DS4)...
 echo Game:     %LARP_GAME_DIR%

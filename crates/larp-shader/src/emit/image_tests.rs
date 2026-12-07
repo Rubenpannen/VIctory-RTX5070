@@ -25,6 +25,8 @@ const RESINFO: u8 = 0x0E;
 const STORE: u8 = 0x08;
 /// The `dim` field of a 2D image.
 const DIM_2D: u8 = 1;
+/// The `dim` field of a 3D image.
+const DIM_3D: u8 = 2;
 
 /// SMEM `s_load_dwordx8 s[dst:dst+7], s[base:base+1], s<soffset>`.
 const fn s_load_dwordx8_at(dst: u8, base: u8, soffset: u8) -> [u32; 2] {
@@ -81,12 +83,14 @@ fn the_image_encoder_writes_what_the_decoder_reads() {
 /// slot 4  a null view
 /// slot 5  1 x 1, one level
 /// slot 6  4 x 2, one level, an unordered view (for programs that store)
+/// slot 7  4 x 4 x 4, levels 4x4x4 2x2x2 1x1x1, a 3D image
 /// ```
 const WIDE_5: u32 = 2;
 const WIDE_8: u32 = 3;
 const NULL: u32 = 4;
 const WIDE_1: u32 = 5;
 const WRITTEN: u32 = 6;
+const DEEP: u32 = 7;
 
 /// (slot, width, height, levels) of the textures.
 const TEXTURES: [(u32, u32, u32, u16); 3] =
@@ -192,6 +196,47 @@ fn views(
         device.CreateUnorderedAccessView(&texture, None, Some(&unordered), at(WRITTEN));
         kept.push(texture);
     }
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE3D,
+        Width: 4,
+        Height: 4,
+        DepthOrArraySize: 4,
+        MipLevels: 3,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        ..Default::default()
+    };
+    let deep = D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE3D,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture3D: D3D12_TEX3D_SRV {
+                MipLevels: 3,
+                ..Default::default()
+            },
+        },
+    };
+    let mut texture: Option<ID3D12Resource> = None;
+    // SAFETY: valid descriptions and out pointer; the view is made of a live texture.
+    unsafe {
+        device
+            .CreateCommittedResource(
+                &props,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut texture,
+            )
+            .expect("CreateCommittedResource");
+        let texture = texture.expect("a texture");
+        device.CreateShaderResourceView(&texture, Some(&deep), at(DEEP));
+        kept.push(texture);
+    }
     kept
 }
 
@@ -209,6 +254,11 @@ fn program(body: &[u32]) -> HostShader {
 /// level `v1` (root constant 0) of the 2D image.
 fn size_query(channel: u8) -> HostShader {
     program(&mimg(RESINFO, 0, 1, 12, 1 << channel, DIM_2D))
+}
+
+/// [`size_query`] of the 3D image.
+fn size_query_3d(channel: u8) -> HostShader {
+    program(&mimg(RESINFO, 0, 1, 12, 1 << channel, DIM_3D))
 }
 
 /// `v0` = dword `word` of the image's descriptor, read as a number. The
@@ -230,7 +280,9 @@ fn descriptor_word_of_a_written_image(word: u8) -> HostShader {
 }
 
 /// Runs `shader` once per `(slot, level)` on the hardware adapter and on
-/// WARP; a line per result that is not `want(slot, level)`.
+/// WARP; a line per result that is not `want(slot, level)`. A run in which
+/// neither ran proves nothing (the harness leaves out an adapter that is not
+/// there), so it fails.
 fn wrong(
     what: &str,
     shader: &HostShader,
@@ -242,12 +294,14 @@ fn wrong(
         .map(|&(slot, level)| [level, 0, 0, 32 * slot])
         .collect();
     let mut wrong = Vec::new();
+    let mut ran = false;
     run_cases_more(
         shader,
         &cases,
         None,
         &views,
         |backend, [level, _, _, byte], got| {
+            ran = true;
             let slot = byte / 32;
             let want = want(slot, level);
             if got != want {
@@ -257,6 +311,7 @@ fn wrong(
             }
         },
     );
+    assert!(ran, "{what}: neither the card nor WARP ran");
     wrong
 }
 
@@ -415,6 +470,34 @@ fn a_size_query_reads_a_depth_of_one_for_a_2d_image() {
     let at = [(WIDE_5, 0), (WIDE_5, 3), (NULL, 0)];
     let all = wrong("depth", &size_query(2), &at, |_, _| 1);
     assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+/// T10: a 3D image's size query reads width, height and depth of the level
+/// asked, 0 for all three past the last level, and the level count at any.
+#[test]
+fn a_size_query_of_a_3d_image_reads_its_depth_and_zeros_past_the_last_level() {
+    let at = [(DEEP, 0), (DEEP, 1), (DEEP, 2), (DEEP, 3), (DEEP, 1000)];
+    let mut all = Vec::new();
+    for channel in 0..4u8 {
+        all.extend(wrong(
+            &format!("channel {channel}"),
+            &size_query_3d(channel),
+            &at,
+            |_, level| match (channel, level) {
+                (3, _) => 3,
+                (_, 0..=2) => 4 >> level,
+                _ => 0,
+            },
+        ));
+    }
+    assert!(
+        all.is_empty(),
+        "{}",
+        all.join(
+            "
+"
+        )
+    );
 }
 
 /// T4: an image the program stores to reads as a bound view of one level.

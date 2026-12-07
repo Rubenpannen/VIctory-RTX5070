@@ -10,7 +10,6 @@ use anyhow::{Context, Result};
 
 // Wine's Windows user can differ from the host account. Match the profile
 // directory itself, including mixed separators and escaped log paths.
-#[allow(clippy::collapsible_if)]
 fn sanitize_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut copied = 0;
@@ -348,7 +347,7 @@ fn data_dirs(configured: Option<PathBuf>, env_set: bool, root: &Path) -> Vec<(&'
     }
 }
 
-#[allow(clippy::collapsible_if)]
+#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
 fn add_logs(entries: &mut Vec<(String, Vec<u8>)>, root: &Path, bin_dir: &Path) {
     for (dir, prefix) in [
         (root.join("logs"), "logs"),

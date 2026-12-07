@@ -221,6 +221,7 @@ fn written_layout(layout: u32) -> bool {
 /// sync of the title's `(layout, access, sync)` (the module's notes say why
 /// each). `depth_unordered`: the texture is a depth texture the title also
 /// asks unordered access for.
+#[allow(clippy::if_same_then_else)] // ours: larp's two arms kept apart, each with its own condition
 fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32, u32) {
     // (ALL names every stage: no other bit goes with it. NONE goes with no
     // access.)

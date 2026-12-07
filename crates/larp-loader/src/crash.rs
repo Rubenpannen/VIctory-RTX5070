@@ -526,7 +526,7 @@ fn access_violation_detail(
 
 /// # Safety
 /// See [`report_unhandled`].
-#[allow(clippy::collapsible_if)]
+#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
 unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     if info.is_null() {
         let text = format!("larp: {what}: null exception pointers\n");

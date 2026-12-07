@@ -648,7 +648,7 @@ fn open() -> std::sync::MutexGuard<'static, BTreeMap<usize, Open>> {
 /// `tex_lock` returned true for `lock`: a lock that may write (any mode
 /// but read) over the heap ends what is final there before the title has
 /// its pointer, and is noted open.
-#[allow(clippy::collapsible_if)]
+#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
 pub fn locked(lock: Lock) {
     if lock.ptr == 0 || lock.size == 0 {
         return;

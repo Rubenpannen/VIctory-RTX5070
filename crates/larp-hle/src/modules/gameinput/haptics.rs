@@ -566,7 +566,7 @@ mod player {
     /// `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`.
     const FLOAT_SUBTYPE: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
-    #[allow(clippy::collapsible_if)]
+    #[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
     pub fn run() {
         // SAFETY: COM on this thread of ours.
         if let Err(e) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {

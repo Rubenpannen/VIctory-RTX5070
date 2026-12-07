@@ -2788,7 +2788,7 @@ impl Shadow {
     /// At submission: copies what changed of `[address, address + len)`
     /// since it was last copied (all of it if the memory is not
     /// write-watched). Returns the bytes copied.
-    #[allow(clippy::collapsible_if)]
+    #[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
     pub(crate) fn update(&self, address: usize, len: usize) -> usize {
         let _zone = larp_tracy::zone_fine!("mirror: bring a range up to date");
         // Memory the GPU owns: the copy holds its bytes.

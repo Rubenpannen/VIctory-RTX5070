@@ -72,6 +72,10 @@ pub fn init() {
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)
+                // Ours: colour codes only when stderr is a console. The
+                // launchers pipe stderr into the log file, where the codes
+                // showed as `[2m`, `[32m` and `[0m` around every field.
+                .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
                 .with_writer(std::io::stderr),
         )
         .try_init();
