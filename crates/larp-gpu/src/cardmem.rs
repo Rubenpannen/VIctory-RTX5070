@@ -438,11 +438,12 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let named: u64 = by.iter().sum();
     by[Class::Required as usize] += f.used.saturating_sub(named);
     let classes = CLASSES.iter().map(|&(class, name)| format!("{name} {}", mb(by[class as usize]))).collect::<Vec<_>>().join(", ");
-    let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all]| {
+    let heaps = crate::ahead::sampled_pool_blocks().map_or_else(String::new, |sample| {
         format!(
-            "; the streamed textures' heaps: {blocks} of {} MB, {} MB in heaps of one texture",
+            "; the streamed textures' heaps: {} of {} MB, {} MB in heaps of one texture",
+            sample.count(),
             mb(crate::texheap::BLOCK),
-            mb(all.saturating_sub(pooled))
+            mb(sample.single_texture_bytes)
         )
     });
     format!(

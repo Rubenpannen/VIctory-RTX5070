@@ -287,9 +287,8 @@ enum UploadNeed {
 }
 
 /// `crate::ahead`'s job: a heap of upload memory made ahead and installed empty, if still needed.
-/// An arena waiting for room (`crate::texevents`) is asked for again once there is room, and let
-/// go where none will be made; under the host's RAM floor it waits, and the next sample that
-/// finds RAM again asks again. A failed make backs off, with no latch on the kind.
+/// Room wakes a waiting arena. A RAM refusal lets it go so the next cut can ask again.
+/// A failed driver allocation backs off without latching the kind.
 pub(crate) fn make_upload_ahead() -> crate::ahead::Step {
     use crate::ahead::Step;
     let need = {
@@ -314,24 +313,22 @@ pub(crate) fn make_upload_ahead() -> crate::ahead::Step {
         }
         UploadNeed::Make => {}
     }
-    if !crate::ahead::ram_ok() {
-        return Step::Done;
-    }
-    // A make that fails lets a waiting arena go (the job's retries are capped): the next
-    // three-quarters cut then asks for the arena itself again, not this job, as it does while one
-    // waits.
-    let made = crate::host::host().and_then(|host| create(&host.device, Kind::Upload, false));
-    let Some(heap) = made else {
-        crate::texevents::upload_room_dropped();
-        return Step::Failed;
+    let heap = match make_speculative_upload(crate::ahead::refresh_ram, || {
+        crate::host::host().and_then(|host| create(&host.device, Kind::Upload, false))
+    }) {
+        Ok(heap) => heap,
+        Err(step) => {
+            crate::texevents::upload_room_dropped();
+            return step;
+        }
     };
     let surplus = {
         let mut pools = pools();
         let pool = &mut pools[Kind::Upload as usize];
-        if pool.heaps.iter().flatten().count() >= AHEAD_MOST {
-            // The takes reached the cap meanwhile: whether one left an arena's room decides what
-            // a waiting arena does.
-            Some((heap, has_room(pool)))
+        let room = has_room(pool);
+        if room || pool.refused || pool.heaps.iter().flatten().count() >= AHEAD_MOST {
+            // A take can return room or reach the cap while the driver is allocating.
+            Some((heap, room))
         } else {
             put_in(pool, Heap { heap, free: BTreeMap::from([(0, HEAP)]), free_bytes: HEAP });
             None
@@ -354,6 +351,18 @@ pub(crate) fn make_upload_ahead() -> crate::ahead::Step {
         }
     }
     Step::Done
+}
+
+/// The worker checks the cost of this heap immediately before creating it.
+fn make_speculative_upload<H>(
+    fresh_ram: impl FnOnce(u64) -> bool,
+    create: impl FnOnce() -> Option<H>,
+) -> Result<H, crate::ahead::Step> {
+    use crate::ahead::Step;
+    if !fresh_ram(HEAP) {
+        return Err(Step::Done);
+    }
+    create().ok_or(Step::Failed)
 }
 
 /// Upload heaps kept, empty, with `LARP_UPLOAD_AHEAD`: the uploads that wait for a submission
@@ -451,20 +460,41 @@ pub(crate) fn handed_bytes() -> u64 {
     (h.queue.len() + h.releasing) as u64 * HEAP
 }
 
-/// Under the host's RAM floor: one empty upload heap beyond the kind's one spare is taken out and
-/// released (handed over); `true` if one was, so the caller goes on next pass.
-pub(crate) fn trim_one() -> bool {
-    let taken = {
+/// Worker only. Recheck pressure until the pool has at most its usual spare.
+pub(crate) fn trim_upload() -> crate::ahead::Step {
+    let ram_ok = crate::ahead::refresh_ram(0);
+    let (next, released) = {
         let mut pools = pools();
-        let pool = &mut pools[Kind::Upload as usize];
-        let empty: Vec<usize> =
-            pool.heaps.iter().enumerate().filter(|(_, h)| h.as_ref().is_some_and(Heap::empty)).map(|(i, _)| i).collect();
-        if empty.len() > 1 { pool.heaps[empty[0]].take() } else { None }
+        trim_empty(&mut pools[Kind::Upload as usize].heaps, ram_ok, Heap::empty)
     };
-    let Some(h) = taken else { return false };
-    crate::ahead::count(crate::ahead::counter::UPLOAD_TRIMMED);
-    hand_or_release(h.heap);
-    true
+    for h in released {
+        release(h.heap, Kind::Upload as usize);
+        crate::ahead::count(crate::ahead::counter::UPLOAD_TRIMMED);
+        crate::ahead::count(crate::ahead::counter::UPLOAD_RELEASED_AHEAD);
+    }
+    next
+}
+
+fn trim_empty<H>(
+    heaps: &mut [Option<H>],
+    ram_ok: bool,
+    empty: impl Fn(&H) -> bool,
+) -> (crate::ahead::Step, Vec<H>) {
+    use crate::ahead::Step;
+    let mut excess = heaps
+        .iter_mut()
+        .filter(|h| h.as_ref().is_some_and(&empty))
+        .skip(1);
+    if ram_ok {
+        let next = if excess.next().is_some() {
+            Step::RecheckPressure
+        } else {
+            Step::Done
+        };
+        (next, Vec::new())
+    } else {
+        (Step::Done, excess.filter_map(Option::take).collect())
+    }
 }
 
 /// Gives a placed buffer's piece back ([`put_back`]), counted.
@@ -501,6 +531,8 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
             let ahead = crate::perf_flags::upload_ahead() && crate::ahead::running();
             if keeps_empty(kind, ahead, pool.heaps.iter().flatten().count(), crate::ahead::ram_ok()) {
                 crate::ahead::count(crate::ahead::counter::UPLOAD_KEPT);
+                // Coalesces with any pending recheck, preserving its deadline.
+                crate::ahead::want(crate::ahead::Job::TrimUpload);
                 None
             } else {
                 pool.heaps[heap].take()
@@ -775,6 +807,48 @@ mod tests {
         for kind in [Kind::Card, Kind::ReadBack, Kind::Shared] {
             assert!(!keeps_empty(kind as usize, true, 1, true));
         }
+    }
+
+    #[test]
+    fn speculative_upload_samples_again_before_each_driver_allocation() {
+        use crate::ahead::Step;
+        let mut samples = [true, false, true].into_iter();
+        let mut allocations = 0;
+        let mut run = || {
+            make_speculative_upload(
+                |cost| {
+                    assert_eq!(cost, HEAP);
+                    samples.next().unwrap()
+                },
+                || {
+                    allocations += 1;
+                    (allocations == 1).then_some(())
+                },
+            )
+        };
+        assert_eq!(run(), Ok(()));
+        assert_eq!(run(), Err(Step::Done)); // Pressure after an earlier positive sample.
+        assert_eq!(run(), Err(Step::Failed)); // Room returned, but the driver refused.
+        assert_eq!(allocations, 2);
+    }
+
+    #[test]
+    fn pressure_trims_retained_heaps_without_a_present() {
+        use crate::ahead::Step;
+        // An active heap, a hole, and three empty heaps. Only the worker runs
+        // between the two RAM samples; there is no allocation, release or present.
+        let mut heaps = [Some(1u8), None, Some(0), Some(0), Some(0)];
+        let empty = |used: &u8| *used == 0;
+        assert_eq!(
+            trim_empty(&mut heaps, true, empty),
+            (Step::RecheckPressure, vec![])
+        );
+        assert_eq!(
+            trim_empty(&mut heaps, false, empty),
+            (Step::Done, vec![0, 0])
+        );
+        assert_eq!(heaps, [Some(1), None, Some(0), None, None]);
+        assert_eq!(trim_empty(&mut heaps, true, empty), (Step::Done, vec![]));
     }
 
     /// A heap made ahead that fails does not stop placed buffers of its kind; a take's does.

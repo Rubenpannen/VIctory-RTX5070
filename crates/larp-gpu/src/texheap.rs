@@ -182,17 +182,26 @@ pub(crate) fn bytes() -> Option<[u64; 2]> {
     Some([heaps, taken])
 }
 
-/// The pools' heaps, their count and bytes, and the bytes of all the
-/// allocator's heaps (the rest are heaps of one texture); `None` before
-/// the first texture. A pass over the heaps: for a line, not a frame.
-pub(crate) fn blocks() -> Option<[u64; 3]> {
-    let allocator = ALLOCATOR.get()?.as_ref()?;
-    let pools = pool_blocks()?;
-    let (mut all, mut taken) = (0u64, 0u64);
-    // SAFETY: the allocator is live for the run; the out pointers are ours.
-    unsafe { larp_d3d12ma_bytes(allocator.0, &mut all, &mut taken) };
-    let (count, pooled) = pools.iter().fold((0, 0), |(c, b), [pc, pb]| (c + pc, b + pb));
-    Some([count, pooled, all])
+/// One worker sample of the three D3D12MA pools and the single-texture heaps.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PoolBlocks {
+    pub(crate) pools: [[u64; 2]; 3],
+    pub(crate) single_texture_bytes: u64,
+}
+
+impl PoolBlocks {
+    fn new(pools: [[u64; 2]; 3], all_bytes: u64) -> Self {
+        let pooled = pools.iter().map(|p| p[1]).sum();
+        Self {
+            pools,
+            // The allocator can change between the pool walk and the budget query.
+            single_texture_bytes: all_bytes.saturating_sub(pooled),
+        }
+    }
+
+    pub(crate) fn count(&self) -> u64 {
+        self.pools.iter().map(|p| p[0]).sum()
+    }
 }
 
 /// Per pool (textures that are no targets, targets, textures on 4 KiB): its
@@ -200,11 +209,27 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
 /// never made for this). A pass over each pool's heaps under its lock: for
 /// a sample off the threads that place textures (`crate::ahead`), not for a
 /// frame.
-pub(crate) fn pool_blocks() -> Option<[[u64; 2]; 3]> {
+pub(crate) fn pool_blocks() -> Option<PoolBlocks> {
     let allocator = ALLOCATOR.get()?.as_ref()?;
     let (mut count, mut bytes) = ([0u64; 3], [0u64; 3]);
     // SAFETY: the allocator is live for the run; the out arrays are ours,
     // three each, as the shim writes.
     unsafe { larp_d3d12ma_blocks(allocator.0, &mut count, &mut bytes) };
-    Some(std::array::from_fn(|i| [count[i], bytes[i]]))
+    let pools = std::array::from_fn(|i| [count[i], bytes[i]]);
+    Some(PoolBlocks::new(pools, self::bytes()?[0]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PoolBlocks;
+
+    #[test]
+    fn both_reports_use_the_same_pool_sample() {
+        let pools = [[2, 32 << 20], [3, 48 << 20], [1, 16 << 20]];
+        let sample = PoolBlocks::new(pools, 120 << 20);
+        assert_eq!(sample.pools, pools);
+        assert_eq!(sample.count(), 6);
+        assert_eq!(sample.single_texture_bytes, 24 << 20);
+        assert_eq!(PoolBlocks::new(pools, 80 << 20).single_texture_bytes, 0);
+    }
 }

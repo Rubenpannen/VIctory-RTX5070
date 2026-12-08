@@ -35,9 +35,10 @@ pub(crate) enum Job {
     UploadHeap = 2,
     /// An emptied upload heap released (`crate::heaps`), one a pass.
     Release = 3,
-    /// Sample the figures the line says, and the host's RAM state (and trim kept upload heaps
-    /// below its floor).
+    /// Sample the figures for the reports and the host's RAM state.
     Stats = 4,
+    /// Trim retained empty upload heaps when RAM falls below its floor.
+    TrimUpload = 5,
 }
 
 /// What a job did.
@@ -49,6 +50,8 @@ pub(crate) enum Step {
     More,
     /// Not allowed now (a budget refusal): run again after [`LATER`].
     Later,
+    /// Retry a retained-heap pressure check at a low rate.
+    RecheckPressure,
     /// A driver call failed (or the job panicked): run again after
     /// [`BACK_OFF`].
     Failed,
@@ -56,6 +59,7 @@ pub(crate) enum Step {
 
 /// How long a job waits after `Step::Later`.
 const LATER: Duration = Duration::from_millis(100);
+const PRESSURE_INTERVAL: Duration = Duration::from_secs(5);
 /// How long a job waits after `Step::Failed`.
 const BACK_OFF: Duration = Duration::from_secs(1);
 /// An ask older than this goes before the priority order (the oldest
@@ -65,12 +69,13 @@ const OVERDUE_MS: u64 = 250;
 /// The jobs and what runs them, in priority order: copies first (title
 /// threads wait for them), then the storage workers' upload memory, then
 /// releases and figures.
-const JOBS: [(Job, fn() -> Step); 5] = [
+const JOBS: [(Job, fn() -> Step); 6] = [
     (Job::CopiesHeap, crate::ownedslab::make_ahead),
     (Job::Arena, crate::texevents::make_ahead),
     (Job::UploadHeap, crate::heaps::make_upload_ahead),
     (Job::Release, crate::heaps::release_one),
     (Job::Stats, sample),
+    (Job::TrimUpload, crate::heaps::trim_upload),
 ];
 const N: usize = JOBS.len();
 
@@ -132,7 +137,6 @@ fn start() {
         crate::perf_flags::upload_ahead(),
         crate::perf_flags::copies_placed(),
     );
-    sample_ram();
     let _ = now_ms();
     WORKER.get_or_init(|| match std::thread::Builder::new().name("larp-gpu-ahead".into()).spawn(run) {
         Ok(h) => Some(h.thread().clone()),
@@ -241,6 +245,10 @@ fn run() {
                 later_until[i] = Some(Instant::now() + LATER);
                 rearm(i);
             }
+            Step::RecheckPressure => {
+                later_until[i] = Some(Instant::now() + PRESSURE_INTERVAL);
+                rearm(i);
+            }
             Step::Failed => {
                 failed_until[i] = Some(Instant::now() + BACK_OFF);
                 // Tried again after the back-off, a few times; then only a new ask tries again.
@@ -286,10 +294,14 @@ pub(crate) fn ram_ok() -> bool {
     RAM_OK.load(Relaxed)
 }
 
-/// Samples the RAM state; returns whether it went from not ok to ok.
-fn sample_ram() -> bool {
-    let ok = crate::host::host_ram_ok();
-    !RAM_OK.swap(ok, Relaxed) && ok
+/// Worker only. Refresh the cached retention decision even when the new
+/// heap itself would cross the floor. No pool or queue lock spans the query.
+pub(crate) fn refresh_ram(headroom: u64) -> bool {
+    let (keep, allocate) = crate::host::upload_ram_status(headroom);
+    if !RAM_OK.swap(keep, Relaxed) && keep && headroom == 0 && crate::texevents::arena_waiting() {
+        want(Job::UploadHeap);
+    }
+    allocate
 }
 
 // ---- Counters, said in one line.
@@ -357,48 +369,46 @@ pub(crate) fn count(what: usize) {
     COUNTS[what].fetch_add(1, Relaxed);
 }
 
-/// Figures [`sample`] took: per pool of `crate::texheap`, its heaps and
-/// their MB; the card's use and target in MB; bytes of heaps waiting for
-/// their release; whether a sample was taken.
-static SAMPLED: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
-const POOL_BLOCKS: usize = 0;
-const CARD_USED_MB: usize = 6;
-const CARD_TARGET_MB: usize = 7;
-const PENDING_RELEASE_MB: usize = 8;
-const TAKEN: usize = 9;
+/// Pool statistics for both reports, published together after the entire driver query.
+static POOL_BLOCKS: std::sync::Mutex<Option<crate::texheap::PoolBlocks>> =
+    std::sync::Mutex::new(None);
+
+/// Reporting can skip an unavailable sample without waiting for the worker.
+pub(crate) fn sampled_pool_blocks() -> Option<crate::texheap::PoolBlocks> {
+    *POOL_BLOCKS.try_lock().ok()?
+}
+
+static SAMPLED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+const CARD_USED_MB: usize = 0;
+const CARD_TARGET_MB: usize = 1;
+const PENDING_RELEASE_MB: usize = 2;
 
 /// `Job::Stats`: the figures whose reading takes locks (D3D12 Memory
 /// Allocator's pools, the card's budget), taken here so that the presenting
 /// thread's line only reads them.
 fn sample() -> Step {
-    // RAM found again: an arena waiting for an upload heap the floor held back asks again.
-    if sample_ram() && crate::texevents::arena_waiting() {
-        want(Job::UploadHeap);
-    }
-    // Below the floor: kept empty upload heaps go, one a pass.
-    let trimmed = crate::perf_flags::upload_ahead() && !ram_ok() && crate::heaps::trim_one();
+    refresh_ram(0);
     SAMPLED[PENDING_RELEASE_MB].store(crate::heaps::handed_bytes() >> 20, Relaxed);
-    if let Some(pools) = crate::texheap::pool_blocks() {
-        for (p, [count, bytes]) in pools.iter().enumerate() {
-            SAMPLED[POOL_BLOCKS + 2 * p].store(*count, Relaxed);
-            SAMPLED[POOL_BLOCKS + 2 * p + 1].store(bytes >> 20, Relaxed);
-        }
-    }
+    let pools = crate::texheap::pool_blocks();
+    *POOL_BLOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = pools;
     if let Some(f) = crate::cardmem::figures() {
         SAMPLED[CARD_USED_MB].store(f.used >> 20, Relaxed);
         SAMPLED[CARD_TARGET_MB].store(f.target() >> 20, Relaxed);
     }
-    SAMPLED[TAKEN].store(1, Relaxed);
-    if trimmed { Step::More } else { Step::Done }
+    Step::Done
 }
 
 /// The line of what was made ahead, inline and committed, said by the
 /// presenting thread's line of times between presents (every few seconds).
-/// It reads atomics only, and asks the thread for the next sample.
+/// It reads the published counters and asks the thread for the next sample.
 pub(crate) fn line() {
     want(Job::Stats);
     let c = |i: usize| COUNTS[i].load(Relaxed);
     let s = |i: usize| SAMPLED[i].load(Relaxed);
+    let sample = sampled_pool_blocks();
+    let [[n0, b0], [n1, b1], [n2, b2]] = sample.unwrap_or_default().pools;
     use counter::*;
     let jobs = (0..N)
         .map(|i| {
@@ -419,17 +429,56 @@ pub(crate) fn line() {
          ({}/{}/{} MB){}, made past the target {}, of their own {}; the card's use {} MB of a target of {} MB; RAM {}; \
          jobs (runs/mean/most from ask to done): {jobs}",
         if running() { "running" } else { "none" },
-        c(ARENA_AHEAD), c(ARENA_TAKEN), c(ARENA_SURPLUS), c(ARENA_WAITED), c(ARENA_INLINE), c(OWN_UPLOAD),
-        c(UPLOAD_HEAP_AHEAD), c(UPLOAD_HEAP_INLINE), c(UPLOAD_KEPT), c(UPLOAD_RELEASED), c(UPLOAD_RELEASED_AHEAD),
-        s(PENDING_RELEASE_MB), c(UPLOAD_TRIMMED),
-        c(BO_PLACED), c(BO_COMMITTED), c(BO_FALLBACK), c(BO_LARGE), c(OWNED_PLACED), c(OWNED_COMMITTED),
-        c(COPY_HEAP_PREWARM), c(COPY_HEAP_EARLY), c(COPY_HEAP_UPLOADED_MISS), c(COPY_HEAP_OWNED_MISS),
-        c(COPY_HEAP_INLINE), c(COPY_REFUSED), c(COPY_REFUSED_RETRIES), c(COPY_NO_FIGURES), c(COPY_CANCELLED),
-        c(COPY_HEAP_SURPLUS), c(CARD_COPY),
-        s(POOL_BLOCKS), s(POOL_BLOCKS + 2), s(POOL_BLOCKS + 4), s(POOL_BLOCKS + 1), s(POOL_BLOCKS + 3), s(POOL_BLOCKS + 5),
-        if s(TAKEN) == 0 { " (not sampled yet)" } else { "" },
-        c(TEX_PAST_TARGET), c(TEX_OWN_HEAP), s(CARD_USED_MB), s(CARD_TARGET_MB),
-        if RAM_OK.load(Relaxed) { "above its floor" } else { "below its floor" },
+        c(ARENA_AHEAD),
+        c(ARENA_TAKEN),
+        c(ARENA_SURPLUS),
+        c(ARENA_WAITED),
+        c(ARENA_INLINE),
+        c(OWN_UPLOAD),
+        c(UPLOAD_HEAP_AHEAD),
+        c(UPLOAD_HEAP_INLINE),
+        c(UPLOAD_KEPT),
+        c(UPLOAD_RELEASED),
+        c(UPLOAD_RELEASED_AHEAD),
+        s(PENDING_RELEASE_MB),
+        c(UPLOAD_TRIMMED),
+        c(BO_PLACED),
+        c(BO_COMMITTED),
+        c(BO_FALLBACK),
+        c(BO_LARGE),
+        c(OWNED_PLACED),
+        c(OWNED_COMMITTED),
+        c(COPY_HEAP_PREWARM),
+        c(COPY_HEAP_EARLY),
+        c(COPY_HEAP_UPLOADED_MISS),
+        c(COPY_HEAP_OWNED_MISS),
+        c(COPY_HEAP_INLINE),
+        c(COPY_REFUSED),
+        c(COPY_REFUSED_RETRIES),
+        c(COPY_NO_FIGURES),
+        c(COPY_CANCELLED),
+        c(COPY_HEAP_SURPLUS),
+        c(CARD_COPY),
+        n0,
+        n1,
+        n2,
+        b0 >> 20,
+        b1 >> 20,
+        b2 >> 20,
+        if sample.is_none() {
+            " (pool sample unavailable)"
+        } else {
+            ""
+        },
+        c(TEX_PAST_TARGET),
+        c(TEX_OWN_HEAP),
+        s(CARD_USED_MB),
+        s(CARD_TARGET_MB),
+        if RAM_OK.load(Relaxed) {
+            "above its floor"
+        } else {
+            "below its floor"
+        },
     );
 }
 
@@ -502,6 +551,23 @@ mod tests {
         assert_eq!(
             next_job(&[900; N], 1, &later, &failed, now, 1000),
             Pick::SleepUntil(now + Duration::from_millis(500))
+        );
+    }
+
+    #[test]
+    fn retained_upload_pressure_checks_back_off_for_five_seconds() {
+        let now = Instant::now();
+        let mut asked = [0; N];
+        asked[Job::TrimUpload as usize] = 900;
+        let mut later = [None; N];
+        later[Job::TrimUpload as usize] = at(now, PRESSURE_INTERVAL.as_millis() as u64);
+        assert_eq!(
+            next_job(&asked, 0, &later, &[None; N], now, 1000),
+            Pick::SleepUntil(now + PRESSURE_INTERVAL)
+        );
+        assert_eq!(
+            next_job(&asked, 0, &later, &[None; N], now + PRESSURE_INTERVAL, 6000),
+            Pick::Run(Job::TrimUpload as usize)
         );
     }
 }

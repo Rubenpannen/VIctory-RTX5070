@@ -1212,6 +1212,25 @@ pub(crate) fn host_ram_ok() -> bool {
     host_ram_ok_for(available_physical_ram(), host_ram_floor_mb())
 }
 
+/// From one fresh sample, can we keep empty heaps, and can we allocate another `bytes`?
+/// A speculative upload heap must leave the configured physical RAM floor intact.
+/// A missing reading defers speculation unless the user disabled the floor.
+pub(crate) fn upload_ram_status(bytes: u64) -> (bool, bool) {
+    let available = available_physical_ram();
+    let floor = host_ram_floor_mb();
+    (
+        upload_ram_fits(available, floor, 0),
+        upload_ram_fits(available, floor, bytes),
+    )
+}
+
+fn upload_ram_fits(available: Option<u64>, floor_mb: u64, bytes: u64) -> bool {
+    floor_mb == 0
+        || available
+            .and_then(|free| free.checked_sub(bytes))
+            .is_some_and(|remaining| remaining >> 20 >= floor_mb)
+}
+
 #[cfg(test)]
 mod host_ram_floor_tests {
     use super::*;
@@ -1230,6 +1249,17 @@ mod host_ram_floor_tests {
         assert!(!host_ram_ok_for(Some(147 << 20), 768));
         assert!(host_ram_ok_for(Some(768 << 20), 768));
         assert!(!host_ram_ok_for(Some((768 << 20) - (1 << 20)), 768));
+    }
+
+    #[test]
+    fn speculative_upload_leaves_the_floor_after_the_entire_heap() {
+        let heap = 128 << 20;
+        let threshold = (768 << 20) + heap;
+        assert!(upload_ram_fits(Some(threshold), 768, heap));
+        assert!(!upload_ram_fits(Some(threshold - 1), 768, heap));
+        assert!(!upload_ram_fits(Some(heap - 1), 768, heap));
+        assert!(!upload_ram_fits(None, 768, heap));
+        assert!(upload_ram_fits(None, 0, heap));
     }
 
     #[test]
