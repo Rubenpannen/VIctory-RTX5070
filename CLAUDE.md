@@ -29,7 +29,11 @@ either), and on 2026-12-08 `main` was merged again at the
 owner's word: commit `cb5d7f63daea6511946979887c7ffceb70fa6669`, 11 commits past `e8ab3cf4`,
 fixes in `apps/larp`, `larp-gpu` and `larp-hle` and the taking back of `LARP_HOST_FLOAT`,
 which changed four translator files and `shader_cache.rs` (the shader cache is emptied) and
-no file under `shaders/replace/` or Cargo file. That commit is **the pin** now:
+no file under `shaders/replace/` or Cargo file; and later that day once more: commit
+`06c7b8573e2062678a3f8ee3e463ee9abffc2d48`, 30 commits past `cb5d7f63`, fixes and additions
+in `apps/larp`, `larp-core`, `larp-game`, `larp-gpu`, `larp-hle`, `larp-loader`, `larp-pe` and
+`larp-pipeline`, with no translator file, `shader_cache.rs`, file under `shaders/replace/` or
+Cargo file changed (the shader cache is kept). That commit is **the pin** now:
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
@@ -175,8 +179,9 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   warning too (2026-12-07: 3 min 27 s); the release build has not been made there. Neither
   build was made at `58079994`. At `7c24b49b` the diag build succeeds with no
   warning (2026-12-07: 1 min 28 s, the dependencies already built); the release build has
-  not been made there. At the pin `cb5d7f63` the diag build succeeds with no warning
-  (2026-12-08: 2 min 00 s); the release build has not been made there.
+  not been made there. At `cb5d7f63` the diag build succeeds with no warning
+  (2026-12-08: 2 min 00 s); the release build has not been made there. Neither build was
+  made at the pin `06c7b857`.
 - The build needs the C++ compiler of Visual Studio (`larp-gpu`'s `build.rs` compiles D3D12MA
   through the `cc` crate) and dxc: `apps/larp/build.rs` compiles the replacement shaders of
   `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the

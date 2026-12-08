@@ -187,6 +187,15 @@ lines were; larp's lines were taken. Three new findings in larp's new code were 
 cache's key; larp's own taking back of `LARP_HOST_FLOAT` in that merge changed the translator
 and empties the cache.
 
+The second merge of 2026-12-08 (`06c7b857`, 30 commits of larp's) had two conflicts, both
+where an attribute or a line of ours stood in code larp rewrote, and larp's lines were taken:
+in `apps/larp` `mods.rs` larp put `load_folders` in front of `load_mods`, which keeps its
+nested ifs and its `#[expect(clippy::collapsible_if)]`; in `larp-hle` `gameinput/mouse.rs`
+larp replaced the closure `bound_trigger` in `mnk_pad`, whose two branches we had joined, by
+the function `trigger_for_seat`. One new finding was then settled, in that function: its two
+branches that both give 1.0 are joined with `||`, as in the closure before. Neither file is
+in the shader cache's key, and the merge changed no translator file.
+
 The same merge brought larp's test `sources_holds_every_source_but_the_data_entries_once`
 (`larp-shader` `tests/sources.rs`, larp's `dc8fb7bd8`), which wants every file under `src/` in
 `larp_shader::sources`. Our `emit/image_tests.rs` is left out of that list on purpose (editing
