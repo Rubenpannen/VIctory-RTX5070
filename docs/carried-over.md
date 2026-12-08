@@ -76,12 +76,16 @@ owner's word: the `windows`, `windows-core` and `windows-sys` crates from 0.62.2
 and opus-pure (0.2.6) by a patch release each; `Cargo.lock` follows. The same was done in the
 Darner tree (`62e26cf19` at `before-larp`). larp has the `windows` bump open as its pull request 1257.
 
-The new `windows` crates need six lines of larp's code changed, each doing the same as before:
+The new `windows` crates need seven lines of larp's code changed, each doing the same as before:
 
 - `crates/larp-hle/src/modules/gameinput/playstation.rs`: a `BOOLEAN` is a `u8`, no longer a
   `bool`. The four `HidD_*` results are compared with 0.
 - `crates/larp-hle/src/settings/share.rs`: `HRESULT::from_win32(code)` is gone;
   `WIN32_ERROR(code).to_hresult()` makes the same value.
+- `crates/larp-hle/src/modules/dstorage.rs` (since the merge of larp's `447b9cb1`,
+  2026-12-08): `IncursSeekPenalty` of `DEVICE_SEEK_PENALTY_DESCRIPTOR` is a `BOOLEAN`, so a
+  `u8` here; larp's new code hands it on as a `bool` and did not compile. It is compared
+  with 0.
 
 Left where they were:
 
@@ -202,6 +206,10 @@ The same merge brought larp's test `sources_holds_every_source_but_the_data_entr
 a test of ours must not empty the shader cache), so the test failed. It now knows this fork's
 test files by name (`FORK_TESTS`) and checks that they stay unlisted. The test file is not in
 the shader cache's key.
+
+The merge of larp's `447b9cb1` (2026-12-08, 3 commits of larp's) had no conflict and gave no
+new clippy finding. One line of larp's new code did not compile against our `windows` crates
+and is changed ("Package versions" above, `dstorage.rs`).
 
 ## Held back, with the condition that brings each in
 

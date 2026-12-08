@@ -35,7 +35,15 @@ in `apps/larp`, `larp-core`, `larp-game`, `larp-gpu`, `larp-hle`, `larp-loader`,
 `larp-pipeline`, with no translator file, `shader_cache.rs`, file under `shaders/replace/` or
 Cargo file changed (the shader cache is kept); and once more: commit
 `7e484178ec24da37b356003503a1a73b6405e6aa`, 1 commit past `06c7b857`, a test of `larp-gpu`
-only (`copyback/readbacks/tests.rs`; the shader cache is kept). That commit is **the pin** now:
+only (`copyback/readbacks/tests.rs`; the shader cache is kept). The merge `a078980fb` then
+brought larp's `a832093c05da0d8dd28c70ad0251b0569ab690c3`, 2 commits past `7e484178`
+(`refs/larp/pin` was not moved on this PC for it or the two before it), and later on
+2026-12-08 `main` was merged again at the owner's word: commit
+`447b9cb12d82df989f1f4181709ff635d5ddc605`, 3 commits past `a832093c`, in `larp-gpu`
+(`pipeline/samplers.rs`), `larp-hle` (`dstorage.rs`) and the translator's table of rules by
+hash `emit/by_hash/whole.rs` with a test of it; that table is not in the shader cache's key
+(the cache is kept; a program whose rules changed is translated again), and no file under
+`shaders/replace/` or Cargo file changed. That commit is **the pin** now:
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
@@ -183,7 +191,9 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   warning (2026-12-07: 1 min 28 s, the dependencies already built); the release build has
   not been made there. At `cb5d7f63` the diag build succeeds with no warning
   (2026-12-08: 2 min 00 s); the release build has not been made there. Neither build was
-  made at `06c7b857` or at the pin `7e484178`.
+  made at `06c7b857` or at `7e484178`. At the pin `447b9cb1` the diag build succeeds with
+  no warning (2026-12-08: 1 min 37 s, the dependencies already built); the release build
+  has not been made there.
 - The build needs the C++ compiler of Visual Studio (`larp-gpu`'s `build.rs` compiles D3D12MA
   through the `cc` crate) and dxc: `apps/larp/build.rs` compiles the replacement shaders of
   `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the
