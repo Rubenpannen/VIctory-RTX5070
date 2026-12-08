@@ -6,7 +6,10 @@
 //! [`FLIPPABLE`]). Every
 //! `<seconds>` the next phase begins, at a present: flag number `n` is on in
 //! the phases whose number has bit `n`, so all combinations follow one
-//! another, over and over. Each phase's frame times are logged at its end
+//! another, over and over; every other cycle runs them in reverse order
+//! (each bit flipped), so each flag is on first in half of its pairs and off
+//! first in the other half, and a drift over the run (heat, clocks, caches
+//! warming up) cannot follow one state. Each phase's frame times are logged at its end
 //! (the frames of its first second left out), with the draws a frame and
 //! the process's CPU time a frame. A flag named here does not go by its own
 //! variable any more.
@@ -119,8 +122,13 @@ fn ab_on<A>(asked: Option<A>, start_reporter: impl FnOnce(A) -> bool) -> bool {
 /// The switches that are on now, a bit each.
 static BITS: AtomicU32 = AtomicU32::new(0);
 
-/// Whether `switch` is on now, if it is one of those that flip.
+/// Whether `switch` is on now, if it is one of those that flip. With the
+/// test off (`LARP_AB` unset, or its reporter did not start) every flag
+/// keeps its own variable, and `LARP_AB`'s `OnceLock` is not read.
 pub(crate) fn pick(switch: &str) -> Option<bool> {
+    if !AB_ON.load(Relaxed) {
+        return None;
+    }
     let asked = asked()?;
     let bit = asked.switches.iter().position(|s| s == switch)?;
     Some(BITS.load(Relaxed) >> bit & 1 != 0)
@@ -238,7 +246,7 @@ fn step(
         Some((from, at)) if p.frames.len() > 1 => Some((cpu() - from, now - at)),
         _ => None,
     };
-    let bits = |number: u64| (number % (1 << switches)) as u32;
+    let bits = |number: u64| phase_bits(number, switches);
     let was = bits(p.number);
     BITS.store(bits(number), Relaxed);
     // A move: the next phase gets a vector as large, whose pages are only
@@ -255,6 +263,18 @@ fn step(
     };
     (p.number, p.began, p.draws, p.cpu_from) = (number, now, 0, None);
     Some(ended)
+}
+
+/// The switches on in phase `number`: its place in the cycle, the cycle in
+/// reverse order (each bit flipped) every other time.
+fn phase_bits(number: u64, switches: usize) -> u32 {
+    let all = (1u64 << switches) - 1;
+    let at = number & all;
+    (if number >> switches & 1 == 0 {
+        at
+    } else {
+        all ^ at
+    }) as u32
 }
 
 /// Sums up a phase that ended and logs it; off the present thread.
@@ -317,10 +337,12 @@ fn phases() {
         return;
     };
     static PHASE: Mutex<Option<Phase>> = Mutex::new(None);
-    let now = std::time::Instant::now();
-    let drawn = crate::draw::drawn();
     let ended = {
         let mut phase = PHASE.lock().unwrap_or_else(|e| e.into_inner());
+        // Read under the lock: two presents that overlap still give `step`
+        // times in order, so its `Instant` subtractions cannot go negative.
+        let now = std::time::Instant::now();
+        let drawn = crate::draw::drawn();
         let p = phase.get_or_insert_with(|| Phase {
             started: now,
             number: 0,
@@ -486,6 +508,42 @@ mod tests {
             presented();
         }
         assert_eq!(ASKS.with(std::cell::Cell::get), before);
+    }
+
+    /// Off, a flag read goes by its own variable: `pick` gives nothing and
+    /// does not read `LARP_AB`'s `OnceLock`.
+    #[test]
+    fn off_pick_leaves_flags_to_their_variables() {
+        assert!(!AB_ON.load(Relaxed));
+        let before = ASKS.with(std::cell::Cell::get);
+        for flag in FLIPPABLE {
+            assert_eq!(pick(flag), None);
+        }
+        assert_eq!(ASKS.with(std::cell::Cell::get), before);
+    }
+
+    /// Every combination once a cycle, the cycle reversed every other time.
+    #[test]
+    fn every_other_cycle_runs_in_reverse() {
+        let bits: Vec<u32> = (0..8).map(|n| phase_bits(n, 2)).collect();
+        assert_eq!(bits, [0, 1, 2, 3, 3, 2, 1, 0]);
+        let one: Vec<u32> = (0..6).map(|n| phase_bits(n, 1)).collect();
+        assert_eq!(one, [0, 1, 1, 0, 0, 1]);
+        // Over two cycles each flag is on first in as many pairs as off first.
+        for bit in 0..2 {
+            let (mut on_first, mut off_first) = (0, 0);
+            for n in 0..8u64 {
+                let next = n + (1 << bit);
+                if n >> 2 == next >> 2 && bits[n as usize] ^ bits[next as usize] == 1 << bit {
+                    if bits[n as usize] >> bit & 1 == 1 {
+                        on_first += 1
+                    } else {
+                        off_first += 1
+                    }
+                }
+            }
+            assert_eq!((on_first, off_first), (2, 2), "bit {bit}");
+        }
     }
 
     #[test]

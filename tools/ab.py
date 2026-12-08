@@ -9,6 +9,9 @@ Tee-Object log). A log with no phase in it is an error.
 
 Each phase "bits B" is paired with the phase of the same cycle whose bits differ
 by that flag only (the one next to it, a few seconds away, in the same scene).
+Every other cycle runs in reverse order, so in half of the pairs the flag is on
+first and in the other half off first; each order is also given on its own, so a
+drift over the run (heat, clocks, caches warming up) shows as the two disagreeing.
 For every flag, over the pairs:
   - the median ratio of the frame time with the flag on to the frame time with it
     off (gain in frames a second = 1 / ratio - 1), with a sign test and a 95 %
@@ -17,6 +20,7 @@ For every flag, over the pairs:
 Pairs whose draws a frame differ by more than 15 % (the scene moved) or that hold
 fewer than 5 frames are left out. Pairs whose two sides are equal are ties: they
 are counted apart and left out of the sign test. MIN_DRAWS_A_FRAME keeps the heavy scenes only.
+A phase with no frame time (mean 0.0 ms) is left out.
 
 A state that lasts longer than a phase (caches, residency) can run over into the
 next phase: that brings the two sides closer (the gain is under-stated), it does
@@ -89,15 +93,24 @@ def main():
     rng = random.Random(1)
     for bit in range(max(names) + 1 if names else 0):
         image, cpu = [], []
+        # The ratios with the flag off first (earlier phase) and on first.
+        by_order = {"off first": [], "on first": []}
         for n, p in phases.items():
-            if p["bits"] >> bit & 1 == 0 or p["frames"] < 5 or p["draws"] < least:
+            if p["bits"] >> bit & 1 == 0 or p["frames"] < 5 or p["draws"] < least or p["image"] <= 0:
                 continue
-            q = phases.get(n - (1 << bit))
-            if not q or q["bits"] != p["bits"] ^ (1 << bit) or q["frames"] < 5 or q["draws"] < least:
+            # Off first in a cycle in order, on first in a reversed one.
+            for m in (n - (1 << bit), n + (1 << bit)):
+                q = phases.get(m)
+                if q and q["bits"] == p["bits"] ^ (1 << bit):
+                    break
+            else:
+                continue
+            if q["frames"] < 5 or q["draws"] < least or q["image"] <= 0:
                 continue
             if min(p["draws"], q["draws"]) / max(p["draws"], q["draws"], 1) < 0.85:
                 continue
             image.append(p["image"] / q["image"])
+            by_order["off first" if m < n else "on first"].append(image[-1])
             if p["cpu"] and q["cpu"]:
                 cpu.append(p["cpu"] / q["cpu"])
         name = names.get(bit, str(bit))
@@ -114,6 +127,10 @@ def main():
             % (name, len(image), (1 / median - 1) * 100, (1 / high - 1) * 100, (1 / low - 1) * 100,
                faster, untied, len(image) - untied, sign_test(untied, faster))
         )
+        for order, ratios in by_order.items():
+            if ratios:
+                print("%-28s     %-9s %3d pairs; frames a second %+.1f %%"
+                      % ("", order, len(ratios), (1 / statistics.median(ratios) - 1) * 100))
         if len(cpu) >= 5:
             low, high = interval(cpu, rng)
             lower = sum(1 for x in cpu if x < 1)
