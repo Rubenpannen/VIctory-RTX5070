@@ -94,8 +94,9 @@ pub(crate) struct HostHeap {
     /// read there is a GPU page fault (the console reads stale memory).
     kept: Vec<Mutex<Option<ID3D12Resource>>>,
     /// Where the search for free dynamic slots starts, and which are taken
-    /// (by lists not yet reset).
-    next: Mutex<(u32, Vec<bool>)>,
+    /// (by lists not yet reset); with `LARP_SLOT_BITS` (this fork's), the
+    /// same taken slots as bits, which the search reads ([`SlotBits`]).
+    next: Mutex<(u32, Vec<bool>, Option<SlotBits>)>,
     /// How many dynamic slots are free (changed under `next`'s lock): with
     /// fewer than a taker needs, the search is not made.
     free: std::sync::atomic::AtomicU32,
@@ -549,7 +550,12 @@ impl HostHeap {
             // (A view heap's first dynamic slot is the heap view's for good:
             // `HostHeap::heap_view`; with the loop report its second is
             // the report's, `crate::loopreport`.)
-            next: Mutex::new((0, (0..dynamic).map(|at| at < fixed).collect())),
+            next: {
+                let taken: Vec<bool> = (0..dynamic).map(|at| at < fixed).collect();
+                // LARP_SLOT_BITS (this fork's).
+                let bits = SlotBits::wanted().then(|| SlotBits::from_taken(&taken));
+                Mutex::new((0, taken, bits))
+            },
             free: std::sync::atomic::AtomicU32::new(dynamic.saturating_sub(fixed)),
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
             strides_held: if strides.is_some() && crate::perf_flags::opt_view_mirror() {
@@ -1022,14 +1028,19 @@ impl HostHeap {
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicAsked, 1);
         let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let (next, taken) = &mut *guard;
+        let (next, taken, bits) = &mut *guard;
         let enough = self.free.load(std::sync::atomic::Ordering::Relaxed) >= n
             && n < self.too_long.load(std::sync::atomic::Ordering::Relaxed);
         let n = n as usize;
+        let mut found = None;
+        if let Some(bits) = bits.as_ref().filter(|_| enough) {
+            // LARP_SLOT_BITS (this fork's): the same search, 64 slots a step.
+            found = bits.find(*next as usize, n);
+        } else {
+        // (larp's search, left at its own indentation.)
         // Search from `next` on, then from the start.
         let starts = (*next as usize..self.dynamic as usize).chain(0..*next as usize);
         let mut run = 0;
-        let mut found = None;
         let mut last = usize::MAX;
         for at in starts.take(if enough { self.dynamic as usize } else { 0 }) {
             // A run cannot wrap past the end.
@@ -1042,6 +1053,7 @@ impl HostHeap {
                 found = Some(at + 1 - n);
                 break;
             }
+        }
         }
         let Some(first) = found else {
             if enough {
@@ -1060,6 +1072,9 @@ impl HostHeap {
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicNs, started.elapsed().as_nanos() as u64);
         taken[first..first + n].fill(true);
+        if let Some(bits) = bits {
+            bits.set(first, first + n);
+        }
         self.free.fetch_sub(n as u32, std::sync::atomic::Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         drawstat::free_left(self.free.load(std::sync::atomic::Ordering::Relaxed));
@@ -4295,7 +4310,7 @@ fn null_view_desc() -> D3D12_SHADER_RESOURCE_VIEW_DESC {
 /// resources there, which a later take here would retire from under it.
 /// Only slots that were taken are emptied.
 fn give_back<T>(
-    next: &Mutex<(u32, Vec<bool>)>,
+    next: &Mutex<(u32, Vec<bool>, Option<SlotBits>)>,
     kept: &[Mutex<Option<T>>],
     base: u32,
     dynamic: u32,
@@ -4323,8 +4338,154 @@ fn give_back<T>(
         }
         given(count);
     }
+    // LARP_SLOT_BITS (this fork's): the same slots free in the bits.
+    if let Some(bits) = &mut guard.2 {
+        bits.clear(at as usize, end);
+    }
     drop(guard);
     old
+}
+
+/// `LARP_SLOT_BITS=1` (also `on`, `true`, `yes`): a view heap keeps its taken
+/// dynamic slots also as bits, 64 to a word, and [`HostHeap::dynamic`]
+/// searches those, a word at a time where the slots are all free or all
+/// taken, instead of slot by slot. The search is larp's otherwise: from the
+/// place the last take ended to the end, then from the start up to that
+/// place, a run never across either; it finds the slot larp's would. The
+/// `Vec<bool>` beside it stays what [`give_back`] reads. Off unless set:
+/// speed work of this fork, kept only if it proves itself. (The scan from
+/// MiniXS, github.com/Androtim/MiniXS, `8e223f79`, Androtim, GPL-3.0, where
+/// the bits replace the `Vec<bool>`.)
+struct SlotBits {
+    /// Bit `i % 64` of word `i / 64`: slot `i` is taken. The bits past the
+    /// last slot are set.
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl SlotBits {
+    fn wanted() -> bool {
+        static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var("LARP_SLOT_BITS").is_ok_and(|v| {
+                let v = v.trim();
+                ["1", "on", "true", "yes"]
+                    .iter()
+                    .any(|on| v.eq_ignore_ascii_case(on))
+            })
+        });
+        *ON
+    }
+
+    fn from_taken(taken: &[bool]) -> Self {
+        let mut words = vec![0u64; taken.len().div_ceil(64)];
+        for (at, _) in taken.iter().enumerate().filter(|(_, taken)| **taken) {
+            words[at / 64] |= 1 << (at % 64);
+        }
+        if !taken.len().is_multiple_of(64)
+            && let Some(last) = words.last_mut()
+        {
+            *last |= !0u64 << (taken.len() % 64);
+        }
+        Self {
+            words,
+            len: taken.len(),
+        }
+    }
+
+    /// The bits of slots `first..end` (`end` at most `len`) in each word they
+    /// touch: the word's index and the mask.
+    fn masks(first: usize, end: usize) -> impl Iterator<Item = (usize, u64)> {
+        (first / 64..end.div_ceil(64)).filter(move |_| first < end).map(move |word| {
+            let low = first.max(word * 64) - word * 64;
+            let high = end.min(word * 64 + 64) - word * 64;
+            let mask = if high - low == 64 { !0 } else { ((1u64 << (high - low)) - 1) << low };
+            (word, mask)
+        })
+    }
+
+    fn set(&mut self, first: usize, end: usize) {
+        for (word, mask) in Self::masks(first, end.min(self.len)) {
+            self.words[word] |= mask;
+        }
+    }
+
+    fn clear(&mut self, first: usize, end: usize) {
+        for (word, mask) in Self::masks(first, end.min(self.len)) {
+            self.words[word] &= !mask;
+        }
+    }
+
+    /// The first slot of the first run of `n` free slots from `next` to the
+    /// end, else from the start to `next`.
+    fn find(&self, next: usize, n: usize) -> Option<usize> {
+        let next = next.min(self.len);
+        free_run(&self.words, next, self.len, n).or_else(|| free_run(&self.words, 0, next, n))
+    }
+}
+
+/// The first slot of the first run of `n` free (clear) bits wholly inside
+/// `from..to`. (MiniXS's `scan_free_run`, `8e223f79`.)
+fn free_run(words: &[u64], from: usize, to: usize, n: usize) -> Option<usize> {
+    if n == 0 || to.saturating_sub(from) < n {
+        return None;
+    }
+    let first_word = from / 64;
+    let first_bit = from % 64;
+    let last_word = (to - 1) / 64;
+    let last_bit = (to - 1) % 64;
+    // The free run reaching the end of the word before, and where it starts.
+    let mut run = 0usize;
+    let mut run_start = from;
+    for at in first_word..=last_word {
+        // Slots outside `from..to` count as taken.
+        let mut busy = words[at];
+        if at == first_word {
+            busy |= !(!0u64 << first_bit);
+        }
+        if at == last_word && last_bit < 63 {
+            busy |= !0u64 << (last_bit + 1);
+        }
+        if busy == 0 {
+            if run == 0 {
+                run_start = at * 64;
+            }
+            run += 64;
+            if run >= n {
+                return Some(run_start);
+            }
+            continue;
+        }
+        if busy == !0u64 {
+            run = 0;
+            continue;
+        }
+        let free = !busy;
+        if run > 0 {
+            if run + free.trailing_ones() as usize >= n {
+                return Some(run_start);
+            }
+            run = 0;
+        }
+        let mut pos = 0usize;
+        while pos < 64 {
+            let rest = free >> pos;
+            if rest == 0 {
+                break;
+            }
+            pos += rest.trailing_zeros() as usize;
+            let span = (free >> pos).trailing_ones() as usize;
+            if span >= n {
+                return Some(at * 64 + pos);
+            }
+            if pos + span == 64 {
+                run = span;
+                run_start = at * 64 + pos;
+                break;
+            }
+            pos += span;
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -5221,7 +5382,7 @@ mod tests {
     fn a_released_slot_taken_again_keeps_the_new_takers_resource() {
         use std::sync::{Arc, Barrier};
         const ROUNDS: usize = 20_000;
-        let next = Arc::new(Mutex::new((0u32, vec![true])));
+        let next = Arc::new(Mutex::new((0u32, vec![true], None)));
         let kept: Arc<Vec<Mutex<Option<usize>>>> = Arc::new(vec![Mutex::new(None)]);
         let barrier = Arc::new(Barrier::new(2));
         let releaser = {
@@ -5276,7 +5437,7 @@ mod tests {
     /// the dynamic slots or one that overflows is cut where they end.
     #[test]
     fn give_back_counts_and_empties_only_taken_slots() {
-        let next = Mutex::new((0u32, vec![true, false, true, true]));
+        let next = Mutex::new((0u32, vec![true, false, true, true], None));
         let kept: Vec<Mutex<Option<u32>>> = (0..6).map(|i| Mutex::new(Some(i))).collect();
         let mut count = 0;
         let old = give_back(&next, &kept, 2, 4, 0, 3, |given| count = given);
@@ -5287,6 +5448,96 @@ mod tests {
         assert_eq!((count, old), (1, vec![5]));
         let old = give_back(&next, &kept, 2, 4, 9, 1, |_| panic!("nothing to give back"));
         assert!(old.is_empty());
+    }
+
+    // `SlotBits` of LARP_SLOT_BITS (this fork's).
+
+    /// larp's search in `HostHeap::dynamic`, slot by slot.
+    fn larp_search(taken: &[bool], next: usize, n: usize) -> Option<usize> {
+        let starts = (next..taken.len()).chain(0..next);
+        let mut run = 0;
+        let mut last = usize::MAX;
+        for at in starts {
+            if at != last.wrapping_add(1) {
+                run = 0;
+            }
+            last = at;
+            run = if taken[at] { 0 } else { run + 1 };
+            if run == n {
+                return Some(at + 1 - n);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn slot_bits_find_what_larps_search_finds() {
+        // A fixed xorshift: the same cases every run.
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for case in 0..4000 {
+            let len = 1 + random(300);
+            // Mostly taken, mostly free, or mixed.
+            let share = [5, 50, 95][case % 3];
+            let taken: Vec<bool> = (0..len).map(|_| random(100) < share).collect();
+            let bits = SlotBits::from_taken(&taken);
+            let next = random(len + 1).min(len - 1);
+            let n = 1 + random(if case % 2 == 0 { 8 } else { 130 });
+            assert_eq!(
+                bits.find(next, n),
+                larp_search(&taken, next, n),
+                "len {len} next {next} n {n} taken {taken:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn slot_bits_set_and_clear_follow_the_slots_across_words() {
+        let mut taken = vec![false; 200];
+        let mut bits = SlotBits::from_taken(&taken);
+        for (first, end, set) in [
+            (3, 130, true),
+            (60, 70, false),
+            (0, 1, true),
+            (199, 400, true),
+            (63, 129, false),
+        ] {
+            taken[first..end.min(200)].fill(set);
+            if set {
+                bits.set(first, end);
+            } else {
+                bits.clear(first, end);
+            }
+            assert_eq!(
+                bits.words,
+                SlotBits::from_taken(&taken).words,
+                "after {first}..{end} {set}"
+            );
+        }
+        // The bits past the last slot are set: no run reaches past it.
+        let free = SlotBits::from_taken(&[false; 70]);
+        assert_eq!(free.find(10, 60), Some(10));
+        assert_eq!(free.find(10, 61), None);
+        assert_eq!(free.find(0, 70), Some(0));
+        assert_eq!(free.find(0, 71), None);
+    }
+
+    #[test]
+    fn give_back_frees_the_slots_in_the_bits_too() {
+        let taken = vec![true, false, true, true];
+        let bits = SlotBits::from_taken(&taken);
+        let next = Mutex::new((0u32, taken, Some(bits)));
+        let kept: Vec<Mutex<Option<u32>>> = (0..6).map(|_| Mutex::new(None)).collect();
+        give_back(&next, &kept, 2, 4, 0, 3, |_| {});
+        let guard = next.lock().unwrap();
+        let bits = guard.2.as_ref().unwrap();
+        assert_eq!(bits.words, SlotBits::from_taken(&guard.1).words);
+        assert_eq!(bits.find(0, 3), Some(0));
     }
 
     /// Only a sampler's records are taken for one in a heap of views.
