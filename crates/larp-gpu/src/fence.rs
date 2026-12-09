@@ -111,6 +111,17 @@ pub(crate) fn wake_address(addr: *const c_void) {
     }
 }
 
+/// Settles the submissions sent to the card and not waited for
+/// (`crate::host::late`) before a title thread blocks on a fence's value
+/// outside `SetEventOnCompletion` (`apps/larp` `hooks.rs`, the title's own
+/// fence wait), as [`set_event_on_completion`] does for a null event: the
+/// signal may be behind them (this fork's fix). Not from inside a submission.
+pub fn settle_before_wait() {
+    if crate::host::late() {
+        crate::host::settle_for_fence();
+    }
+}
+
 /// Wait for a value change, or the timeout if address waits are unavailable.
 ///
 /// # Safety

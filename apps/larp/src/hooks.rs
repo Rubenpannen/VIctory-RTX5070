@@ -94,6 +94,18 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
             return;
         }
     }
+    // What the signal may be behind runs now, as before `SetEventOnCompletion`
+    // with a null event blocks (`larp_gpu::fence::settle_before_wait`; this
+    // fork's fix), and the value is looked at again.
+    larp_hle::settle_before_wait();
+    observed = value.load(Ordering::Acquire);
+    if observed == u64::MAX {
+        return fallback();
+    }
+    if fence_reached(observed, expected) {
+        SPIN_HITS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     loop {
         // SAFETY: `addr` is an aligned live fence qword and `observed` is a local u64.
         let woken = unsafe { larp_hle::wait_on_address(addr as *const c_void, (&raw const observed).cast(), 8, 1) };

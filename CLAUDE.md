@@ -213,9 +213,10 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   (2026-12-08: 2 min 00 s); the release build has not been made there. Neither build was
   made at `06c7b857` or at `7e484178`. At `447b9cb1` the diag build succeeds with
   no warning (2026-12-08: 1 min 37 s, the dependencies already built); the release build
-  has not been made there. At the pin `038c34ec` the diag build succeeds with no warning
+  has not been made there. At `038c34ec` the diag build succeeds with no warning
   (2026-12-09: 1 min 34 s, the dependencies already built); the release build has not been
-  made there.
+  made there. At the pin `6e833784` the diag build succeeds with no warning (2026-12-09:
+  1 min 25 s, after both clippy commands); the release build has not been made there.
 - The build needs the C++ compiler of Visual Studio (`larp-gpu`'s `build.rs` compiles D3D12MA
   through the `cc` crate) and dxc: `apps/larp/build.rs` compiles the replacement shaders of
   `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the

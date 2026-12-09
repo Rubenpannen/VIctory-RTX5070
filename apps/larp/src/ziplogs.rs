@@ -338,10 +338,43 @@ pub(crate) fn decode_text(bytes: &[u8]) -> String {
 /// ([`redact`]), to `entries` as `zip_name`; a file that cannot be
 /// read is left out.
 fn add_text_file(entries: &mut Vec<(String, Vec<u8>)>, zip_name: String, path: &Path) {
-    if let Ok(bytes) = fs::read(path) {
+    if let Ok(bytes) = read_tail(path, TEXT_MAX) {
         let clean = redact(&decode_text(&bytes), own_profile());
         entries.push((zip_name, clean.into_bytes()));
     }
+}
+
+/// The most of one text file taken (this fork's fix): its last bytes, where a
+/// run's end is. A diagnostics log of a long run is larger, and the whole of
+/// it read after a crash took gigabytes of memory.
+const TEXT_MAX: u64 = 32 << 20;
+
+/// The file at `path`, or its last `max` bytes after its byte order mark
+/// when it is longer: a UTF-16 file is cut at a whole code unit, so
+/// [`decode_text`] still reads it.
+fn read_tail(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    if len <= max {
+        file.read_to_end(&mut bytes)?;
+        return Ok(bytes);
+    }
+    let mut head = [0u8; 3];
+    file.read_exact(&mut head)?;
+    let mut start = len - max;
+    match head {
+        [0xFF, 0xFE, _] | [0xFE, 0xFF, _] => {
+            bytes.extend_from_slice(&head[..2]);
+            start += start % 2;
+        }
+        [0xEF, 0xBB, 0xBF] => bytes.extend_from_slice(&head),
+        _ => {}
+    }
+    file.seek(SeekFrom::Start(start))?;
+    file.take(max).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Chooses a fresh archive name without replacing an earlier diagnostic bundle.
@@ -568,13 +601,13 @@ const PIPELINE_NOTES: [&str; 3] = ["static-samplers.txt", "quad-pipelines.txt", 
 /// The largest of them taken: they are lists of names, a few hundred KB.
 const PIPELINE_NOTE_MAX: u64 = 8 << 20;
 
-/// The pipelines folders to look in, the one in use first:
-/// `LARP_PIPELINE_CACHE_DIR` (`explicit`), `pipelines` under the cache
-/// larp uses (`cache`), and under the `cache` folder beside larp, which the
-/// launchers name.
-fn pipeline_dirs(explicit: Option<&str>, cache: Option<&Path>, root: &Path) -> Vec<PathBuf> {
+/// The pipelines folders to look in, the one in use first: the one asked
+/// for (`explicit`: `LARP_PIPELINE_CACHE_DIR`, else `pipeline_cache_dir` of
+/// the settings file, as `larp_core::config::pipelines_override` works it
+/// out for a run), `pipelines` under the cache larp uses (`cache`), and
+/// under the `cache` folder beside larp, which the launchers name.
+fn pipeline_dirs(explicit: Option<PathBuf>, cache: Option<&Path>, root: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    let explicit = explicit.map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from);
     for dir in explicit
         .into_iter()
         .chain(cache.map(|c| c.join("pipelines")))
@@ -600,20 +633,28 @@ fn add_pipeline_notes(entries: &mut Vec<(String, Vec<u8>)>, dirs: &[PathBuf]) {
     }
 }
 
-#[expect(clippy::collapsible_if, reason = "larp's nested ifs kept as larp wrote them")]
+/// The newest text files taken from one logs folder (this fork's fix): the
+/// launchers write a log at every start and none is ever removed, so every
+/// one of them read after a crash took gigabytes and could pass a zip's
+/// 4 GiB. With [`TEXT_MAX`] a bundle stays below 1 GiB.
+const LOGS_KEPT: usize = 12;
+
 fn add_logs(entries: &mut Vec<(String, Vec<u8>)>, root: &Path, bin_dir: &Path) {
     for (dir, prefix) in [
         (root.join("logs"), "logs"),
         (bin_dir.join("logs"), "bin/logs"),
     ] {
-        if let Ok(rd) = fs::read_dir(&dir) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.is_file() && is_log_text(&p) {
-                    if let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
-                        add_text_file(entries, format!("{prefix}/{name}"), &p);
-                    }
-                }
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        let mut texts: Vec<(SystemTime, PathBuf)> = rd
+            .flatten()
+            .map(|ent| ent.path())
+            .filter(|p| p.is_file() && is_log_text(p))
+            .map(|p| (fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH), p))
+            .collect();
+        texts.sort_by_key(|t| std::cmp::Reverse(t.0));
+        for (_, p) in texts.into_iter().take(LOGS_KEPT) {
+            if let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                add_text_file(entries, format!("{prefix}/{name}"), &p);
             }
         }
     }
@@ -668,8 +709,13 @@ pub fn run() -> Result<()> {
 
     // 4. the text files beside the compiled pipelines
     let cache = larp_core::Config::load().ok().map(|c| c.cache_dir);
-    let explicit = std::env::var("LARP_PIPELINE_CACHE_DIR").ok();
-    add_pipeline_notes(&mut entries, &pipeline_dirs(explicit.as_deref(), cache.as_deref(), root));
+    // As a run works it out (`run.rs` `pipelines_dir`; this fork's fix).
+    let setting = settings_dir
+        .as_ref()
+        .and_then(|d| larp_hle::settings::layer_value(&d.join("settings.ini"), "pipeline_cache_dir"));
+    let env = std::env::var_os("LARP_PIPELINE_CACHE_DIR");
+    let explicit = larp_core::config::pipelines_override(env.as_deref(), setting.as_deref()).map(|(dir, _)| dir);
+    add_pipeline_notes(&mut entries, &pipeline_dirs(explicit, cache.as_deref(), root));
 
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1119,16 +1165,58 @@ mod contents_tests {
         assert_eq!(names, ["logs/play.log", "logs/stacks.TXT"]);
     }
 
+    /// Of many logs only the newest [`super::LOGS_KEPT`] are taken (this
+    /// fork's).
+    #[test]
+    fn only_the_newest_logs_are_taken() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let root = scratch("newest");
+        let logs = root.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let n = super::LOGS_KEPT + 3;
+        for i in 0..n {
+            let path = logs.join(format!("larp-{i:02}.log"));
+            std::fs::write(&path, "x").unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(1000 + i as u64)).unwrap();
+        }
+        let mut entries = Vec::new();
+        add_logs(&mut entries, &root, &root.join("bin"));
+        std::fs::remove_dir_all(&root).unwrap();
+        let mut names: Vec<_> = entries.into_iter().map(|(name, _)| name).collect();
+        names.sort();
+        let newest: Vec<_> = (n - super::LOGS_KEPT..n).map(|i| format!("logs/larp-{i:02}.log")).collect();
+        assert_eq!(names, newest);
+    }
+
+    /// A file longer than the most taken gives its end, and a UTF-16 one
+    /// keeps its byte order mark and whole code units (this fork's).
+    #[test]
+    fn a_long_file_gives_its_end() {
+        let root = scratch("tail");
+        let plain = root.join("plain.log");
+        std::fs::write(&plain, "abcdefghij").unwrap();
+        assert_eq!(super::read_tail(&plain, 4).unwrap(), b"ghij");
+        assert_eq!(super::read_tail(&plain, 10).unwrap(), b"abcdefghij");
+        let wide = root.join("wide.log");
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend("abcdef".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(&wide, &bytes).unwrap();
+        let tail = super::read_tail(&wide, 5).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(super::decode_text(&tail), "ef");
+    }
+
     /// The folder in use comes first, and one named twice is looked in once.
     #[test]
     fn the_pipelines_folder_in_use_is_looked_in_first() {
         let root = Path::new("root");
         assert_eq!(
-            pipeline_dirs(Some(" elsewhere "), Some(Path::new("cache")), root),
+            pipeline_dirs(Some(PathBuf::from("elsewhere")), Some(Path::new("cache")), root),
             [PathBuf::from("elsewhere"), Path::new("cache").join("pipelines"), root.join("cache").join("pipelines")]
         );
         assert_eq!(
-            pipeline_dirs(Some(""), Some(&root.join("cache")), root),
+            pipeline_dirs(Some(root.join("cache").join("pipelines")), Some(&root.join("cache")), root),
             [root.join("cache").join("pipelines")]
         );
         assert_eq!(pipeline_dirs(None, None, root), [root.join("cache").join("pipelines")]);

@@ -170,7 +170,7 @@ enum Command {
     Config,
     /// Bundle the latest logs and settings into a ZIP. Review it for personal information before sharing.
     ZipLogs,
-    /// Report startup timings from the latest play.log without starting the game.
+    /// Report startup timings from the latest log (logs\*.log) without starting the game.
     StartupReport {
         /// Use a specific log instead of looking in the usual logs folders.
         #[arg(long, value_name = "FILE")]

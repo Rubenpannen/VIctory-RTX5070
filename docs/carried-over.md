@@ -69,6 +69,10 @@ Not from an earlier tree: made here, at the owner's word.
 | `crates/larp-game/src/settings.rs` | The menu's "Frame-rate cap" (`frame_rate`) offers 90 and 120 beside larp's 30, 40 and 60 (owner, 2026-12-07). The value goes into the title's own field as before; `LARP_FRAME_RATE` already took any rate from 1 to 1000. Not seen in play: how the title's game clock behaves above 60 is unknown | no |
 | `crates/larp-core/src/logging.rs` | The log lines carry colour codes only when stderr is a console (owner's report, 2026-12-07). larp's launchers pipe stderr into the log file, where the codes showed as `[2m`, `[32m`, `[0m` around every field. A fix, no switch. Checked with `cargo check -p larp-core` only: no exe built, no log seen | no |
 | `docs/launchers/3-`, `4-` and `5-Play-*.bat` (six files) | The play launchers set `LARP_D3D12_DRED=1` unless the variable is already set (owner, 2026-12-07, after a GPU hang, `0x887A0006`, whose log could not name the command: device-removed data was off). larp's own default stays `0`; `LARP_D3D12_DRED=0` set before a launcher is started turns it off. Not run yet | no |
+| `apps/larp/src/startup_report.rs`, `main.rs` | `larp startup-report` without `--log` takes the newest `*.log` of the `logs` folders it looks in, not only `play.log`: larp's launchers write `larp-<profile>-<time>.log` and nothing writes `play.log` (review of 2026-12-09, after the merge of `6e833784`). A fix, no switch | no |
+| `apps/larp/src/ziplogs.rs` | `zip-logs` takes the newest 12 text files of each logs folder, not all of them, and at most the last 32 MiB of any text file (a UTF-16 one keeps its byte order mark): the launchers keep a log of every run and now zip them all after a crash, which read gigabytes and could pass a zip's 4 GiB. The pipelines folder for the pipeline notes is worked out as a run does (`larp_core::config::pipelines_override`: the variable's quotes stripped, then `pipeline_cache_dir` of the settings file). Same review. A fix, no switch | no |
+| `apps/larp/src/hooks.rs`, `crates/larp-gpu/src/fence.rs`, `crates/larp-hle/src/lib.rs` | larp's detour of the title's fence wait (`LARP_OPT_FENCE_WAIT`) settles the submissions in the air before it blocks, as `SetEventOnCompletion` with a null event does (`fence::settle_before_wait`). Same review. Not done: the detour still ignores the title's `mode` argument, whose values are not known here. Not played | no |
+| `crates/larp-gpu/src/record_stats.rs` | The copy-queue window line's `budget_bytes` is the budget larp keeps to (`Figures::budget`), not the system's own. Same review | no |
 
 ## Package versions
 
@@ -219,7 +223,10 @@ wants every file in one of them. `FORK_TESTS` yields to larp's list: `emit/image
 merge moved `commit_check` from `emit/sites.rs` to `emit/sites/plan.rs` with the `contains` of
 our clippy change already in it (conflict taken as larp's), and added larp's `is_log_text` and
 pipeline notes beside `add_logs` in `apps/larp/src/ziplogs.rs` (conflict: both kept, our
-`#[expect]` stays on `add_logs`).
+`#[expect]` stays on `add_logs`). It gave three new clippy findings, all in larp's new
+`apps/larp/src/header.rs` (`missing_transmute_annotations`, the Wine lookups): an alias `Proc`
+for what `GetProcAddress` gives, beside larp's `Get` and `GetHost`, names the transmutes' source
+type. The file is not in the shader cache's key.
 
 The merge of larp's `447b9cb1` (2026-12-08, 3 commits of larp's) had no conflict and gave no
 new clippy finding. One line of larp's new code did not compile against our `windows` crates

@@ -36,7 +36,7 @@ pub(crate) fn run(log: Option<PathBuf>) -> Result<()> {
             let cwd = std::env::current_dir().context("locating the current folder")?;
             let exe = std::env::current_exe().context("locating larp.exe")?;
             find_log(&cwd, exe.parent().unwrap_or(&cwd)).context(
-                "No logs/play.log found in the current folder, beside the executable or at the package root. Use --log FILE for a custom location.",
+                "No log (logs/*.log) found in the current folder, beside the executable or at the package root. Use --log FILE for a custom location.",
             )?
         }
     };
@@ -55,6 +55,9 @@ pub(crate) fn run(log: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// The newest `*.log` in a `logs` folder of the package root, beside the
+/// executable or of the current folder: `play.log`, or the launchers'
+/// `larp-<profile>-<time>.log` (this fork's fix: they write no `play.log`).
 fn find_log(cwd: &Path, bin: &Path) -> Option<PathBuf> {
     let root = bin
         .file_name()
@@ -64,8 +67,11 @@ fn find_log(cwd: &Path, bin: &Path) -> Option<PathBuf> {
     [root, Some(bin), Some(cwd)]
         .into_iter()
         .flatten()
-        .filter_map(|dir| {
-            let path = dir.join("logs/play.log");
+        .filter_map(|dir| fs::read_dir(dir.join("logs")).ok())
+        .flat_map(|entries| entries.flatten())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("log")))
+        .filter_map(|path| {
             let meta = fs::metadata(&path).ok()?;
             meta.is_file()
                 .then(|| (meta.modified().unwrap_or(UNIX_EPOCH), path))
@@ -494,6 +500,26 @@ mod tests {
         assert_eq!(find_log(&cwd, &bin), Some(package_log.clone()));
         fs::remove_file(package_log).unwrap();
         assert_eq!(find_log(&cwd, &bin), Some(cwd_log));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A launcher's log (`larp-<profile>-<time>.log`, no `play.log`) is
+    /// found, the newest of them; other files in the folder are not taken.
+    #[test]
+    fn finds_a_launchers_log() {
+        let root = std::env::temp_dir().join(format!("larp-startup-report-launcher-{}", std::process::id()));
+        let bin = root.join("package/bin");
+        let logs = root.join("package/logs");
+        fs::create_dir_all(&logs).unwrap();
+        let (older, newer) = (logs.join("larp-seriesx-ps-20261208-100000.log"), logs.join("larp-seriesx-ps-20261209-221500.log"));
+        let other = logs.join("stacks.txt");
+        for (path, seconds) in [(&older, 10), (&newer, 20), (&other, 30)] {
+            fs::write(path, "").unwrap();
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+                .unwrap();
+        }
+        assert_eq!(find_log(&root.join("elsewhere"), &bin), Some(newer));
         fs::remove_dir_all(root).unwrap();
     }
 }

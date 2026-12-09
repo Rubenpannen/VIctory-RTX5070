@@ -58,7 +58,7 @@ pub(crate) fn report(frames: f64, classes: &[u64]) {
         copy_commands,
         copied_bytes,
         used_bytes = ?memory.as_ref().map(|m| m.used),
-        budget_bytes = ?memory.as_ref().map(|m| m.system),
+        budget_bytes = ?memory.as_ref().map(|m| m.budget),
         "copy queue window totals and latest video memory figures"
     );
 }
