@@ -10,7 +10,7 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
@@ -421,6 +421,185 @@ impl Pool {
     }
 }
 
+/// `LARP_XASYNC_TIMER=1` (also `on`, `true`, `yes`): a delayed submission
+/// (`XTaskQueueSubmitDelayedCallback`, `XAsyncSchedule` with a delay) waits on
+/// one timer thread shared by all queues ([`TIMER`]) instead of on an OS
+/// thread started for it alone. Off unless set: speed work of this fork, kept
+/// only if it proves itself. (From MiniXS, github.com/Androtim/MiniXS,
+/// `8e223f79`, Androtim, GPL-3.0; changed here so that the timer thread does
+/// not run the title's code, see [`Timer::deliver`].)
+static XASYNC_TIMER: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("LARP_XASYNC_TIMER").is_ok_and(|v| {
+        let v = v.trim();
+        ["1", "on", "true", "yes"]
+            .iter()
+            .any(|on| v.eq_ignore_ascii_case(on))
+    })
+});
+
+/// A delayed submission waiting on [`TIMER`].
+struct Delayed {
+    queue: Arc<Queue>,
+    port: u32,
+    task: ScheduledTask,
+}
+
+struct TimerState {
+    /// By deadline, then by order of submission.
+    due: BTreeMap<(Instant, u64), Delayed>,
+    next_seq: u64,
+    started: bool,
+}
+
+/// The timer thread behind `LARP_XASYNC_TIMER`, started with the first
+/// delayed submission; it stays for reuse.
+struct Timer {
+    state: Mutex<TimerState>,
+    changed: Condvar,
+}
+
+static TIMER: Timer = Timer {
+    state: Mutex::new(TimerState {
+        due: BTreeMap::new(),
+        next_seq: 0,
+        started: false,
+    }),
+    changed: Condvar::new(),
+};
+
+impl Timer {
+    /// Holds `task` until `deadline`, then delivers it to `port`. Gives the
+    /// task back if the queue was terminated (checked under the timer's lock,
+    /// which [`Timer::cancel`] also takes after the flag is set, so a task
+    /// is either canceled there or refused here) or no timer thread starts.
+    fn schedule(
+        &'static self,
+        deadline: Instant,
+        queue: &Arc<Queue>,
+        port: u32,
+        task: ScheduledTask,
+    ) -> Result<(), ScheduledTask> {
+        let mut state = lock(&self.state);
+        if task.is_canceled() {
+            return Err(task);
+        }
+        if !state.started {
+            let spawned = std::thread::Builder::new()
+                .name("xasync: timer".into())
+                .spawn(move || {
+                    larp_tracy::thread_name("xasync: timer");
+                    super::placement::title_thread();
+                    self.run()
+                });
+            if let Err(e) = spawned {
+                tracing::warn!(error = %e, "xasync: timer thread not started; a thread for this delay");
+                return Err(task);
+            }
+            state.started = true;
+        }
+        let seq = state.next_seq;
+        state.next_seq += 1;
+        let earliest = state
+            .due
+            .first_key_value()
+            .is_none_or(|(&(due, _), _)| deadline < due);
+        state.due.insert(
+            (deadline, seq),
+            Delayed {
+                queue: Arc::clone(queue),
+                port,
+                task,
+            },
+        );
+        drop(state);
+        if earliest {
+            self.changed.notify_one();
+        }
+        Ok(())
+    }
+
+    /// Takes out the waiting tasks of a terminated queue, for the caller to
+    /// run as canceled.
+    fn cancel(&self, accounting: &Arc<QueueAccounting>) -> Vec<ScheduledTask> {
+        let mut state = lock(&self.state);
+        if state.due.is_empty() {
+            return Vec::new();
+        }
+        let (canceled, kept) = std::mem::take(&mut state.due)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(_, delayed)| delayed.task.belongs_to(accounting));
+        state.due = kept.into_iter().collect();
+        drop(state);
+        canceled
+            .into_iter()
+            .map(|(_, delayed)| delayed.task)
+            .collect()
+    }
+
+    fn run(&self) {
+        loop {
+            let delayed = {
+                let mut state = lock(&self.state);
+                loop {
+                    let now = Instant::now();
+                    match state.due.first_key_value().map(|(&(due, _), _)| due) {
+                        Some(due) if due <= now => {
+                            if let Some((_, delayed)) = state.due.pop_first() {
+                                break delayed;
+                            }
+                        }
+                        Some(due) => {
+                            state = self
+                                .changed
+                                .wait_timeout(state, due - now)
+                                .unwrap_or_else(|e| e.into_inner())
+                                .0;
+                        }
+                        None => state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner()),
+                    }
+                }
+            };
+            Self::deliver(delayed);
+        }
+    }
+
+    /// Delivers a task whose time has come. Here only when that just queues
+    /// it (a manual, serialised or thread-pool port, no monitor): the title's
+    /// code (an immediate port's callback, a monitor, a canceled callback)
+    /// runs on a thread of its own, as each delay had, so a callback that
+    /// blocks never holds up the other queues' delays. (MiniXS delivers all
+    /// of them on the timer thread.) A monitor registered between the look
+    /// and the delivery runs here.
+    fn deliver(delayed: Delayed) {
+        let Delayed { queue, port, task } = delayed;
+        let queues_only = !task.is_canceled()
+            && queue.ports[port as usize].mode != Mode::Immediate
+            && lock(&queue.monitors).is_empty();
+        if queues_only {
+            match queue.deliver(port, task) {
+                Ok(()) => {}
+                Err(task) => {
+                    std::thread::spawn(move || {
+                        larp_tracy::thread_name("xasync: delayed delivery");
+                        super::placement::title_thread();
+                        task.run(true);
+                    });
+                }
+            }
+            return;
+        }
+        std::thread::spawn(move || {
+            larp_tracy::thread_name("xasync: delayed delivery");
+            super::placement::title_thread();
+            if task.is_canceled() {
+                task.run(true);
+            } else if let Err(task) = queue.deliver(port, task) {
+                task.run(true);
+            }
+        });
+    }
+}
+
 #[derive(Default)]
 struct TermState {
     terminated: bool,
@@ -466,6 +645,16 @@ impl Queue {
         } else {
             let queue = self.clone();
             let deadline = Instant::now() + Duration::from_millis(delay_ms.into());
+            // LARP_XASYNC_TIMER (this fork's): the shared timer thread, else this
+            // thread of its own.
+            let scheduled = if *XASYNC_TIMER {
+                match TIMER.schedule(deadline, &queue, port, scheduled) {
+                    Ok(()) => return S_OK,
+                    Err(scheduled) => scheduled,
+                }
+            } else {
+                scheduled
+            };
             std::thread::spawn(move || {
                 // (It delivers: the title's monitor callbacks, and an immediate port's task.)
                 super::placement::title_thread();
@@ -504,6 +693,8 @@ impl Queue {
         if uses_pool {
             pending.extend(POOL.drain_for(&self.accounting));
         }
+        // Delays waiting on the timer thread (LARP_XASYNC_TIMER, this fork's).
+        pending.extend(TIMER.cancel(&self.accounting));
         pending
     }
 }
@@ -2323,6 +2514,120 @@ mod tests {
             completer.join().unwrap();
             assert_eq!(hr, terminal, "round {round}: wait=true must never return E_PENDING");
         }
+        XTaskQueueCloseHandle(q);
+    }
+
+    // The timer thread of LARP_XASYNC_TIMER (this fork's). The tests put tasks on
+    // it directly: the switch is read once per process.
+
+    fn on_timer(
+        q: *const Queue,
+        port: u32,
+        delay_ms: u64,
+        context: *mut c_void,
+        callback: Callback,
+    ) {
+        let queue = queue(q).expect("a live queue");
+        let work = queue.accounting.try_acquire_work().expect("an open queue");
+        let task = ScheduledTask {
+            task: Task::new(context, callback),
+            work,
+        };
+        let deadline = Instant::now() + Duration::from_millis(delay_ms);
+        assert!(TIMER.schedule(deadline, &queue, port, task).is_ok());
+    }
+
+    #[test]
+    fn timer_delivers_by_deadline_and_not_before() {
+        static ORDER: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        extern "system" fn cb(ctx: *mut c_void, canceled: bool) {
+            assert!(!canceled);
+            lock(&ORDER).push(ctx as usize);
+        }
+
+        let q = manual_queue();
+        let started = Instant::now();
+        on_timer(q, WORK, 150, std::ptr::without_provenance_mut(2), cb);
+        on_timer(q, WORK, 50, std::ptr::without_provenance_mut(1), cb);
+        assert!(!XTaskQueueDispatch(q, WORK, 0), "nothing is due yet");
+        assert!(XTaskQueueDispatch(q, WORK, 5_000));
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        assert!(XTaskQueueDispatch(q, WORK, 5_000));
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        assert_eq!(*lock(&ORDER), vec![1, 2]);
+        XTaskQueueCloseHandle(q);
+    }
+
+    #[test]
+    fn timer_task_is_canceled_promptly_by_terminate() {
+        static EVENTS: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+        extern "system" fn delayed_cb(_: *mut c_void, canceled: bool) {
+            lock(&EVENTS).push(if canceled {
+                "delayed_canceled"
+            } else {
+                "delayed_ran"
+            });
+        }
+        extern "system" fn term_cb(_: *mut c_void) {
+            lock(&EVENTS).push("terminated");
+        }
+
+        let q = manual_queue();
+        on_timer(q, WORK, 5_000, std::ptr::null_mut(), delayed_cb);
+        let started = Instant::now();
+        assert_eq!(
+            XTaskQueueTerminate(q, true, std::ptr::null_mut(), Some(term_cb)),
+            S_OK
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(*lock(&EVENTS), vec!["delayed_canceled", "terminated"]);
+        XTaskQueueCloseHandle(q);
+    }
+
+    #[test]
+    fn timer_does_not_wait_for_a_blocking_immediate_callback() {
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        static BLOCKED: AtomicBool = AtomicBool::new(false);
+        extern "system" fn blocking(_: *mut c_void, _: bool) {
+            BLOCKED.store(true, Ordering::Release);
+            let until = Instant::now() + Duration::from_secs(10);
+            while !RELEASE.load(Ordering::Acquire) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        extern "system" fn quick(_: *mut c_void, _: bool) {}
+
+        let mut immediate = std::ptr::null();
+        assert_eq!(XTaskQueueCreate(3, 3, &mut immediate), S_OK);
+        let q = manual_queue();
+        on_timer(immediate, WORK, 10, std::ptr::null_mut(), blocking);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !BLOCKED.load(Ordering::Acquire) {
+            assert!(Instant::now() < until, "the immediate callback never ran");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The immediate callback blocks now; a later delay still arrives.
+        on_timer(q, WORK, 10, std::ptr::null_mut(), quick);
+        let started = Instant::now();
+        assert!(
+            XTaskQueueDispatch(q, WORK, 5_000),
+            "the later delay must arrive"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+        RELEASE.store(true, Ordering::Release);
+        assert_eq!(
+            XTaskQueueTerminate(immediate, true, std::ptr::null_mut(), None),
+            S_OK
+        );
+        XTaskQueueCloseHandle(immediate);
         XTaskQueueCloseHandle(q);
     }
 }

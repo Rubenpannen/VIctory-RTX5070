@@ -150,8 +150,8 @@ dumps as the title ships them, and everything else above, stay out.
     (`crates/larp-shader/src/lib.rs`), which `crates/larp-gpu/src/shader_cache.rs` hashes into
     the cache key.
   - If larp already reads a name with another meaning, ours gets a different name.
-  - `SWITCHES.md` does not exist yet: it is made with the first switch of ours and lists our
-    own additions only (larp's are in `docs/environment-variables.md`).
+  - `SWITCHES.md` (made with the first switch of ours, `LARP_XASYNC_TIMER`, 2026-12-09) lists
+    our own additions only (larp's are in `docs/environment-variables.md`).
   - `docs/carried-over.md` gets a line for every change of ours to larp's code: what it fixes,
     and where it came from.
 - **A piece is kept only if it proves itself.** Speed or memory: three runs each way that agree
