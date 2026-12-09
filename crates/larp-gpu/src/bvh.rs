@@ -131,6 +131,13 @@ pub extern "system" fn prebuild(this: usize, inputs: *const u8, stream: *const u
             // console answer to fall back to, so the hook just returns.
             let addr = CONSOLE_PREBUILD.load(Ordering::Acquire);
             if addr == 0 {
+                // The ABI returns no status, so a caller reading `info`
+                // gets a definite answer (zero sizes) instead of whatever
+                // bytes were already in its output.
+                if !info.is_null() {
+                    // SAFETY: the title's out-parameter, 24 bytes it gave for the answer.
+                    unsafe { info.cast::<[u64; 3]>().write_unaligned([0; 3]) };
+                }
                 return;
             }
             // SAFETY: `addr` is the bound import address `now_hooked` stored.
