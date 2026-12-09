@@ -115,14 +115,22 @@ pub(crate) fn structure_view(view: &crate::descriptor::View) -> Option<u64> {
 /// stream, info)`: `info` (result, scratch and update scratch sizes, 24 bytes) is the host's
 /// answer for the D3D12 inputs at `inputs` (`crate::rt`), or without host ray tracing the
 /// DLL's own.
+/// Writes the 24-byte prebuild answer to the title's `info` out-parameter
+/// when it gave one; a null `info` writes nothing. Used for both the host
+/// answer and the zero sizes answered on the unbound path, so a caller
+/// reading `info` always gets a definite answer instead of whatever bytes
+/// were already in its output.
+fn write_info(info: *mut u8, sizes: [u64; 3]) {
+    if !info.is_null() {
+        // SAFETY: the title's out-parameter, 24 bytes it gave for the answer.
+        unsafe { info.cast::<[u64; 3]>().write_unaligned(sizes) };
+    }
+}
+
 pub extern "system" fn prebuild(this: usize, inputs: *const u8, stream: *const u8, info: *mut u8) {
     let _zone = larp_tracy::zone!("ray tracing: the title asks a structure's sizes");
     match crate::rt::prebuild(inputs as u64, stream as u64) {
-        Some(sizes) if !info.is_null() => {
-            // SAFETY: the title's out-parameter, 24 bytes it gave for the answer.
-            unsafe { info.cast::<[u64; 3]>().write_unaligned(sizes) };
-        }
-        Some(_) => {}
+        Some(sizes) => write_info(info, sizes),
         None => {
             // The DLL's function as the title's import was bound (`now_hooked`
             // stores it before placing the hook), called as the title calls
@@ -131,13 +139,9 @@ pub extern "system" fn prebuild(this: usize, inputs: *const u8, stream: *const u
             // console answer to fall back to, so the hook just returns.
             let addr = CONSOLE_PREBUILD.load(Ordering::Acquire);
             if addr == 0 {
-                // The ABI returns no status, so a caller reading `info`
-                // gets a definite answer (zero sizes) instead of whatever
-                // bytes were already in its output.
-                if !info.is_null() {
-                    // SAFETY: the title's out-parameter, 24 bytes it gave for the answer.
-                    unsafe { info.cast::<[u64; 3]>().write_unaligned([0; 3]) };
-                }
+                // The ABI returns no status: answer zero sizes (see
+                // write_info) instead of leaving the caller's bytes.
+                write_info(info, [0; 3]);
                 return;
             }
             // SAFETY: `addr` is the bound import address `now_hooked` stored.
@@ -349,7 +353,7 @@ pub(crate) fn timing_line(by: &[(String, (u64, u64, u64))], frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::packed_indices_len;
+    use super::{packed_indices_len, write_info};
 
     /// A 16-byte block record: `x` and `y` as the loaders read them.
     fn record(x: u32, y: u32) -> [u8; 16] {
@@ -397,6 +401,27 @@ mod tests {
     /// is placed furthest. Before the fix the read-failed maximum sized
     /// ~256 KiB of nothing here; blocks whose records could not be read
     /// still fall back to that maximum.
+    #[test]
+    fn write_info_zeroes_all_three_words_on_the_unbound_path() {
+        // The addr == 0 fallback answers zero sizes: a non-null info buffer
+        // pre-filled with garbage must come back all-zero in every word.
+        let mut buf = [0xFFu8; 24];
+        write_info(buf.as_mut_ptr(), [0; 3]);
+        assert_eq!(buf, [0u8; 24]);
+    }
+
+    #[test]
+    fn write_info_writes_sizes_and_tolerates_null() {
+        let mut buf = [0u8; 24];
+        write_info(buf.as_mut_ptr(), [7, 8, 9]);
+        // SAFETY: buf is a live 24-byte buffer.
+        let words = unsafe { buf.as_ptr().cast::<[u64; 3]>().read_unaligned() };
+        assert_eq!(words, [7, 8, 9]);
+        // Null info (the title gave no out-parameter) writes nothing.
+        write_info(std::ptr::null_mut(), [0; 3]);
+        write_info(std::ptr::null_mut(), [7, 8, 9]);
+    }
+
     #[test]
     fn packed_indices_len_of_an_empty_buffer_places_nothing_furthest() {
         assert_eq!(packed_indices_len(0, 0, &[]), 12 + 256 + 4);
