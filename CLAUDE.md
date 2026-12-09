@@ -52,7 +52,13 @@ flickering objects on NVIDIA (every user-data read of a graphics stage adds a dw
 sets to 0, `USER_ZERO`; whether the host is NVIDIA's is part of the shader cache's and the
 pipeline manifest's keys). It changed six files `larp_shader::sources()` lists and
 `shader_cache.rs` (the shader cache is emptied) and no file under `shaders/replace/` or
-Cargo file. That commit is **the pin** now:
+Cargo file. Later on 2026-12-09 `main` was merged again at the owner's word: commit
+`6e833784677f63b6cc14929ffa0549d13ed94630`, 79 commits past `038c34ec`, fixes and speed work in
+`apps/larp`, `larp-core`, `larp-formats`, `larp-game`, `larp-gpu`, `larp-hle`, `larp-loader`
+and the translator (among them `LARP_HOST_FLOAT` brought back, a CFG simplification pass, and
+the translator's files split into three lists, below), larp's CI, docs and tools. It changed
+translator files and `shader_cache.rs` (the shader cache is emptied) and no file under
+`shaders/replace/` or Cargo file. That commit is **the pin** now:
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
@@ -151,15 +157,20 @@ dumps as the title ships them, and everything else above, stay out.
 - **A piece is kept only if it proves itself.** Speed or memory: three runs each way that agree
   beyond the runs' own spread. Picture: the owner sees it in play. A piece that fails is taken
   out again, not left as a dead switch.
-- **The shader cache is keyed on a hash of the translator's source.** The key
-  (`shader_cache.rs`, `build()`) holds the files `larp_shader::sources()` lists (a list written
-  by hand in `crates/larp-shader/src/lib.rs`; the test file `emit/buffer_tests.rs` is among
-  them), `shader_cache.rs` itself, the package version, the switches of
-  `larp_shader::SWITCHES` and facts of the card. `Cargo.lock` and the toolchain file are not in
-  it. Every change to a listed file empties the cache: say so with each such change, and the
-  shaders and pipelines are made again in the next run.
-  - **Our translator tests go into files that `sources()` does not list**, so that editing a
-    test does not empty the cache.
+- **The shader cache is keyed on a hash of the translator's source.** Since `6e833784` larp
+  puts every file of `larp-shader`'s `src\` in exactly one of three lists written by hand in
+  `crates/larp-shader/src/lib.rs` (its tests `tests/sources.rs` and
+  `tests/sources_completeness.rs` check it): `sources()`, the core, which the key
+  (`shader_cache.rs`, `build()`) holds with `shader_cache.rs` itself, the switches of
+  `larp_shader::SWITCHES` and facts of the card; `scoped_sources()`, which only the key of the
+  programs that reach them takes (`emit::rules_for`); and `aux_sources()`, which no key holds
+  (tests, the validator, the host test runner: `emit/buffer_tests.rs` is there now). The
+  package version, `Cargo.lock` and the toolchain file are not in it. Every change to a file of
+  `sources()` empties the cache, one of `scoped_sources()` the programs that reach it: say so
+  with each such change, and the shaders and pipelines are made again in the next run.
+  - **Our translator tests go into files listed in `aux_sources()`**, so that editing a test
+    does not empty the cache (ours: `emit/image_tests.rs`). Adding a file there changes
+    `lib.rs`, and so the key, once.
   - larp's `.gitattributes` keeps the listed files on LF whatever `core.autocrlf` says (it is
     `true` on this PC). Check after a merge:
     `git ls-files --eol crates/larp-shader/src crates/larp-gpu/src/shader_cache.rs` must say

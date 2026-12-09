@@ -47,7 +47,9 @@ Our changes in larp's own files for these two pieces:
 | `crates/larp-shader/src/emit/lower.rs` | Pieces 1 and 2 | yes |
 | `crates/larp-shader/src/emit/mod.rs` | One `mod` line for `image_tests` | yes |
 | `crates/larp-shader/src/emit/buffer_tests.rs` | The harness can run with further views in its heap (`MoreViews`, `run_cases_more`), and three of its helpers are visible to `image_tests` | yes |
-| `crates/larp-shader/src/emit/image_tests.rs` | New, ours: the tests | no: `crate::sources` does not list it |
+| `crates/larp-shader/src/emit/image_tests.rs` | New, ours: the tests | no: listed in `crate::aux_sources`, which no key holds |
+| `crates/larp-shader/src/lib.rs` | `image_tests.rs` added to `aux_sources` (since the merge of larp's `6e833784`) | yes, once |
+| `crates/larp-shader/src/emit/by_hash.rs` | The test of `aux_sources`' length counts it (6, not 5) | yes, once |
 
 Two planned cases have no test. A size query of an unordered view cannot be built with larp's
 harness (the translation takes that kind from the container's resource list); its code is
@@ -206,6 +208,18 @@ The same merge brought larp's test `sources_holds_every_source_but_the_data_entr
 a test of ours must not empty the shader cache), so the test failed. It now knows this fork's
 test files by name (`FORK_TESTS`) and checks that they stay unlisted. The test file is not in
 the shader cache's key.
+
+The merge of larp's `6e833784` (2026-12-09, 79 commits of larp's) took that back: larp now
+splits the crate's files into three lists, `sources` (every translation's key),
+`scoped_sources` (the key of the programs that reach them) and `aux_sources` (no key: files the
+translation never runs, its tests among them), and its new test `tests/sources_completeness.rs`
+wants every file in one of them. `FORK_TESTS` yields to larp's list: `emit/image_tests.rs` is in
+`aux_sources` (`lib.rs`), the count in larp's test of that list (`by_hash.rs`) is 6, and
+`tests/sources.rs` names it in `AUX`. Editing it still does not empty the shader cache. The same
+merge moved `commit_check` from `emit/sites.rs` to `emit/sites/plan.rs` with the `contains` of
+our clippy change already in it (conflict taken as larp's), and added larp's `is_log_text` and
+pipeline notes beside `add_logs` in `apps/larp/src/ziplogs.rs` (conflict: both kept, our
+`#[expect]` stays on `add_logs`).
 
 The merge of larp's `447b9cb1` (2026-12-08, 3 commits of larp's) had no conflict and gave no
 new clippy finding. One line of larp's new code did not compile against our `windows` crates

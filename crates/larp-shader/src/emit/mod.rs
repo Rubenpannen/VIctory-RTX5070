@@ -102,8 +102,8 @@ mod bitcode;
 #[cfg(test)]
 mod buffer_tests;
 /// Image descriptors read as numbers and image size queries, run on the host
-/// GPU (this fork's tests; `crate::sources` does not list the file, so a change
-/// to them does not empty the shader cache).
+/// GPU (this fork's tests; listed in `crate::aux_sources`, which no key holds,
+/// so a change to them does not empty the shader cache).
 #[cfg(all(test, windows))]
 mod image_tests;
 pub(crate) mod by_hash;
@@ -128,7 +128,7 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
-pub use lower::{host_nvidia, host_uses_wave32, set_host_max_wave, set_host_nvidia};
+pub use lower::{host_float_bits, host_nvidia, host_uses_wave32, set_host_max_wave, set_host_nvidia};
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
