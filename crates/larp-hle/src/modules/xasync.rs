@@ -368,28 +368,68 @@ impl Port {
 /// new one starts whenever more tasks wait than workers idle, so a callback
 /// that blocks on another never starves it. Workers stay for reuse.
 struct Pool {
-    /// Queued tasks and the number of idle workers.
-    state: Mutex<(VecDeque<ScheduledTask>, usize)>,
+    /// Queued tasks, the number of idle workers and, with
+    /// `LARP_XASYNC_SPAWN_COUNT`, of workers started that have not yet taken
+    /// the lock.
+    state: Mutex<(VecDeque<ScheduledTask>, usize, usize)>,
     ready: Condvar,
 }
 
 static POOL: Pool = Pool {
-    state: Mutex::new((VecDeque::new(), 0)),
+    state: Mutex::new((VecDeque::new(), 0, 0)),
     ready: Condvar::new(),
 };
 
+/// `LARP_XASYNC_SPAWN_COUNT=1` (also `on`, `true`, `yes`): the thread pool
+/// counts the workers it started that have not yet come for a task as ready
+/// for one, so a burst of submissions starts one worker per task waiting, not
+/// one per submission while the first ones are still starting (each kept for
+/// good). Off unless set: speed work of this fork, kept only if it proves
+/// itself. (From MiniXS, github.com/Androtim/MiniXS, `8e223f79`, Androtim,
+/// GPL-3.0.)
+static XASYNC_SPAWN_COUNT: LazyLock<bool> = LazyLock::new(|| opt_in("LARP_XASYNC_SPAWN_COUNT"));
+
+/// Whether a switch of this fork's is set to `1`, `on`, `true` or `yes`.
+fn opt_in(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| {
+        let v = v.trim();
+        ["1", "on", "true", "yes"]
+            .iter()
+            .any(|on| v.eq_ignore_ascii_case(on))
+    })
+}
+
+/// Whether the pool starts a worker for `queued` tasks: one waits that no idle
+/// worker, nor with `count_starting` a starting one, will take. A running
+/// worker is never counted, so a callback that blocks on another still gets a
+/// worker for that other.
+fn wants_worker(queued: usize, idle: usize, starting: usize, count_starting: bool) -> bool {
+    queued > idle + if count_starting { starting } else { 0 }
+}
+
 impl Pool {
     fn submit(&'static self, task: ScheduledTask) -> Result<(), ScheduledTask> {
+        self.submit_with(task, *XASYNC_SPAWN_COUNT)
+    }
+
+    fn submit_with(
+        &'static self,
+        task: ScheduledTask,
+        count_starting: bool,
+    ) -> Result<(), ScheduledTask> {
         let mut state = lock(&self.state);
         if task.is_canceled() {
             return Err(task);
         }
         state.0.push_back(task);
-        if state.0.len() > state.1 {
+        if wants_worker(state.0.len(), state.1, state.2, count_starting) {
+            if count_starting {
+                state.2 += 1;
+            }
             std::thread::spawn(move || {
                 larp_tracy::thread_name("xasync: worker");
                 super::placement::title_thread();
-                self.work()
+                self.work(count_starting)
             });
         } else {
             self.ready.notify_one();
@@ -402,8 +442,11 @@ impl Pool {
         drain_queue_tasks(&mut state.0, accounting)
     }
 
-    fn work(&self) {
+    fn work(&self, counted: bool) {
         let mut state = lock(&self.state);
+        if counted {
+            state.2 -= 1;
+        }
         loop {
             while state.0.is_empty() {
                 state.1 += 1;
@@ -428,14 +471,7 @@ impl Pool {
 /// only if it proves itself. (From MiniXS, github.com/Androtim/MiniXS,
 /// `8e223f79`, Androtim, GPL-3.0; changed here so that the timer thread does
 /// not run the title's code, see [`Timer::deliver`].)
-static XASYNC_TIMER: LazyLock<bool> = LazyLock::new(|| {
-    std::env::var("LARP_XASYNC_TIMER").is_ok_and(|v| {
-        let v = v.trim();
-        ["1", "on", "true", "yes"]
-            .iter()
-            .any(|on| v.eq_ignore_ascii_case(on))
-    })
-});
+static XASYNC_TIMER: LazyLock<bool> = LazyLock::new(|| opt_in("LARP_XASYNC_TIMER"));
 
 /// A delayed submission waiting on [`TIMER`].
 struct Delayed {
@@ -2514,6 +2550,109 @@ mod tests {
             completer.join().unwrap();
             assert_eq!(hr, terminal, "round {round}: wait=true must never return E_PENDING");
         }
+        XTaskQueueCloseHandle(q);
+    }
+
+    // The pool's spawn counting of LARP_XASYNC_SPAWN_COUNT (this fork's). The
+    // tests use a pool of their own: the switch is read once per process.
+
+    fn own_pool() -> &'static Pool {
+        Box::leak(Box::new(Pool {
+            state: Mutex::new((VecDeque::new(), 0, 0)),
+            ready: Condvar::new(),
+        }))
+    }
+
+    fn scheduled(q: *const Queue, context: *mut c_void, callback: Callback) -> ScheduledTask {
+        let queue = queue(q).expect("a live queue");
+        ScheduledTask {
+            task: Task::new(context, callback),
+            work: queue.accounting.try_acquire_work().expect("an open queue"),
+        }
+    }
+
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < until, "{what} never happened");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn spawn_counting_counts_starting_workers_only_when_asked() {
+        assert!(wants_worker(1, 0, 0, true));
+        assert!(
+            !wants_worker(3, 0, 3, true),
+            "three starting workers take three tasks"
+        );
+        assert!(wants_worker(4, 0, 3, true));
+        assert!(!wants_worker(2, 1, 1, true));
+        assert!(
+            wants_worker(3, 0, 3, false),
+            "larp's rule counts idle workers only"
+        );
+        assert!(!wants_worker(1, 1, 0, false));
+    }
+
+    #[test]
+    fn spawn_counting_still_runs_a_callback_another_waits_for() {
+        static B_DONE: AtomicBool = AtomicBool::new(false);
+        static A_SAW_B: AtomicUsize = AtomicUsize::new(0);
+        extern "system" fn a(_: *mut c_void, _: bool) {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !B_DONE.load(Ordering::Acquire) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            A_SAW_B.store(
+                1 + usize::from(B_DONE.load(Ordering::Acquire)),
+                Ordering::Release,
+            );
+        }
+        extern "system" fn b(_: *mut c_void, _: bool) {
+            B_DONE.store(true, Ordering::Release);
+        }
+
+        let pool = own_pool();
+        let q = manual_queue();
+        assert!(
+            pool.submit_with(scheduled(q, std::ptr::null_mut(), a), true)
+                .is_ok()
+        );
+        assert!(
+            pool.submit_with(scheduled(q, std::ptr::null_mut(), b), true)
+                .is_ok()
+        );
+        wait_for("callback a", || A_SAW_B.load(Ordering::Acquire) != 0);
+        assert_eq!(
+            A_SAW_B.load(Ordering::Acquire),
+            2,
+            "a waited for b and b ran"
+        );
+        XTaskQueueCloseHandle(q);
+    }
+
+    #[test]
+    fn spawn_counting_runs_a_burst_and_leaves_no_worker_counted_starting() {
+        static RAN: AtomicUsize = AtomicUsize::new(0);
+        extern "system" fn quick(_: *mut c_void, _: bool) {
+            RAN.fetch_add(1, Ordering::AcqRel);
+        }
+
+        let pool = own_pool();
+        let q = manual_queue();
+        for _ in 0..64 {
+            assert!(
+                pool.submit_with(scheduled(q, std::ptr::null_mut(), quick), true)
+                    .is_ok()
+            );
+        }
+        wait_for("the burst", || RAN.load(Ordering::Acquire) == 64);
+        wait_for("the workers going idle", || {
+            let state = lock(&pool.state);
+            state.0.is_empty() && state.2 == 0 && state.1 > 0
+        });
+        assert!(lock(&pool.state).1 <= 64);
         XTaskQueueCloseHandle(q);
     }
 
