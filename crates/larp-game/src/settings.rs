@@ -192,6 +192,21 @@ const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
+/// The title's quality levels that are not offered, named when the title
+/// holds one (its volumetrics quality is Custom on build 1.0.2.1).
+const QUALITY_UNOFFERED: &[Choice] = &[c("custom", 4.0), c("special", 5.0)];
+
+impl Setting {
+    /// A value's name: its choice's text, else, for a quality level, one
+    /// of the title's levels that are not offered.
+    pub fn name_of(&self, v: f64) -> Option<&'static str> {
+        let named = |choices: &'static [Choice]| {
+            choices.iter().find(|c| (c.value - v).abs() < 1e-4).map(|c| c.text)
+        };
+        named(self.choices)
+            .or_else(|| if self.choices == QUALITY { named(QUALITY_UNOFFERED) } else { None })
+    }
+}
 
 const fn field(at: usize, kind: Kind) -> Target {
     Target::Field { at, kind }
@@ -667,5 +682,19 @@ mod renamed_tests {
             let tail = tail.trim_matches('_');
             assert_eq!(s.key, format!("texture_distance_{tail}"), "{}", s.label);
         }
+    }
+
+    #[test]
+    fn a_quality_level_not_offered_has_a_name() {
+        let quality = SETTINGS.iter().find(|s| s.key == "volumetrics_quality").unwrap();
+        assert_eq!(quality.name_of(3.0), Some("ultra"));
+        assert_eq!(quality.name_of(4.0), Some("custom"));
+        assert_eq!(quality.name_of(5.0), Some("special"));
+        assert_eq!(quality.name_of(6.0), None);
+        assert!(quality.choices.iter().all(|c| c.value < 4.0), "custom is offered");
+        // Only quality levels: another option's 4 stays a number.
+        let sync = SETTINGS.iter().find(|s| s.key == "sync_interval").unwrap();
+        assert_eq!(sync.name_of(4.0), Some("4"));
+        assert_eq!(sync.name_of(5.0), None);
     }
 }

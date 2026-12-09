@@ -130,8 +130,8 @@ impl Opt {
 
     /// A number as its choice's text if one has it.
     fn number(&self, v: f64) -> String {
-        if let Some(c) = self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4) {
-            return c.text.to_owned();
+        if let Some(name) = self.def.name_of(v) {
+            return name.to_owned();
         }
         if let Target::OutputSize { .. } = self.def.target {
             let (w, h) = size_of(v);
