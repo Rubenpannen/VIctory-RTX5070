@@ -562,6 +562,24 @@ fn layout_name(layout: u32) -> String {
     if layout == u32::MAX { "UNDEFINED".to_owned() } else { layout.to_string() }
 }
 
+/// `LARP_BARRIER_LEAN=1` (also `on`, `true`, `yes`): a title call's texture
+/// entries of one texture after another look the texture up once
+/// ([`Read::texture`]), and kept global barriers that another of the call
+/// covers are dropped ([`Read::dedup_kept`]). Off unless set: speed work of
+/// this fork, kept only if it proves itself. (From MiniXS,
+/// github.com/Androtim/MiniXS, `cb935e10`, Androtim, GPL-3.0.)
+static BARRIER_LEAN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    std::env::var("LARP_BARRIER_LEAN").is_ok_and(|v| {
+        let v = v.trim();
+        ["1", "on", "true", "yes"]
+            .iter()
+            .any(|on| v.eq_ignore_ascii_case(on))
+    })
+});
+
+/// The most kept global barriers of a call [`Read::dedup_kept`] compares.
+const DEDUP_MOST: usize = 64;
+
 /// What a title call states, read.
 #[derive(Default)]
 pub(crate) struct Read {
@@ -595,6 +613,16 @@ pub(crate) struct Read {
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
+    /// With `LARP_BARRIER_LEAN` (this fork's): the last texture entry's
+    /// title texture, its place in `copies`, whether it is a depth texture
+    /// with unordered access, and its twin; the next entry of the same
+    /// texture takes them from here ([`Read::texture`]).
+    last_texture: Option<(
+        usize,
+        usize,
+        bool,
+        Option<std::sync::Arc<crate::resource::Twin>>,
+    )>,
     /// Diagnostics: what the call's texture entries that name a whole
     /// texture state of its layout, one entry a texture in the title's
     /// order: the resource and the layout its last entry goes to; and the
@@ -620,6 +648,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.says.clear();
     read.twins.clear();
     read.refused = 0;
+    read.last_texture = None;
     #[cfg(feature = "diagnostics")]
     {
         read.told.clear();
@@ -753,24 +782,40 @@ impl Read {
     fn texture(&mut self, r: &TextureRecord) {
         use windows::core::Interface;
         let resource = r.resource as crate::object::This;
-        let Some((copy, twin)) = (!resource.is_null()).then(|| crate::resource::host_side(resource)).flatten() else {
-            self.refused += 1;
-            return;
-        };
-        // A texture of the layer's own (an object at a loaded handle,
-        // `crate::resource::HostTexture::rest`): its uses move it.
-        if copy.rest().is_some() {
-            return;
-        }
-        let depth_unordered = crate::resource::depth_and_unordered(resource);
-        let [before, after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
-        let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {
-            Some(at) => at,
-            None => {
-                self.copies.push(copy.clone());
-                self.copies.len() - 1
+        // LARP_BARRIER_LEAN (this fork's): an entry of the texture the last
+        // one named (a texture's levels and slices, entry by entry) takes
+        // what that one looked up.
+        let last = self
+            .last_texture
+            .as_ref()
+            .filter(|last| last.0 == r.resource);
+        let (at, depth_unordered, twin) = if let Some((_, at, depth_unordered, twin)) = last {
+            (*at, *depth_unordered, twin.clone())
+        } else {
+            let Some((copy, twin)) = (!resource.is_null()).then(|| crate::resource::host_side(resource)).flatten()
+            else {
+                self.refused += 1;
+                return;
+            };
+            // A texture of the layer's own (an object at a loaded handle,
+            // `crate::resource::HostTexture::rest`): its uses move it.
+            if copy.rest().is_some() {
+                return;
             }
+            let depth_unordered = crate::resource::depth_and_unordered(resource);
+            let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {
+                Some(at) => at,
+                None => {
+                    self.copies.push(copy);
+                    self.copies.len() - 1
+                }
+            };
+            if *BARRIER_LEAN {
+                self.last_texture = Some((r.resource, at, depth_unordered, twin.clone()));
+            }
+            (at, depth_unordered, twin)
         };
+        let [before, after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
         if let Some(twin) = twin {
             // The shaders' unordered access is the twin's, a texture the
             // entry does not name: its sync and access also as a global
@@ -788,11 +833,63 @@ impl Read {
             sync: [before.2, after.2],
             access: [before.1, after.1],
             layout: [before.0, after.0],
-            resource: copy.texture.as_raw(),
+            resource: self.copies[at].texture.as_raw(),
             sub: r.sub,
             flags: r.flags,
         });
         self.says.push((at, written_layout(r.layout[1])));
+    }
+
+    /// With `LARP_BARRIER_LEAN` (this fork's): drops each kept global barrier
+    /// that another kept one of the call covers, before and after, in sync
+    /// and in access (a duplicate among them). All go in one `Barrier` call,
+    /// where they order together, so the one covering orders all the other
+    /// does. Covering is read from the bits only (ALL and COMMON cover
+    /// everything; a composite sync such as ALL_SHADING is not taken to
+    /// cover the stages it names): it may keep one that could go, never
+    /// drops one that must stay. Nothing is merged or widened. A call
+    /// keeping more than [`DEDUP_MOST`] is left as it is (the comparison
+    /// is quadratic). (From MiniXS, github.com/Androtim/MiniXS, `cb935e10`,
+    /// Androtim, GPL-3.0.)
+    fn dedup_kept(&mut self) {
+        fn sync_covers(wider: u32, narrower: u32) -> bool {
+            wider & SYNC_ALL != 0 || (narrower & SYNC_ALL == 0 && narrower & !wider == 0)
+        }
+        fn access_covers(wider: u32, narrower: u32) -> bool {
+            narrower == ACCESS_NO_ACCESS
+                || wider == ACCESS_COMMON
+                || (wider != ACCESS_NO_ACCESS
+                    && narrower != ACCESS_COMMON
+                    && narrower & !wider == 0)
+        }
+        fn covers(wider: Global, narrower: Global) -> bool {
+            (0..2).all(|i| {
+                sync_covers(wider.sync[i], narrower.sync[i])
+                    && access_covers(wider.access[i], narrower.access[i])
+            })
+        }
+        if self.kept.len() <= 1 || self.kept.len() > DEDUP_MOST {
+            return;
+        }
+        // Each entry in the title's order: dropped if one kept so far covers
+        // it, else kept in place of those it covers.
+        let mut out = 0;
+        for i in 0..self.kept.len() {
+            let g = self.kept[i];
+            if self.kept[..out].iter().any(|&k| covers(k, g)) {
+                continue;
+            }
+            let mut w = 0;
+            for k in 0..out {
+                if !covers(g, self.kept[k]) {
+                    self.kept[w] = self.kept[k];
+                    w += 1;
+                }
+            }
+            self.kept[w] = g;
+            out = w + 1;
+        }
+        self.kept.truncate(out);
     }
 
     fn keep(&mut self, g: Global) {
@@ -1036,6 +1133,11 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         self::read(count, groups, read);
         read.widen();
         read.host_access();
+        // LARP_BARRIER_LEAN (this fork's): after the two above, on the
+        // barriers as they go to the host.
+        if *BARRIER_LEAN {
+            read.dedup_kept();
+        }
         #[cfg(feature = "diagnostics")]
         list.note_op(|| {
             let recorded = if read.kept.is_empty() && read.textures.is_empty() {
@@ -1076,6 +1178,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         read.textures.clear();
         read.copies.clear();
         read.twins.clear();
+        read.last_texture = None;
         read.orders_indirect
     })
 }
@@ -1624,6 +1727,75 @@ pub(crate) mod stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // `Read::dedup_kept` of LARP_BARRIER_LEAN (this fork's; the cases after
+    // MiniXS's test of it, `cb935e10`).
+
+    const CS_UAV: Global = Global {
+        sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+        access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+    };
+    const CS_UAV_TO_SRV: Global = Global {
+        sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING],
+        access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+    };
+    const CS_ANY: Global = Global {
+        sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+        access: [ACCESS_COMMON, ACCESS_COMMON],
+    };
+
+    fn deduped(kept: &[Global]) -> Vec<Global> {
+        let mut read = Read {
+            kept: kept.to_vec(),
+            ..Read::default()
+        };
+        read.dedup_kept();
+        read.kept
+    }
+
+    #[test]
+    fn dedup_drops_duplicates_and_covered_and_keeps_the_rest_in_order() {
+        assert_eq!(
+            deduped(&[CS_UAV, CS_UAV, CS_UAV_TO_SRV, CS_ANY, CS_UAV]),
+            vec![CS_UAV_TO_SRV, CS_ANY]
+        );
+        assert_eq!(deduped(&[CS_UAV, CS_UAV]), vec![CS_UAV]);
+        assert_eq!(
+            deduped(&[CS_UAV_TO_SRV, CS_UAV]),
+            vec![CS_UAV_TO_SRV, CS_UAV]
+        );
+    }
+
+    #[test]
+    fn dedup_full_covers_everything() {
+        assert_eq!(deduped(&[CS_UAV, CS_UAV_TO_SRV, FULL, CS_ANY]), vec![FULL]);
+    }
+
+    #[test]
+    fn dedup_takes_no_composite_sync_as_covering() {
+        // ALL_SHADING after includes compute shading, but only the bits are
+        // compared: both stay.
+        let all_shading = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+        };
+        assert_eq!(deduped(&[all_shading, CS_UAV]), vec![all_shading, CS_UAV]);
+        // No set of access bits covers COMMON (any access); COMMON covers
+        // them.
+        let uav_srv = Global {
+            sync: CS_ANY.sync,
+            access: [ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE; 2],
+        };
+        assert_eq!(deduped(&[CS_ANY, uav_srv]), vec![CS_ANY]);
+        assert_eq!(deduped(&[uav_srv, CS_ANY]), vec![CS_ANY]);
+    }
+
+    #[test]
+    fn dedup_leaves_a_long_call_alone() {
+        let long = vec![CS_UAV; DEDUP_MOST + 1];
+        assert_eq!(deduped(&long), long);
+        assert_eq!(deduped(&vec![CS_UAV; DEDUP_MOST]), vec![CS_UAV]);
+    }
 
     #[test]
     fn sync_none_is_kept_only_with_no_access() {
