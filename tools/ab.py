@@ -20,7 +20,15 @@ For every flag, over the pairs:
 Pairs whose draws a frame differ by more than 15 % (the scene moved) or that hold
 fewer than 5 frames are left out. Pairs whose two sides are equal are ties: they
 are counted apart and left out of the sign test. MIN_DRAWS_A_FRAME keeps the heavy scenes only.
-A phase with no frame time (mean 0.0 ms) is left out.
+A phase with no frame time (mean 0.0 ms) is left out, and so is a pair whose two
+phases ran for very different times (frames x mean under 75 % of the other side's):
+one of them was cut short or stalled.
+
+A flag's result is "inconclusive" instead of a gain when it has fewer than 6 pairs
+that are not ties (a sign test cannot reach p < 0.05 below that), when all its pairs
+are ties, or when phase numbers are missing from the log (a phase that was not
+logged, or a log cut short). Every pair used is printed with both phases' numbers and
+mean frame times, so the result can be checked by hand.
 
 A state that lasts longer than a phase (caches, residency) can run over into the
 next phase: that brings the two sides closer (the gain is under-stated), it does
@@ -78,69 +86,132 @@ def interval(ratios, rng):
     return boot[125], boot[4874]
 
 
+# Fewest untied pairs a flag needs for a result: below 6 a two-sided sign test
+# cannot reach p < 0.05 even when every pair goes one way.
+MIN_PAIRS = 6
+# Shortest share of the other side's run time a phase of a pair may have.
+MIN_DURATION_SHARE = 0.75
+
+
+def missing(phases):
+    """Phase numbers absent between the first and the last phase logged."""
+    if not phases:
+        return []
+    return [n for n in range(min(phases), max(phases) + 1) if n not in phases]
+
+
+def duration(p):
+    """A phase's run time in ms, from its frames and mean frame time."""
+    return p["frames"] * p["image"]
+
+
+def flag_names(phases):
+    names = {}
+    for p in phases.values():
+        b = p["bits"]
+        if b and b & (b - 1) == 0 and len(p["on"]) == 1:
+            names[b.bit_length() - 1] = p["on"][0]
+    return names
+
+
+def pairs_of(phases, bit, least=0):
+    """The pairs (on phase number, off phase number) for flag `bit`, and how many
+    were left out because their run times differ too much."""
+    found, unbalanced = [], 0
+    for n, p in sorted(phases.items()):
+        if p["bits"] >> bit & 1 == 0 or p["frames"] < 5 or p["draws"] < least or p["image"] <= 0:
+            continue
+        # Off first in a cycle in order, on first in a reversed one.
+        for m in (n - (1 << bit), n + (1 << bit)):
+            q = phases.get(m)
+            if q and q["bits"] == p["bits"] ^ (1 << bit):
+                break
+        else:
+            continue
+        if q["frames"] < 5 or q["draws"] < least or q["image"] <= 0:
+            continue
+        if min(p["draws"], q["draws"]) / max(p["draws"], q["draws"], 1) < 0.85:
+            continue
+        if min(duration(p), duration(q)) / max(duration(p), duration(q)) < MIN_DURATION_SHARE:
+            unbalanced += 1
+            continue
+        found.append((n, m))
+    return found, unbalanced
+
+
+def verdict(ratios, gaps):
+    """None when a gain may be given, else why the result is inconclusive."""
+    untied = sum(1 for x in ratios if x != 1)
+    if gaps:
+        return "phases missing from the log: %s" % ", ".join(map(str, gaps))
+    if ratios and untied == 0:
+        return "all %d pairs are ties" % len(ratios)
+    if untied < MIN_PAIRS:
+        return "%d pairs that are not ties, %d needed" % (untied, MIN_PAIRS)
+    return None
+
+
+def report(phases, least=0, out=print):
+    """Prints each flag's result; gives back {flag name: verdict or None}."""
+    names = flag_names(phases)
+    gaps = missing(phases)
+    out("%d phases; flags: %s" % (len(phases), ", ".join("%d=%s" % kv for kv in sorted(names.items()))))
+    if gaps:
+        out("phases missing from the log: %s" % ", ".join(map(str, gaps)))
+    rng = random.Random(1)
+    results = {}
+    for bit in range(max(names) + 1 if names else 0):
+        name = names.get(bit, str(bit))
+        pairs, unbalanced = pairs_of(phases, bit, least)
+        image = [phases[n]["image"] / phases[m]["image"] for n, m in pairs]
+        # The ratios with the flag off first (earlier phase) and on first.
+        by_order = {"off first": [], "on first": []}
+        for (n, m), ratio in zip(pairs, image):
+            by_order["off first" if m < n else "on first"].append(ratio)
+        cpu = [phases[n]["cpu"] / phases[m]["cpu"] for n, m in pairs if phases[n]["cpu"] and phases[m]["cpu"]]
+        why = verdict(image, gaps) if image else "no usable pair"
+        results[name] = why
+        left = " (%d left out: unequal run times)" % unbalanced if unbalanced else ""
+        if why:
+            out("%-28s %3d pairs; inconclusive: %s%s" % (name, len(image), why, left))
+        else:
+            median = statistics.median(image)
+            low, high = interval(image, rng)
+            faster = sum(1 for x in image if x < 1)
+            untied = sum(1 for x in image if x != 1)
+            out(
+                "%-28s %3d pairs; frames a second %+.1f %% (95 %% interval %+.1f to %+.1f %%); on faster in %d of %d "
+                "(%d ties), sign test p = %.4f%s"
+                % (name, len(image), (1 / median - 1) * 100, (1 / high - 1) * 100, (1 / low - 1) * 100,
+                   faster, untied, len(image) - untied, sign_test(untied, faster), left)
+            )
+            for order, ratios in by_order.items():
+                if ratios:
+                    out("%-28s     %-9s %3d pairs; frames a second %+.1f %%"
+                        % ("", order, len(ratios), (1 / statistics.median(ratios) - 1) * 100))
+            if len(cpu) >= MIN_PAIRS:
+                low, high = interval(cpu, rng)
+                lower = sum(1 for x in cpu if x < 1)
+                untied = sum(1 for x in cpu if x != 1)
+                out(
+                    "%-28s     CPU a frame %+.1f %% (95 %% interval %+.1f to %+.1f %%); on uses less in %d of %d "
+                    "(%d ties), sign test p = %.4f"
+                    % ("", (statistics.median(cpu) - 1) * 100, (low - 1) * 100, (high - 1) * 100,
+                       lower, untied, len(cpu) - untied, sign_test(untied, lower))
+                )
+        # The raw pairs, so the result can be checked by hand.
+        for n, m in pairs:
+            out("%-28s     on phase %d %.2f ms, off phase %d %.2f ms" % ("", n, phases[n]["image"], m, phases[m]["image"]))
+    return results
+
+
 def main():
     path = sys.argv[1]
     least = float(sys.argv[2]) if len(sys.argv) > 2 else 0
     phases = read(path)
     if not phases:
         sys.exit("%s: no A/B test phase found (LARP_AB set? a UTF-16 log needs its byte order mark)" % path)
-    names = {}
-    for p in phases.values():
-        b = p["bits"]
-        if b and b & (b - 1) == 0 and len(p["on"]) == 1:
-            names[b.bit_length() - 1] = p["on"][0]
-    print("%d phases; flags: %s" % (len(phases), ", ".join("%d=%s" % kv for kv in sorted(names.items()))))
-    rng = random.Random(1)
-    for bit in range(max(names) + 1 if names else 0):
-        image, cpu = [], []
-        # The ratios with the flag off first (earlier phase) and on first.
-        by_order = {"off first": [], "on first": []}
-        for n, p in phases.items():
-            if p["bits"] >> bit & 1 == 0 or p["frames"] < 5 or p["draws"] < least or p["image"] <= 0:
-                continue
-            # Off first in a cycle in order, on first in a reversed one.
-            for m in (n - (1 << bit), n + (1 << bit)):
-                q = phases.get(m)
-                if q and q["bits"] == p["bits"] ^ (1 << bit):
-                    break
-            else:
-                continue
-            if q["frames"] < 5 or q["draws"] < least or q["image"] <= 0:
-                continue
-            if min(p["draws"], q["draws"]) / max(p["draws"], q["draws"], 1) < 0.85:
-                continue
-            image.append(p["image"] / q["image"])
-            by_order["off first" if m < n else "on first"].append(image[-1])
-            if p["cpu"] and q["cpu"]:
-                cpu.append(p["cpu"] / q["cpu"])
-        name = names.get(bit, str(bit))
-        if not image:
-            print("%-28s no usable pair" % name)
-            continue
-        median = statistics.median(image)
-        low, high = interval(image, rng)
-        faster = sum(1 for x in image if x < 1)
-        untied = sum(1 for x in image if x != 1)
-        print(
-            "%-28s %3d pairs; frames a second %+.1f %% (95 %% interval %+.1f to %+.1f %%); on faster in %d of %d "
-            "(%d ties), sign test p = %.4f"
-            % (name, len(image), (1 / median - 1) * 100, (1 / high - 1) * 100, (1 / low - 1) * 100,
-               faster, untied, len(image) - untied, sign_test(untied, faster))
-        )
-        for order, ratios in by_order.items():
-            if ratios:
-                print("%-28s     %-9s %3d pairs; frames a second %+.1f %%"
-                      % ("", order, len(ratios), (1 / statistics.median(ratios) - 1) * 100))
-        if len(cpu) >= 5:
-            low, high = interval(cpu, rng)
-            lower = sum(1 for x in cpu if x < 1)
-            untied = sum(1 for x in cpu if x != 1)
-            print(
-                "%-28s     CPU a frame %+.1f %% (95 %% interval %+.1f to %+.1f %%); on uses less in %d of %d "
-                "(%d ties), sign test p = %.4f"
-                % ("", (statistics.median(cpu) - 1) * 100, (low - 1) * 100, (high - 1) * 100,
-                   lower, untied, len(cpu) - untied, sign_test(untied, lower))
-            )
+    report(phases, least)
 
 
 if __name__ == "__main__":
