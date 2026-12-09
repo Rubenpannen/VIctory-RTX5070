@@ -369,9 +369,11 @@ pub(super) mod gpu {
 
     /// One GPU test at a time (several at once on WARP have hung or
     /// crashed the test process in cool_fox's runs).
-    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // (reachable from this fork's `fork_tests`)
+    pub(in crate::emit) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn device(warp: bool) -> Result<Host, String> {
+    // (reachable from this fork's `fork_tests`)
+    pub(in crate::emit) fn device(warp: bool) -> Result<Host, String> {
         let err = |e: windows::core::Error| e.message().to_string();
         // SAFETY: plain D3D12/DXGI calls with valid out pointers.
         unsafe {
@@ -1583,7 +1585,11 @@ pub(super) mod gpu {
     /// table's first view the raw buffer view of bytes 0..256 of a buffer (heap slot 0), the
     /// second that of bytes 256..512 (slot 1); the table's list (t252) names them. The buffer's
     /// 128 dwords after the run.
-    fn run_two_views(host: &Host, shader: &HostShader) -> Result<Vec<u32>, String> {
+    // (reachable from this fork's `fork_tests`)
+    pub(in crate::emit) fn run_two_views(
+        host: &Host,
+        shader: &HostShader,
+    ) -> Result<Vec<u32>, String> {
         let (root, pso) = host.compute_pipeline(shader)?;
         let device = &host.device;
         // SAFETY: D3D12 calls on live objects with valid descriptions; the list's resources
