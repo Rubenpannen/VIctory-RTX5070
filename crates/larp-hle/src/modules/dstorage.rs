@@ -1254,7 +1254,26 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
     // The store: a BCPack request from a file it holds is written from
     // there, through the same destination path as a decode.
     let wanted = store::wanted(request, file_id(request));
-    let stored = wanted.as_ref().and_then(|w| stats::timed(Phase::Store, || w.get()));
+    // LARP_DSTORAGE_HIT_DIRECT (this fork's): a hit for the layer's own
+    // buffer is read straight into it; never the title's memory, whose
+    // writes `into_destination` announces.
+    let direct = store::direct() && !store::check() && matches!(into, Some(Destination::Buffer(_)));
+    let stored = if let Some(w) = wanted.as_ref().filter(|_| direct) {
+        let mut hit = store::Hit::None;
+        let _ = stats::timed(Phase::Store, || {
+            into_destination(request, into, size, |out| {
+                hit = w.get_or_into(out);
+                Ok(0)
+            })
+        });
+        match hit {
+            store::Hit::Into => return Ok(Served::Stored),
+            store::Hit::Stored(stored) => Some(stored),
+            store::Hit::None => None,
+        }
+    } else {
+        wanted.as_ref().and_then(|w| stats::timed(Phase::Store, || w.get()))
+    };
     if let (Some(wanted), Some(stored)) = (&wanted, stored) {
         let bytes = stored.bytes();
         if store::check() {

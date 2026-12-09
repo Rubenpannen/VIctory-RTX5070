@@ -46,6 +46,32 @@ pub(crate) fn check() -> bool {
         && *CHECK.get_or_init(|| std::env::var_os("LARP_DSTORAGE_CACHE_CHECK").is_some_and(|v| v == "1"))
 }
 
+/// `LARP_DSTORAGE_HIT_DIRECT=1` (also `on`, `true`, `yes`): a hit for a
+/// destination in the layer's own memory (a mip handle's transient buffer)
+/// of at least [`DIRECT_MIN`] bytes is read from the data file straight into
+/// the destination and its CRC checked there ([`Wanted::get_or_into`]),
+/// instead of read into this thread's scratch buffer and copied. Off unless
+/// set: speed work of this fork, kept only if it proves itself. (From
+/// MiniXS, github.com/Androtim/MiniXS, `2bf3d24d`, Androtim, GPL-3.0, where it
+/// is on unless `0` and takes hits of any size.)
+pub(crate) fn direct() -> bool {
+    static DIRECT: OnceLock<bool> = OnceLock::new();
+    *DIRECT.get_or_init(|| {
+        std::env::var("LARP_DSTORAGE_HIT_DIRECT").is_ok_and(|v| {
+            let v = v.trim();
+            ["1", "on", "true", "yes"]
+                .iter()
+                .any(|on| v.eq_ignore_ascii_case(on))
+        })
+    })
+}
+
+/// The smallest stored result [`direct`] reads straight into its
+/// destination. The direct read takes two reads of the data file (the
+/// record's head, then its bytes) where the scratch takes one; below this
+/// the copy it saves is taken to cost less than the second read.
+const DIRECT_MIN: usize = 64 << 10;
+
 const MAGIC: &[u8; 16] = b"larp dstorage\0\0\0";
 /// The layout of the two files.
 const FORMAT: u32 = 1;
@@ -667,6 +693,16 @@ impl Drop for Stored {
     }
 }
 
+/// What [`Wanted::get_or_into`] found (this fork's, `LARP_DSTORAGE_HIT_DIRECT`).
+pub(crate) enum Hit {
+    /// The stored result is in the destination.
+    Into,
+    /// The stored result, read as [`Wanted::get`] reads it.
+    Stored(Stored),
+    /// No stored result served.
+    None,
+}
+
 /// Why a stored result was not served: this thread has no handle on the
 /// data file, or the record did not check (dropped from the index).
 enum Unread {
@@ -754,6 +790,98 @@ impl Wanted<'_> {
         } else {
             READER.with(|cell| cell.borrow_mut().return_scratch(std::mem::take(&mut record)));
             Err(Unread::Bad)
+        }
+    }
+
+    /// With [`direct`] (this fork's): the stored result, if there is one,
+    /// read straight into `out` when it is at least [`DIRECT_MIN`] bytes and
+    /// fits ([`Hit::Into`]), else as [`Wanted::get`] reads
+    /// it ([`Hit::Stored`]). Counted as `get` counts: a record that does not
+    /// check is dropped from the index, and `out` may then hold part of it.
+    pub(crate) fn get_or_into(&self, out: &mut [u8]) -> Hit {
+        if STATE.load(Acquire) != READY {
+            UNREADY.fetch_add(1, Relaxed);
+            return Hit::None;
+        }
+        let Some(store) = STORE.get() else {
+            return Hit::None;
+        };
+        self.get_or_into_from(store, out)
+    }
+
+    fn get_or_into_from(&self, store: &Store, out: &mut [u8]) -> Hit {
+        let Some(loc) = store
+            .index
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&self.key)
+            .copied()
+        else {
+            MISSES.fetch_add(1, Relaxed);
+            return Hit::None;
+        };
+        let len = loc.len as usize;
+        if len < DIRECT_MIN || len > out.len() {
+            return self
+                .counted(store, loc, self.read(store, loc))
+                .map_or(Hit::None, Hit::Stored);
+        }
+        let read = self.read_into(store, loc, &mut out[..len]);
+        self.counted(store, loc, read)
+            .map_or(Hit::None, |()| Hit::Into)
+    }
+
+    /// A read of the record at `loc` counted as `get_from` counts it.
+    fn counted<T>(&self, store: &Store, loc: Loc, read: Result<T, Unread>) -> Option<T> {
+        match read {
+            Ok(read) => {
+                HITS.fetch_add(1, Relaxed);
+                HIT_BYTES.fetch_add(u64::from(loc.len), Relaxed);
+                Some(read)
+            }
+            Err(Unread::NoReader) => {
+                UNREADY.fetch_add(1, Relaxed);
+                None
+            }
+            Err(Unread::Bad) => {
+                BAD.fetch_add(1, Relaxed);
+                let mut index = store.index.write().unwrap_or_else(|e| e.into_inner());
+                if index.get(&self.key) == Some(&loc) {
+                    index.remove(&self.key);
+                }
+                None
+            }
+        }
+    }
+
+    /// Reads the record at `loc`: its head into this thread's scratch buffer,
+    /// its bytes into `out` (exactly `loc.len` of them), and checks both
+    /// as [`Wanted::read`] does.
+    fn read_into(&self, store: &Store, loc: Loc, out: &mut [u8]) -> Result<(), Unread> {
+        let start = RECORD_HEAD + loc.path_len as usize;
+        let read = READER.with(|cell| {
+            let mut reader = cell.borrow_mut();
+            let mut head = std::mem::take(&mut reader.scratch);
+            if head.len() < start {
+                head.resize(start, 0);
+            }
+            let read = reader.file_for(&store.data).map(|file| {
+                read_all_at(file, &mut head[..start], loc.offset).is_ok()
+                    && read_all_at(file, out, loc.offset + start as u64).is_ok()
+            });
+            let ok = read.map(|read| {
+                read && head[..4] == RECORD_MAGIC.to_le_bytes()
+                    && head[4..8] == loc.path_len.to_le_bytes()
+                    && head[8..RECORD_HEAD] == self.key.0
+                    && head[RECORD_HEAD..start] == *self.file.path.as_bytes()
+            });
+            reader.return_scratch(head);
+            ok
+        });
+        match read {
+            None => Err(Unread::NoReader),
+            Some(true) if zlib_rs::crc32::crc32(0, out) == loc.crc => Ok(()),
+            Some(_) => Err(Unread::Bad),
         }
     }
 
@@ -1075,6 +1203,87 @@ mod tests {
         assert!(w_a.get_from(&store).is_none());
         assert!(!store.index.read().unwrap().contains_key(&e_a.key));
         assert_eq!(w_b.get_from(&store).expect("b intact").bytes(), b.as_slice());
+    }
+
+    // `Wanted::get_or_into` of LARP_DSTORAGE_HIT_DIRECT (this fork's).
+
+    #[test]
+    fn direct_hit_reads_a_large_result_into_the_destination_and_others_as_get() {
+        let dir = TempDir::new("direct");
+        let store = Store::new(&dir.0, 64 << 20);
+        let mut files = load(&store, &dir.0).expect("load store");
+        let file = fake_file("G:\\data\\direct.rpf");
+        let large: Vec<u8> = (0..DIRECT_MIN + 4097).map(|i| (i * 13 + 7) as u8).collect();
+        let small: Vec<u8> = (0..DIRECT_MIN - 1).map(|i| (i * 5 + 1) as u8).collect();
+        let e_large = make_entry(&file, 0x100, large.clone());
+        let e_small = make_entry(&file, 0x200, small.clone());
+        let mut write_buf = Vec::new();
+        append_entry(&store, &mut files, &e_large, &mut write_buf).expect("write large");
+        append_entry(&store, &mut files, &e_small, &mut write_buf).expect("write small");
+        let w_large = Wanted {
+            key: e_large.key,
+            file: &file,
+        };
+        let w_small = Wanted {
+            key: e_small.key,
+            file: &file,
+        };
+
+        let mut out = vec![0u8; large.len() + 100];
+        match w_large.get_or_into_from(&store, &mut out) {
+            Hit::Into => {}
+            _ => panic!("a large hit goes straight in"),
+        }
+        assert_eq!(&out[..large.len()], large.as_slice());
+        assert!(
+            out[large.len()..].iter().all(|&b| b == 0),
+            "nothing past the result is written"
+        );
+
+        let mut out = vec![0u8; small.len()];
+        match w_small.get_or_into_from(&store, &mut out) {
+            Hit::Stored(stored) => assert_eq!(stored.bytes(), small.as_slice()),
+            _ => panic!("a small hit is read as get reads it"),
+        }
+        let mut out = vec![0u8; large.len() - 1];
+        match w_large.get_or_into_from(&store, &mut out) {
+            Hit::Stored(stored) => assert_eq!(stored.bytes(), large.as_slice()),
+            _ => panic!("a hit that does not fit is read as get reads it"),
+        }
+        let w_none = Wanted {
+            key: fake_key(&file, 0x300, 1),
+            file: &file,
+        };
+        assert!(matches!(
+            w_none.get_or_into_from(&store, &mut out),
+            Hit::None
+        ));
+    }
+
+    #[test]
+    fn direct_hit_refuses_a_corrupt_record_and_drops_it_from_the_index() {
+        let dir = TempDir::new("direct-corrupt");
+        let store = Store::new(&dir.0, 64 << 20);
+        let mut files = load(&store, &dir.0).expect("load store");
+        let file = fake_file("G:\\data\\direct-crc.rpf");
+        let bytes = vec![0x33u8; DIRECT_MIN * 2];
+        let entry = make_entry(&file, 0x10, bytes);
+        let mut write_buf = Vec::new();
+        append_entry(&store, &mut files, &entry, &mut write_buf).expect("write");
+        let loc = store.index.read().unwrap()[&entry.key];
+        let last = loc.offset + loc.record_len() - 1;
+        write_all_at(&files.data, &[0x34], last).expect("corrupt the last byte");
+
+        let wanted = Wanted {
+            key: entry.key,
+            file: &file,
+        };
+        let mut out = vec![0u8; DIRECT_MIN * 2];
+        assert!(matches!(
+            wanted.get_or_into_from(&store, &mut out),
+            Hit::None
+        ));
+        assert!(!store.index.read().unwrap().contains_key(&entry.key));
     }
 
     #[test]
