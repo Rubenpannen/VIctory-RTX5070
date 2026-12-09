@@ -2286,15 +2286,12 @@ pub(crate) static PREPARING: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
 ];
 
-/// Makes what `counter` gained since it read `before` count as `wall`: a
-/// run on several threads counts the time it took, not the threads' sum,
-/// whether that sum came out above the time taken or below it.
-/// In one update, so a swap to 0 by the frame line in between leaves the
-/// wall time added to what is there and never wraps the counter.
-fn count_as_wall(counter: &std::sync::atomic::AtomicU64, before: u64, wall: u64) {
-    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
-        Some(if now >= before { before.saturating_add(wall) } else { now.saturating_add(wall) })
-    });
+/// Adds a wide flush's wall time to `counter`. The flush's jobs sum their
+/// own nanoseconds in a per-flush counter (`Batch::flush`), never in this
+/// one, so an overlapping flush's increments and a frame-line swap to 0 in
+/// between are left alone: the flush adds exactly `wall`, once.
+fn count_wide_wall(counter: &std::sync::atomic::AtomicU64, wall: u64) {
+    counter.fetch_add(wall, Ordering::Relaxed);
 }
 
 /// Host buffers made since the start, as (count, bytes): in the upload heap
@@ -13822,12 +13819,17 @@ impl Batch {
         if let Some(moved) = self.refreshes.get(at) {
             self.index.insert(std::sync::Arc::as_ptr(&moved.shadow) as usize, at);
         }
-        Self::update(gathered);
+        PREPARING[0].fetch_add(Self::update(gathered), Ordering::Relaxed);
     }
 
-    /// Brings what was gathered for a copy up to date, timed.
-    fn update(gathered: Gathered) {
+    /// Brings what was gathered for a copy up to date, timed. Returns the
+    /// nanoseconds it took, for the caller to count: a wide flush sums its
+    /// jobs' times in a counter of its own and counts its wall time
+    /// instead (see [`count_wide_wall`]), so this never writes
+    /// `PREPARING[0]` itself. The bytes copied still go in `PREPARING[1]`.
+    fn update(gathered: Gathered) -> u64 {
         let Gathered { shadow, from, to, .. } = &gathered;
+        let mut took_ns = 0u64;
         // (Plain refreshes there were: `from` is their lowest address.)
         if from <= to {
             // Why it asks (`crate::askwhy`).
@@ -13848,7 +13850,7 @@ impl Batch {
             }
             #[cfg(feature = "diagnostics")]
             crate::copystat::range(*from, to - from, us, 0);
-            PREPARING[0].fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+            took_ns += took.as_nanos() as u64;
             PREPARING[1].fetch_add(copied as u64, Ordering::Relaxed);
         }
         if !gathered.exact.is_empty() {
@@ -13865,9 +13867,10 @@ impl Batch {
                 let high = gathered.exact.iter().map(|r| r.1).max().unwrap_or(0);
                 crate::askwhy::end(shadow, low, high, &gathered.exact_members, crate::askwhy::Unit::Exact);
             }
-            PREPARING[0].fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+            took_ns += took.as_nanos() as u64;
             PREPARING[1].fetch_add(copied as u64, Ordering::Relaxed);
         }
+        took_ns
     }
 
     /// Before a step that writes title memory: pending refreshes are done
@@ -13903,20 +13906,25 @@ impl Batch {
             // writes that copy and reads title memory, nothing of another's.
             // The time counted is the time it took, not the threads' sum.
             let started = std::time::Instant::now();
-            let before = PREPARING[0].load(Ordering::Relaxed);
             // Diagnostics ([`WIDE_REFRESH`]): each job's time, the longest,
-            // and the submitting thread's own share.
+            // and the submitting thread's own share. `summed` is this
+            // flush's own sum of its jobs' nanoseconds, kept out of
+            // `PREPARING[0]`: only the wall time is added there, once (see
+            // [`count_wide_wall`]), so overlapping flushes cannot rewrite
+            // each other's increments.
             let me = std::thread::current().id();
             let times = std::sync::Arc::new([const { std::sync::atomic::AtomicU64::new(0) }; 3]);
+            let summed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             let n = self.refreshes.len() as u64;
             let jobs: Vec<Box<dyn FnOnce() + Send>> = self
                 .refreshes
                 .drain(..)
                 .map(|gathered| {
                     let times = times.clone();
+                    let summed = summed.clone();
                     Box::new(move || {
                         let at = std::time::Instant::now();
-                        Self::update(gathered);
+                        summed.fetch_add(Self::update(gathered), Ordering::Relaxed);
                         let us = at.elapsed().as_micros() as u64;
                         times[0].fetch_add(us, Ordering::Relaxed);
                         times[1].fetch_max(us, Ordering::Relaxed);
@@ -13934,10 +13942,10 @@ impl Batch {
             {
                 WIDE_REFRESH[i].fetch_add(v, Ordering::Relaxed);
             }
-            count_as_wall(&PREPARING[0], before, started.elapsed().as_nanos() as u64);
+            count_wide_wall(&PREPARING[0], started.elapsed().as_nanos() as u64);
         } else {
             for gathered in self.refreshes.drain(..) {
-                Self::update(gathered);
+                PREPARING[0].fetch_add(Self::update(gathered), Ordering::Relaxed);
             }
         }
         if ahead {
@@ -15301,42 +15309,49 @@ mod headline_tests {
 
 #[cfg(test)]
 mod preparing_tests {
-    use super::count_as_wall;
+    use super::count_wide_wall;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Barrier};
 
+    /// Two wide flushes overlap, and the frame line swaps the counter to
+    /// 0 between their jobs finishing and their wall times being counted.
+    /// Each flush sums its jobs in a counter of its own and adds only its
+    /// wall time, once: the first flush's jobs sum above its wall time
+    /// (900 ns over 250 ns), the second's below (40 ns under 120 ns), and
+    /// neither sum, nor the other's wall time, is lost or rewritten.
+    /// This is the interleaving a snapshot-and-replace of the global
+    /// counter got wrong: both flushes read the same `before`, so the
+    /// second replaced the first's wall time instead of adding to it.
     #[test]
-    fn a_wide_refresh_whose_jobs_sum_below_its_wall_time_counts_the_wall_time() {
-        // Jobs that each took less than the clock's unit, or ran beside
-        // each other with the start and join around them: their sum is
-        // below the run's time. It was left at the sum, so the frame line
-        // read 0.0 ms of copies with hundreds of copies a submission.
-        let counter = AtomicU64::new(1_000);
-        let before = counter.load(Ordering::Relaxed);
-        counter.fetch_add(40, Ordering::Relaxed);
-        count_as_wall(&counter, before, 250);
-        assert_eq!(counter.load(Ordering::Relaxed), 1_250);
-    }
-
-    #[test]
-    fn a_wide_refresh_whose_jobs_sum_above_its_wall_time_counts_the_wall_time() {
-        let counter = AtomicU64::new(1_000);
-        let before = counter.load(Ordering::Relaxed);
-        counter.fetch_add(900, Ordering::Relaxed);
-        count_as_wall(&counter, before, 250);
-        assert_eq!(counter.load(Ordering::Relaxed), 1_250);
-    }
-
-    #[test]
-    fn a_counter_the_frame_line_took_meanwhile_does_not_wrap() {
-        // The frame line swaps the counter to 0 on the presenting thread;
-        // a run that read `before` ahead of that adds its wall time to what
-        // is there and never subtracts past 0.
-        let counter = AtomicU64::new(1_000);
-        let before = counter.load(Ordering::Relaxed);
-        counter.swap(0, Ordering::Relaxed);
-        counter.fetch_add(40, Ordering::Relaxed);
-        count_as_wall(&counter, before, 250);
-        assert_eq!(counter.load(Ordering::Relaxed), 290);
+    fn overlapping_wide_flushes_each_add_only_their_wall_time() {
+        let counter = Arc::new(AtomicU64::new(1_000));
+        // Two barriers: `jobs_done` releases the swap once both flushes
+        // have summed their jobs, `swapped` releases the wall times once
+        // the frame line has taken its snapshot.
+        let jobs_done = Arc::new(Barrier::new(3));
+        let swapped = Arc::new(Barrier::new(3));
+        let flush = |summed_ns: u64, wall: u64| {
+            let counter = counter.clone();
+            let jobs_done = jobs_done.clone();
+            let swapped = swapped.clone();
+            std::thread::spawn(move || {
+                let summed = AtomicU64::new(0);
+                summed.fetch_add(summed_ns, Ordering::Relaxed);
+                assert_eq!(summed.load(Ordering::Relaxed), summed_ns);
+                jobs_done.wait();
+                swapped.wait();
+                count_wide_wall(&counter, wall);
+            })
+        };
+        let a = flush(900, 250);
+        let b = flush(40, 120);
+        jobs_done.wait();
+        // The frame line: takes the pre-swap interval (1,000) in full.
+        assert_eq!(counter.swap(0, Ordering::Relaxed), 1_000);
+        swapped.wait();
+        a.join().unwrap();
+        b.join().unwrap();
+        assert_eq!(counter.load(Ordering::Relaxed), 250 + 120);
     }
 }
 
