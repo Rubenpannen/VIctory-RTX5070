@@ -46,10 +46,11 @@ Our changes in larp's own files for these two pieces:
 |---|---|---|
 | `crates/larp-shader/src/emit/lower.rs` | Pieces 1 and 2 | yes |
 | `crates/larp-shader/src/emit/mod.rs` | One `mod` line for `image_tests` | yes |
-| `crates/larp-shader/src/emit/buffer_tests.rs` | The harness can run with further views in its heap (`MoreViews`, `run_cases_more`), and three of its helpers are visible to `image_tests` | yes |
+| `crates/larp-shader/src/emit/buffer_tests.rs` | The harness can run with further views in its heap (`MoreViews`, `run_cases_more`), and three of its helpers are visible to `image_tests` | no: in `aux_sources` since the merge of larp's `6e833784` |
 | `crates/larp-shader/src/emit/image_tests.rs` | New, ours: the tests | no: listed in `crate::aux_sources`, which no key holds |
 | `crates/larp-shader/src/lib.rs` | `image_tests.rs` added to `aux_sources` (since the merge of larp's `6e833784`) | yes, once |
 | `crates/larp-shader/src/emit/by_hash.rs` | The test of `aux_sources`' length counts it (6, not 5) | yes, once |
+| `crates/larp-shader/tests/sources.rs` | Its `AUX` list names `emit/image_tests.rs` | no |
 
 Two planned cases have no test. A size query of an unordered view cannot be built with larp's
 harness (the translation takes that kind from the container's resource list); its code is
@@ -110,128 +111,33 @@ settled by taking larp's lines and raising the versions again.
 
 ## Clippy
 
-On 2026-12-06, at the owner's word, the 108 warnings that
-`cargo clippy --workspace --all-targets` gave in larp's own code (with and without
-`--all-features`; larp does not run clippy) were dealt with, in 54 of larp's files. Both
-commands now pass with `-- -D warnings`. Nothing is meant to behave differently.
+larp does not run clippy. Since 2026-12-06 (owner's word) both
+`cargo clippy --workspace --all-targets --locked -- -D warnings` and the same with
+`--all-features` pass here; the clean-up touched 54 of larp's files and is meant to change no
+behaviour. What a merge of larp needs to know:
 
-- 37 were rewritten by clippy itself (`cargo clippy --fix`): `x % n == 0` written as
-  `is_multiple_of` (11), and casts, borrows, returns and the like that did nothing.
-- 20 nested `if`s that clippy had joined are larp's own lines again since 2026-12-07, under
-  `#[allow(clippy::collapsible_if)]` at their 18 functions: the joined form left the bodies
-  indented as before and the brace on the condition's line, 20 places a merge of larp could
-  conflict in for nothing.
-- One of clippy's own rewrites changed what the code does and is taken back (2026-12-07,
-  found in a review): the `return` it removed from `count` in `larp-gpu` `rt.rs` is needed in
-  builds with `diagnostics`, where a program of the table would otherwise be counted among
-  the declared ones too. It stands under `#[allow(clippy::needless_return)]`.
-- 19 were rewritten by hand, each to the same effect: six `sort_by` with the operands swapped
-  into `sort_by_key` with `Reverse`; four hexadecimal literals regrouped; two divisions guarded
-  by a test for 0 into `checked_div`; a map looked up and then inserted into, into its entry
-  (`larp-gpu` `texevents.rs`; clippy's own two fixes collided there); two transmutes given
-  their types (`apps/larp` `host_name.rs`); an `if` with two equal arms joined
-  (`gameinput/mouse.rs`); and five single lines. A twentieth, `ask_generator` in `larp-gpu`
-  `dlssfg.rs`, is larp's `match` again since 2026-12-07 under an `#[allow(...)]`:
-  `unwrap_or_default` let a number outside 1 to 4 through, which the `match` turns into 0.
-- 31 are left as the code was, under an `#[allow(...)]` at the item, because the fix would
-  change larp's design and not only a line: functions of eight to ten arguments (11), the
-  five places in four exported `dlss.rs` functions that read through a pointer argument, test
-  modules that are not last in their file (3), `drop` of a value that is a guard only with
-  the `tracy` feature (3), a large `Err` type (2), `Rc<Arc<_>>` (2), `Vec<Box<_>>`, an enum
-  variant named after its enum, a negated float comparison that also has to catch a value
-  that is no number, a transmute inside a macro whose target type differs at each use, and a
-  struct field kept only for what dropping it does.
-
-Six of the files are among the sources the shader cache's key holds (the translator's
-`emit/lower.rs`, `made.rs`, `mod.rs`, `shader.rs` and `sites.rs`, and `larp-gpu`'s
-`shader_cache.rs`), so the shader cache is emptied. Every later merge of larp can conflict in these 54 files; a conflict is settled
-by taking larp's lines and running clippy again.
-
-The merge of larp's `main` on 2026-12-07 was settled that way. Three conflicts (`apps/larp`
-`host_name.rs`, `larp-gpu` `finals.rs` and `host.rs`) took larp's lines. larp had renamed the
-struct field to `_renamed` itself, so its allow is gone. Six new findings in larp's new code
-were then settled: `can_coalesce_span` (nine arguments, `heapfeed.rs`) and a test module that is
-not last in `gameinput.rs` under an allow; `or_default()` in `draw.rs`; `runs` for `&runs[..]`
-in `host.rs`; byte strings for three slices of byte characters in tests (`gameinput.rs`,
-`settings/menu.rs`); and the PlayStation reader's `pads()` (`gameinput/playstation.rs`), which
-larp's own change to `pads_into` left used only by an ignored pad test, compiled only for
-tests together with its re-export. None of these files is in the shader cache's key.
-
-The second merge of that day (`54c5a3de`) had three conflicts. In `apps/larp` `ziplogs.rs` larp
-rewrote the block our clippy line was in; larp's lines were taken and its nested `if` joined
-again. In
-`gameinput/playstation.rs` larp moved `pads()` into the pad tests itself, so our `cfg(test)`
-fix gave way to larp's. In `Cargo.toml` larp's new `mimalloc` (0.1.52, the newest, as is its
-`libmimalloc-sys` 0.1.49) was added beside our raised `opus-pure`. One new clippy finding in
-larp's new code was settled: a `return` that did nothing in the test helper `alone`
-(`larp-gpu` `host.rs`).
-
-The third merge of that day (`58079994`, two commits of larp's in `larp-gpu` only) had no
-conflict.
-
-The fourth merge of that day (`7c24b49b`, 11 commits of larp's) had no conflict either. Ten of
-its 22 files are among the 54 of the clean-up; larp's changes and ours lay in different lines of
-each. Both clippy commands gave no new finding.
-
-After the merge commit `543890bae` one new finding in larp's new code was settled: the test
-`patch_rewrites_load_within_reach` (`larp-loader` `tls.rs`) writes the first thunk's address
-as `thunks + 0 * THUNK_SIZE`, which clippy refuses as always zero. larp's line stays, under
-`#[allow(clippy::erasing_op)]` at the test. The file is not in the shader cache's key.
-
-After the merge commit `9ceba31d5` one new finding in larp's new code was settled (found in a
-review, 2026-12-07): `side` in `larp-gpu` `barriers.rs` has an `if` whose first two arms both
-give `SYNC_ALL`, which clippy refuses as identical blocks. larp's lines stay, under
-`#[allow(clippy::if_same_then_else)]` at the function. In the same change the
-`collapsible_if` allows became `#[expect(clippy::collapsible_if, reason = "...")]`, so that
-clippy says when larp has joined an `if` itself and ours can go: it said so at once for
-`sanitize_text` in `apps/larp` `ziplogs.rs`, which larp had rewritten, and the attribute
-there is removed (17 functions carry one now). The allow at `count` in `rt.rs` stays an
-allow, with its reason at the line: its lint fires only without `diagnostics`. None of
-these files is in the shader cache's key.
-
-The merge of 2026-12-08 (`cb5d7f63`, 11 commits of larp's) had one conflict: in `larp-gpu`
-`copyback/readbacks.rs` larp rewrote `closing` and `check`, where two of our `is_multiple_of`
-lines were; larp's lines were taken. Three new findings in larp's new code were then settled:
-`seq % 2 != 0` written as `!seq.is_multiple_of(2)` in `compare_seqlocked` (the same file); a
-`let` that was only returned in the test helper `test_readback` (`readbacks/tests.rs`); and a
-`clone()` of a `Copy` hash in `apps/larp` `run.rs`. None of these files is in the shader
-cache's key; larp's own taking back of `LARP_HOST_FLOAT` in that merge changed the translator
-and empties the cache.
-
-The second merge of 2026-12-08 (`06c7b857`, 30 commits of larp's) had two conflicts, both
-where an attribute or a line of ours stood in code larp rewrote, and larp's lines were taken:
-in `apps/larp` `mods.rs` larp put `load_folders` in front of `load_mods`, which keeps its
-nested ifs and its `#[expect(clippy::collapsible_if)]`; in `larp-hle` `gameinput/mouse.rs`
-larp replaced the closure `bound_trigger` in `mnk_pad`, whose two branches we had joined, by
-the function `trigger_for_seat`. One new finding was then settled, in that function: its two
-branches that both give 1.0 are joined with `||`, as in the closure before. Neither file is
-in the shader cache's key, and the merge changed no translator file.
-
-The same merge brought larp's test `sources_holds_every_source_but_the_data_entries_once`
-(`larp-shader` `tests/sources.rs`, larp's `dc8fb7bd8`), which wants every file under `src/` in
-`larp_shader::sources`. Our `emit/image_tests.rs` is left out of that list on purpose (editing
-a test of ours must not empty the shader cache), so the test failed. It now knows this fork's
-test files by name (`FORK_TESTS`) and checks that they stay unlisted. The test file is not in
-the shader cache's key.
-
-The merge of larp's `6e833784` (2026-12-09, 79 commits of larp's) took that back: larp now
-splits the crate's files into three lists, `sources` (every translation's key),
-`scoped_sources` (the key of the programs that reach them) and `aux_sources` (no key: files the
-translation never runs, its tests among them), and its new test `tests/sources_completeness.rs`
-wants every file in one of them. `FORK_TESTS` yields to larp's list: `emit/image_tests.rs` is in
-`aux_sources` (`lib.rs`), the count in larp's test of that list (`by_hash.rs`) is 6, and
-`tests/sources.rs` names it in `AUX`. Editing it still does not empty the shader cache. The same
-merge moved `commit_check` from `emit/sites.rs` to `emit/sites/plan.rs` with the `contains` of
-our clippy change already in it (conflict taken as larp's), and added larp's `is_log_text` and
-pipeline notes beside `add_logs` in `apps/larp/src/ziplogs.rs` (conflict: both kept, our
-`#[expect]` stays on `add_logs`). It gave three new clippy findings, all in larp's new
-`apps/larp/src/header.rs` (`missing_transmute_annotations`, the Wine lookups): an alias `Proc`
-for what `GetProcAddress` gives, beside larp's `Get` and `GetHost`, names the transmutes' source
-type. The file is not in the shader cache's key.
-
-The merge of larp's `447b9cb1` (2026-12-08, 3 commits of larp's) had no conflict and gave no
-new clippy finding. One line of larp's new code did not compile against our `windows` crates
-and is changed ("Package versions" above, `dstorage.rs`).
+- **A conflict in one of those files is settled by taking larp's lines and running both clippy
+  commands again.** A new finding in larp's code gets the smallest change, or an
+  `#[allow(...)]` at the item where the fix would change larp's design. What each merge did is
+  in its commit message.
+- Most of the changes are one-line rewrites: `is_multiple_of` for `x % n == 0`, casts, borrows
+  and returns that did nothing, `sort_by_key` with `Reverse`, `checked_div`, an `entry` in
+  `larp-gpu` `texevents.rs`, transmutes given their types (`apps/larp` `host_name.rs`; in
+  `header.rs` through an alias `Proc` beside larp's `Get` and `GetHost`).
+- Nested `if`s stay as larp wrote them, under
+  `#[expect(clippy::collapsible_if, reason = "...")]` at their functions: `expect` makes clippy
+  say when larp has joined one itself, and the attribute then goes.
+- Two `allow`s keep larp's code because clippy's fix was wrong: `count` in `larp-gpu` `rt.rs`
+  (`needless_return`: the `return` is needed with `diagnostics`, and the lint fires only
+  without it) and `ask_generator` in `larp-gpu` `dlssfg.rs` (its `match` turns a number outside
+  1 to 4 into 0, which `unwrap_or_default` would let through).
+- The other `allow`s stand where a fix would change larp's design: functions of eight or more
+  arguments, the pointer-reading exported functions of `dlss.rs`, test modules that are not last
+  in their file, `drop` of a guard that is one only with `tracy`, large `Err` types,
+  `Rc<Arc<_>>`, `Vec<Box<_>>`, an enum variant named after its enum, a negated float comparison
+  that must also catch NaN, a transmute in a macro, a field kept for its drop, `erasing_op` in
+  the test `patch_rewrites_load_within_reach` (`larp-loader` `tls.rs`) and `if_same_then_else`
+  in `side` (`larp-gpu` `barriers.rs`).
 
 ## Held back, with the condition that brings each in
 
