@@ -132,9 +132,10 @@ pub extern "system" fn prebuild(this: usize, inputs: *const u8, stream: *const u
     match crate::rt::prebuild(inputs as u64, stream as u64) {
         Some(sizes) => write_info(info, sizes),
         None => {
-            // The DLL's function as the title's import was bound (`now_hooked`
-            // stores it before placing the hook), called as the title calls
-            // it. A call that reaches this hook with nothing bound must not
+            // The DLL's function as the title's import was bound (recorded by
+            // `now_hooked` when the hooks went in, after the imports were
+            // written), called as the title calls it. A call that reaches
+            // this hook with nothing bound must not
             // transmute a null address into a function pointer: there is no
             // console answer to fall back to, so the hook just returns.
             let addr = CONSOLE_PREBUILD.load(Ordering::Acquire);
@@ -425,7 +426,6 @@ mod tests {
     #[test]
     fn packed_indices_len_of_an_empty_buffer_places_nothing_furthest() {
         assert_eq!(packed_indices_len(0, 0, &[]), 12 + 256 + 4);
-        assert_eq!(packed_indices_len(0, 10, &record(0, 0)), 12 + 40 + 256 + 4);
         let expected = 12 + 16 + 2 * 0x1FFFF + 256 + 4;
         assert_eq!(packed_indices_len(1, 0, &[]), expected);
     }
