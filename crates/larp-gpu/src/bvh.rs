@@ -72,8 +72,9 @@ pub(crate) fn packed_indices(ib: u64) -> u64 {
 
 /// The header and block-record arithmetic of [`packed_indices`], pure: the
 /// length of a packed index buffer with header dwords `d0`, `d1` and its
-/// block records read (empty where there are none or they could not be
-/// read, in which case the furthest placement is the format's maximum).
+/// block records read (empty where they could not be read, in which case —
+/// with blocks present — the furthest placement is the format's maximum;
+/// with no blocks there are no records and nothing is placed furthest).
 fn packed_indices_len(d0: u32, d1: u32, records: &[u8]) -> u64 {
     let blocks = u64::from(d0 & 0x1FFFF);
     let triangles = 12 + 16 * blocks;
@@ -84,7 +85,7 @@ fn packed_indices_len(d0: u32, d1: u32, records: &[u8]) -> u64 {
         let y = u32::from_le_bytes([r[4], r[5], r[6], r[7]]);
         furthest = furthest.max(u64::from(((x << 2) & 0x1_0000) | (y & 0xFFFF)));
     }
-    if records.is_empty() {
+    if records.is_empty() && blocks > 0 {
         furthest = 0x1FFFF;
     }
     indices + 2 * furthest + 256 + 4
@@ -123,10 +124,18 @@ pub extern "system" fn prebuild(this: usize, inputs: *const u8, stream: *const u
         }
         Some(_) => {}
         None => {
-            // SAFETY: the DLL's function as the title's import was bound (set before any call
-            // reaches this hook), called as the title calls it.
+            // The DLL's function as the title's import was bound (`now_hooked`
+            // stores it before placing the hook), called as the title calls
+            // it. A call that reaches this hook with nothing bound must not
+            // transmute a null address into a function pointer: there is no
+            // console answer to fall back to, so the hook just returns.
+            let addr = CONSOLE_PREBUILD.load(Ordering::Acquire);
+            if addr == 0 {
+                return;
+            }
+            // SAFETY: `addr` is the bound import address `now_hooked` stored.
             let console: extern "system" fn(usize, *const u8, *const u8, *mut u8) =
-                unsafe { std::mem::transmute(CONSOLE_PREBUILD.load(Ordering::Acquire)) };
+                unsafe { std::mem::transmute(addr) };
             console(this, inputs, stream, info);
         }
     }
@@ -375,5 +384,17 @@ mod tests {
         let expected = 12 + 16 * u64::from(blocks) + 4 * u64::from(d1) + 2 * 0xFFFF + 256 + 4;
         assert_eq!(expected, 251342);
         assert_eq!(packed_indices_len(blocks, d1, &records), expected);
+    }
+
+    /// An empty buffer (`blocks == 0`): no records exist to read, so nothing
+    /// is placed furthest. Before the fix the read-failed maximum sized
+    /// ~256 KiB of nothing here; blocks whose records could not be read
+    /// still fall back to that maximum.
+    #[test]
+    fn packed_indices_len_of_an_empty_buffer_places_nothing_furthest() {
+        assert_eq!(packed_indices_len(0, 0, &[]), 12 + 256 + 4);
+        assert_eq!(packed_indices_len(0, 10, &record(0, 0)), 12 + 40 + 256 + 4);
+        let expected = 12 + 16 + 2 * 0x1FFFF + 256 + 4;
+        assert_eq!(packed_indices_len(1, 0, &[]), expected);
     }
 }
