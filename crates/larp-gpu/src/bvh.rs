@@ -135,9 +135,11 @@ pub extern "system" fn prebuild(this: usize, inputs: *const u8, stream: *const u
             // The DLL's function as the title's import was bound (recorded by
             // `now_hooked` when the hooks went in, after the imports were
             // written), called as the title calls it. A call that reaches
-            // this hook with nothing bound must not
-            // transmute a null address into a function pointer: there is no
-            // console answer to fall back to, so the hook just returns.
+            // this hook with nothing bound — only possible in the window
+            // between detour placement and `now_hooked`, or after a partial
+            // install — must not transmute a null address into a function
+            // pointer: there is no console answer to fall back to, so the
+            // hook just returns (with zero sizes written, above).
             let addr = CONSOLE_PREBUILD.load(Ordering::Acquire);
             if addr == 0 {
                 // The ABI returns no status: answer zero sizes (see
@@ -409,6 +411,18 @@ mod tests {
         let mut buf = [0xFFu8; 24];
         write_info(buf.as_mut_ptr(), [0; 3]);
         assert_eq!(buf, [0u8; 24]);
+    }
+
+    #[test]
+    fn prebuild_with_nothing_bound_zeroes_info() {
+        // No host ray tracing in the test environment, so rt::prebuild
+        // answers None and nothing was ever bound (CONSOLE_PREBUILD is 0):
+        // the hook must zero the caller's 24-byte out-parameter instead of
+        // transmuting a null address, and accept a null out-parameter.
+        let mut buf = [0xAAu8; 24];
+        super::prebuild(0, std::ptr::null(), std::ptr::null(), buf.as_mut_ptr());
+        assert_eq!(buf, [0u8; 24]);
+        super::prebuild(0, std::ptr::null(), std::ptr::null(), std::ptr::null_mut());
     }
 
     #[test]
