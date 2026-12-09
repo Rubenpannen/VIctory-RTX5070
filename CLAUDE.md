@@ -43,7 +43,16 @@ brought larp's `a832093c05da0d8dd28c70ad0251b0569ab690c3`, 2 commits past `7e484
 (`pipeline/samplers.rs`), `larp-hle` (`dstorage.rs`) and the translator's table of rules by
 hash `emit/by_hash/whole.rs` with a test of it; that table is not in the shader cache's key
 (the cache is kept; a program whose rules changed is translated again), and no file under
-`shaders/replace/` or Cargo file changed. That commit is **the pin** now:
+`shaders/replace/` or Cargo file changed. On 2026-12-09 `main` was merged again at the
+owner's word: commit `038c34ec15f6b2d7be508ca55ac2107bce38ffdd`, 3 commits past `447b9cb1`:
+in `larp-gpu` descriptor stage tables swept incrementally outside the submit lock
+(`descriptor/stage.rs`, `host.rs`, `draw.rs`), in `larp-hle` the Classic PC aircraft throttle
+on W and S (`gameinput/mouse.rs`, `vehicle.rs`), and in the translator a fix for black and
+flickering objects on NVIDIA (every user-data read of a graphics stage adds a dword the host
+sets to 0, `USER_ZERO`; whether the host is NVIDIA's is part of the shader cache's and the
+pipeline manifest's keys). It changed six files `larp_shader::sources()` lists and
+`shader_cache.rs` (the shader cache is emptied) and no file under `shaders/replace/` or
+Cargo file. That commit is **the pin** now:
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
@@ -191,9 +200,11 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   warning (2026-12-07: 1 min 28 s, the dependencies already built); the release build has
   not been made there. At `cb5d7f63` the diag build succeeds with no warning
   (2026-12-08: 2 min 00 s); the release build has not been made there. Neither build was
-  made at `06c7b857` or at `7e484178`. At the pin `447b9cb1` the diag build succeeds with
+  made at `06c7b857` or at `7e484178`. At `447b9cb1` the diag build succeeds with
   no warning (2026-12-08: 1 min 37 s, the dependencies already built); the release build
-  has not been made there.
+  has not been made there. At the pin `038c34ec` the diag build succeeds with no warning
+  (2026-12-09: 1 min 34 s, the dependencies already built); the release build has not been
+  made there.
 - The build needs the C++ compiler of Visual Studio (`larp-gpu`'s `build.rs` compiles D3D12MA
   through the `cc` crate) and dxc: `apps/larp/build.rs` compiles the replacement shaders of
   `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the
