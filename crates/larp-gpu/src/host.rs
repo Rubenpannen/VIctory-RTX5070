@@ -2286,10 +2286,11 @@ pub(crate) static PREPARING: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
 ];
 
-/// Adds a wide flush's wall time to `counter`. The flush's jobs sum their
-/// own nanoseconds in a per-flush counter (`Batch::flush`), never in this
-/// one, so an overlapping flush's increments and a frame-line swap to 0 in
-/// between are left alone: the flush adds exactly `wall`, once.
+/// Adds a wide flush's wall time to `counter`. A wide flush's jobs do not
+/// write this counter at all (their own nanoseconds go nowhere; only the
+/// flush's wall time counts), so an overlapping flush's increments and a
+/// frame-line swap to 0 in between are left alone: the flush adds
+/// exactly `wall`, once.
 fn count_wide_wall(counter: &std::sync::atomic::AtomicU64, wall: u64) {
     counter.fetch_add(wall, Ordering::Relaxed);
 }
@@ -13823,10 +13824,10 @@ impl Batch {
     }
 
     /// Brings what was gathered for a copy up to date, timed. Returns the
-    /// nanoseconds it took, for the caller to count: a wide flush sums its
-    /// jobs' times in a counter of its own and counts its wall time
-    /// instead (see [`count_wide_wall`]), so this never writes
-    /// `PREPARING[0]` itself. The bytes copied still go in `PREPARING[1]`.
+    /// nanoseconds it took, for the caller to count: the small flush adds
+    /// them, a wide flush discards them and counts its wall time instead
+    /// (see [`count_wide_wall`]), so this never writes `PREPARING[0]`
+    /// itself. The bytes copied still go in `PREPARING[1]`.
     fn update(gathered: Gathered) -> u64 {
         let Gathered { shadow, from, to, .. } = &gathered;
         let mut took_ns = 0u64;
@@ -13907,24 +13908,22 @@ impl Batch {
             // The time counted is the time it took, not the threads' sum.
             let started = std::time::Instant::now();
             // Diagnostics ([`WIDE_REFRESH`]): each job's time, the longest,
-            // and the submitting thread's own share. `summed` is this
-            // flush's own sum of its jobs' nanoseconds, kept out of
-            // `PREPARING[0]`: only the wall time is added there, once (see
+            // and the submitting thread's own share. The jobs' own
+            // nanoseconds are discarded (`update` returns them; a wide
+            // flush counts only its wall time, added once below through
             // [`count_wide_wall`]), so overlapping flushes cannot rewrite
-            // each other's increments.
+            // each other's increments in `PREPARING[0]`.
             let me = std::thread::current().id();
             let times = std::sync::Arc::new([const { std::sync::atomic::AtomicU64::new(0) }; 3]);
-            let summed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             let n = self.refreshes.len() as u64;
             let jobs: Vec<Box<dyn FnOnce() + Send>> = self
                 .refreshes
                 .drain(..)
                 .map(|gathered| {
                     let times = times.clone();
-                    let summed = summed.clone();
                     Box::new(move || {
                         let at = std::time::Instant::now();
-                        summed.fetch_add(Self::update(gathered), Ordering::Relaxed);
+                        let _ = Self::update(gathered);
                         let us = at.elapsed().as_micros() as u64;
                         times[0].fetch_add(us, Ordering::Relaxed);
                         times[1].fetch_max(us, Ordering::Relaxed);
@@ -15315,13 +15314,13 @@ mod preparing_tests {
 
     /// Two wide flushes overlap, and the frame line swaps the counter to
     /// 0 between their jobs finishing and their wall times being counted.
-    /// Each flush sums its jobs in a counter of its own and adds only its
-    /// wall time, once: the first flush's jobs sum above its wall time
-    /// (900 ns over 250 ns), the second's below (40 ns under 120 ns), and
-    /// neither sum, nor the other's wall time, is lost or rewritten.
-    /// This is the interleaving a snapshot-and-replace of the global
-    /// counter got wrong: both flushes read the same `before`, so the
-    /// second replaced the first's wall time instead of adding to it.
+    /// Each flush's jobs sum above or below its wall time (900 ns over
+    /// 250 ns; 40 ns under 120 ns) and that sum goes nowhere: only the
+    /// wall time is added, once, and neither flush loses or rewrites the
+    /// other's. This test pins `count_wide_wall`'s half of that: the
+    /// interleaving a snapshot-and-replace of the global counter got
+    /// wrong, where both flushes read the same `before`, so the second
+    /// replaced the first's wall time instead of adding to it.
     #[test]
     fn overlapping_wide_flushes_each_add_only_their_wall_time() {
         let counter = Arc::new(AtomicU64::new(1_000));
