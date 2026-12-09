@@ -809,6 +809,10 @@ impl Shader {
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
+            // LARP_SHADER_BARRIER_DEDUP (this fork's).
+            if super::shader_barrier_dedup() {
+                self.m.dedup_barriers();
+            }
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::WAVE_OPS, used.wave_ops),

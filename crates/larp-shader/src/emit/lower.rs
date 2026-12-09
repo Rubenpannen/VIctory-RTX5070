@@ -4868,6 +4868,15 @@ impl<'a> Lower<'a> {
             hi = self.s.m.bin(c, Bin::Add, hi, carry);
             lo = sum;
         }
+        // LARP_SHADER_WIDE_LOADS (this fork's): an x8 or x16 that lies on
+        // one page takes one page lookup.
+        if count > 4 && super::shader_wide_loads() {
+            let words = self.memory_wide_load(lo, hi, offset, count);
+            for (k, x) in (0..count).zip(words) {
+                self.write(inst, Reg::S(code + k), x, None);
+            }
+            return Ok(());
+        }
         for first in (0..count).step_by(4) {
             let n = (count - first).min(4);
             let (lo, hi) = self.address_plus(lo, hi, offset + 4 * i32::from(first));
@@ -4877,6 +4886,86 @@ impl<'a> Lower<'a> {
             }
         }
         Ok(())
+    }
+
+    /// With `LARP_SHADER_WIDE_LOADS` (this fork's, `emit::shader_wide_loads`):
+    /// a scalar load of `count` dwords (8 or 16) of title memory at `lo`,
+    /// `hi` plus `offset`, for every lane alike. Where all of them lie on
+    /// the page of the first, one lookup of that page ([`Self::memory`]) and
+    /// a read of four dwords at a time from it; where they cross into the
+    /// next page, the groups of four as `memory_smem` reads them otherwise,
+    /// each with its own lookup. (After MiniXS's `memory_group` of up to 16
+    /// dwords, github.com/Androtim/MiniXS, `4997a464`, Androtim, GPL-3.0,
+    /// which reads the crossing case dword by dword in a loop instead.)
+    fn memory_wide_load(&mut self, lo: V, hi: V, offset: i32, count: u8) -> Vec<V> {
+        let (first_lo, first_hi) = self.address_plus(lo, hi, offset);
+        let (handle, byte) = self.memory(first_lo, first_hi, None);
+        let c = self.cur;
+        let page_mask = self.s.m.i32(Self::MEMORY_PAGE_BYTES - 1);
+        let within = self.s.m.bin(c, Bin::And, first_lo, page_mask);
+        let last_start = self.s.m.i32(Self::MEMORY_PAGE_BYTES - 4 * u32::from(count));
+        let fits = self.s.m.cmp(c, pred::IULE, within, last_start);
+        let (one_page, crossing, join) = (
+            self.s.m.new_block(),
+            self.s.m.new_block(),
+            self.s.m.new_block(),
+        );
+        self.s
+            .m
+            .terminate(c, Term::CondBr(fits, one_page, crossing));
+
+        self.cur = one_page;
+        let iu = self.s.m.undef(self.s.t.i32);
+        let align = self.s.m.i32(4);
+        let mut on_page = Vec::with_capacity(usize::from(count));
+        for first in (0..count).step_by(4) {
+            let n = (count - first).min(4);
+            let at = if first == 0 {
+                byte
+            } else {
+                let skip = self.s.m.i32(4 * u32::from(first));
+                self.s.m.bin(self.cur, Bin::Add, byte, skip)
+            };
+            let mask = self.s.m.i8((1u8 << n) - 1);
+            let b = self.cur;
+            let r = self.s.op(
+                b,
+                "rawBufferLoad.f32",
+                Attr::ReadOnly,
+                self.s.t.res_ret,
+                139,
+                &[handle, at, iu, mask, align],
+            );
+            for k in 0..n {
+                let x = self.s.m.extract(b, r, u32::from(k));
+                on_page.push(self.as_int(x));
+            }
+        }
+        let one_page_end = self.cur;
+        self.s.m.terminate(one_page_end, Term::Br(join));
+
+        self.cur = crossing;
+        let mut crossed = Vec::with_capacity(usize::from(count));
+        for first in (0..count).step_by(4) {
+            let n = (count - first).min(4);
+            let (lo, hi) = self.address_plus(lo, hi, offset + 4 * i32::from(first));
+            crossed.extend(self.memory_load(lo, hi, None, n));
+        }
+        let crossing_end = self.cur;
+        self.s.m.terminate(crossing_end, Term::Br(join));
+
+        self.cur = join;
+        on_page
+            .into_iter()
+            .zip(crossed)
+            .map(|(on_page, crossed)| {
+                let x = self.s.m.phi(join, self.s.t.i32);
+                self.s
+                    .m
+                    .set_phi(x, vec![(on_page, one_page_end), (crossed, crossing_end)]);
+                x
+            })
+            .collect()
     }
 
     /// A dword of a lane mask as a number: the ballot of the lanes' bits,

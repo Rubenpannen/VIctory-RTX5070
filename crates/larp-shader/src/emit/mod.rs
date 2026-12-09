@@ -106,6 +106,10 @@ mod buffer_tests;
 /// so a change to them does not empty the shader cache).
 #[cfg(all(test, windows))]
 mod image_tests;
+/// This fork's translator switches (ours, not larp's; listed in
+/// `crate::aux_sources`, so a change to them does not empty the cache).
+#[cfg(test)]
+mod fork_tests;
 pub(crate) mod by_hash;
 pub use by_hash::{code_key, rules_for};
 pub mod sites;
@@ -199,6 +203,38 @@ pub fn loop_report() -> bool {
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))
+}
+
+/// Whether this fork's opt-in translation switch `name` is set to `1`, `on`,
+/// `true` or `yes`. Each is in `crate::SWITCHES`, so the shader cache keys
+/// on it.
+fn fork_switch(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| {
+        let v = v.trim();
+        ["1", "on", "true", "yes"]
+            .iter()
+            .any(|on| v.eq_ignore_ascii_case(on))
+    })
+}
+
+/// `LARP_SHADER_BARRIER_DEDUP=1` (this fork's): with the clean-up on
+/// (`LARP_SHADER_OPT` not 0), a translated program's back-to-back
+/// barriers with nothing between them that touches memory become one
+/// (`bitcode::Module::dedup_barriers`). Off unless set: speed work of this
+/// fork, kept only if it proves itself. From MiniXS.
+pub fn shader_barrier_dedup() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| fork_switch("LARP_SHADER_BARRIER_DEDUP"))
+}
+
+/// `LARP_SHADER_WIDE_LOADS=1` (this fork's): a scalar load of 8 or 16
+/// dwords of title memory that lies on one 64 KiB page takes one page
+/// lookup, not one per four dwords (`lower.rs`, `memory_wide_load`). Off
+/// unless set: speed work of this fork, kept only if it proves itself.
+/// From MiniXS.
+pub fn shader_wide_loads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| fork_switch("LARP_SHADER_WIDE_LOADS"))
 }
 
 /// `LARP_SHADER_OPT`'s value; every pass when it is unset or

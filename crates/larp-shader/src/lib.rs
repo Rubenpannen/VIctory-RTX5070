@@ -120,7 +120,9 @@ pub fn aux_sources() -> &'static [&'static str] {
     &[
         include_str!("emit/buffer_tests.rs"),
         include_str!("emit/host.rs"),
-        // This fork's tests (ours, not larp's): `emit/image_tests.rs`.
+        // This fork's tests (ours, not larp's): `emit/image_tests.rs`,
+        // `emit/fork_tests.rs`.
+        include_str!("emit/fork_tests.rs"),
         include_str!("emit/image_tests.rs"),
         include_str!("emit/rect.rs"),
         include_str!("emit/validator.rs"),
@@ -135,4 +137,7 @@ pub const SWITCHES: &[&str] = &[
     "LARP_MESH_EDGE_FLAGS",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
+    // This fork's (ours, not larp's): `SWITCHES.md`.
+    "LARP_SHADER_BARRIER_DEDUP",
+    "LARP_SHADER_WIDE_LOADS",
 ];

@@ -504,6 +504,86 @@ impl Module {
         }
     }
 
+    /// With `LARP_SHADER_BARRIER_DEDUP` (this fork's,
+    /// `emit::shader_barrier_dedup`): of two `dx.op.barrier` calls of a
+    /// block with nothing between them that touches memory (no load,
+    /// store, atomic, or call that reads, writes or depends on the lanes),
+    /// the one whose mode bits the other's cover goes. Nothing happened
+    /// between the two for the second to order or wait for, so the one
+    /// kept does all both did. Calls whose mode is not a constant are left
+    /// alone. (The adjacent case of MiniXS's `dedup_barriers`,
+    /// github.com/Androtim/MiniXS, `1b926481`, Androtim, GPL-3.0; not its
+    /// read-after-read case, which drops a barrier between two reads.)
+    pub(crate) fn dedup_barriers(&mut self) {
+        let effects = self.effects();
+        let barrier_mode = |m: &Self, i: u32| match &m.insts[i as usize].op {
+            Op::Call(f, args) if m.funcs[*f as usize].name == "dx.op.barrier" => Some(
+                args.get(1)
+                    .and_then(|&mode| m.int_k(mode))
+                    .map(|(_, bits)| bits),
+            ),
+            _ => None,
+        };
+        for b in 0..self.blocks.len() {
+            if self.blocks[b].body.len() < 2 {
+                continue;
+            }
+            let body = std::mem::take(&mut self.blocks[b].body);
+            let mut keep = vec![true; body.len()];
+            // The barrier since which nothing touched memory: its place and
+            // mode.
+            let mut last: Option<(usize, u64)> = None;
+            for (pos, &i) in body.iter().enumerate() {
+                match barrier_mode(self, i) {
+                    Some(Some(mode)) => match last {
+                        Some((_, kept)) if kept & mode == mode => keep[pos] = false,
+                        Some((at, kept)) if kept & mode == kept => {
+                            keep[at] = false;
+                            last = Some((pos, mode));
+                        }
+                        _ => last = Some((pos, mode)),
+                    },
+                    Some(None) => last = None,
+                    None => {
+                        let touches = match &self.insts[i as usize].op {
+                            Op::Load(..) | Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => {
+                                true
+                            }
+                            Op::Call(f, _) => effects[*f as usize] != Effect::Pure,
+                            _ => false,
+                        };
+                        if touches {
+                            last = None;
+                        }
+                    }
+                }
+            }
+            let mut keep = keep.into_iter();
+            self.blocks[b].body = body
+                .into_iter()
+                .filter(|_| keep.next() == Some(true))
+                .collect();
+        }
+    }
+
+    /// The mode of each `dx.op.barrier` call of block `b`, in order (`None`:
+    /// not a constant), for this fork's tests (`emit/fork_tests.rs`).
+    #[cfg(test)]
+    pub(crate) fn barrier_modes(&self, b: usize) -> Vec<Option<u64>> {
+        self.blocks[b]
+            .body
+            .iter()
+            .filter_map(|&i| match &self.insts[i as usize].op {
+                Op::Call(f, args) if self.funcs[*f as usize].name == "dx.op.barrier" => Some(
+                    args.get(1)
+                        .and_then(|&mode| self.int_k(mode))
+                        .map(|(_, bits)| bits),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Per function: what a call of it does.
     pub(super) fn effects(&self) -> Vec<Effect> {
         self.funcs.iter().map(effect).collect()
