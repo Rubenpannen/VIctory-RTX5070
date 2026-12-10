@@ -64,14 +64,19 @@ speed work in `apps/larp`, `larp-core`, `larp-formats`, `larp-game`, `larp-gpu`,
 `larp-loader` and `larp-pe`, larp's docs, locales and tools, with no file of `larp-shader`,
 `shader_cache.rs`, file under `shaders/replace/` or Cargo file changed (the shader cache is
 kept). Two pieces of ours yielded to larp's own fixes of the same thing (the names of quality
-levels 4 and 5, and `zip-logs`' pipelines folder: `docs/carried-over.md`). That commit is
-**the pin** now (on top of it, larp's open pull requests 1257, the `windows` crates at 0.101,
-at `abd50c11`, and 1327, a `.env` file for `larp.exe`, at `8a18e5d3`, are merged at the owner's
-word of 2026-12-10, and later that day nine more judged low risk: 5307, 5011, 5003, 4909,
-4927, 995, 2079, 664 and 3863, each at its head, none of them changing the translator,
-`shader_cache.rs` or a Cargo file, and 5119 at its head behind this fork's switch
-`LARP_UPLOADED_PLACED`, off by default; `docs/carried-over.md`, "larp's open pull requests
-merged here", names their heads):
+levels 4 and 5, and `zip-logs`' pipelines folder: `docs/carried-over.md`). On top of it,
+larp's open pull requests 1257, the `windows` crates at 0.101, at `abd50c11`, and 1327, a
+`.env` file for `larp.exe`, at `8a18e5d3`, are merged at the owner's word of 2026-12-10, and
+later that day nine more judged low risk: 5307, 5011, 5003, 4909, 4927, 995, 2079, 664 and
+3863, each at its head, none of them changing the translator, `shader_cache.rs` or a Cargo
+file, and 5119 at its head behind this fork's switch `LARP_UPLOADED_PLACED`, off by default
+(`docs/carried-over.md`, "larp's open pull requests merged here", names their heads). Later on
+2026-12-10 `main` was merged again at the owner's word: commit
+`712074ef150fc6a457d37fbbe9cd6d59f17f89aa`, 47 commits past `fc8f8a8a`, fixes, tests and
+speed work in `apps/larp`, `larp-core`, `larp-formats`, `larp-gpu`, `larp-hle`, `larp-loader`
+and `larp-pe`, larp's docs and locales, with no file of `larp-shader`, `shader_cache.rs`, file
+under `shaders/replace/` or Cargo file changed (the shader cache is kept). That commit is
+**the pin** now:
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).

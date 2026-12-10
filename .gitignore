@@ -79,6 +79,10 @@ Thumbs.db
 
 .env
 
+# Python bytecode from the tool test suites (tools/*/test_*.py)
+__pycache__/
+*.pyc
+
 # ---------------------------------------------------------------------------
 # From here on: this fork's block, not larp's (larp's lines are the ones above).
 # RULE #1: nothing from the game is ever committed, except the title's shader

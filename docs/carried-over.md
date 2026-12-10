@@ -142,7 +142,8 @@ The new `windows` crates need seven lines of larp's code changed, each doing the
   with 0.
 - `crates/larp-loader/src/console_insn/insertq_thunk.rs` (since the merge of larp's
   `fc8f8a8a`, 2026-12-10): `RtlAddFunctionTable` returns a `BOOLEAN`; larp's new code reads it
-  as a `bool` and did not compile. It is compared with 0.
+  as a `bool` and did not compile. It is compared with 0. At the merge of larp's `712074ef`
+  larp moved the call into a method of the thunk pages' own type; the comparison is made there.
 
 Left where they were:
 
