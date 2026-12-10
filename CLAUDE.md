@@ -75,8 +75,10 @@ file, and 5119 at its head behind this fork's switch `LARP_UPLOADED_PLACED`, off
 `712074ef150fc6a457d37fbbe9cd6d59f17f89aa`, 47 commits past `fc8f8a8a`, fixes, tests and
 speed work in `apps/larp`, `larp-core`, `larp-formats`, `larp-gpu`, `larp-hle`, `larp-loader`
 and `larp-pe`, larp's docs and locales, with no file of `larp-shader`, `shader_cache.rs`, file
-under `shaders/replace/` or Cargo file changed (the shader cache is kept). That commit is
-**the pin** now:
+under `shaders/replace/` or Cargo file changed (the shader cache is kept); its pacer for
+frame generation on a single graphics queue (`LARP_FG_MIDFRAME`, for Wine) is taken out
+again, at the owner's word to filter out AMD GPU and Linux code (`docs/carried-over.md`).
+That commit is **the pin** now:
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
