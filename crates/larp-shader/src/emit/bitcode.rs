@@ -183,9 +183,6 @@ pub(crate) mod pred {
     pub const OGE: u8 = 3;
     pub const OLT: u8 = 4;
     pub const OLE: u8 = 5;
-    // Not emitted: the AMD D3D12 driver treats it as UNE, so `v_cmp_lg`
-    // lowers as OLT | OGT instead.
-    #[allow(dead_code)]
     pub const ONE: u8 = 6;
     pub const ORD: u8 = 7;
     pub const UNO: u8 = 8;
@@ -1105,43 +1102,11 @@ impl Module {
             }
         }
         post.reverse();
-        let mut pos = vec![u64::MAX; self.blocks.len()];
-        for (n, &b) in post.iter().enumerate() {
-            pos[b] = n as u64;
-        }
-        // An empty latch (only a branch back to its loop header) is folded
-        // into its one predecessor, so the exiting block is the latch as in
-        // DXC's loops; the AMD driver hangs on divergent loops otherwise.
-        let mut preds = vec![Vec::new(); self.blocks.len()];
-        for &b in &post {
-            for &s in succs(b).iter() {
-                preds[s].push(b);
-            }
-        }
-        let mut fold = vec![None; self.blocks.len()];
-        for &b in &post {
-            let blk = &self.blocks[b];
-            if let (Some(Term::Br(h)), true, [p]) = (
-                blk.term,
-                blk.phis.is_empty() && blk.body.is_empty(),
-                &preds[b][..],
-            ) && pos[h] < pos[b]
-                && !succs(*p).contains(&h)
-                // Not into the latch of another loop: one block would close
-                // two loops (see `split_shared_latches`).
-                && !succs(*p).iter().any(|&s| s != b && pos[s] <= pos[*p])
-            {
-                fold[b] = Some((*p, h));
-            }
-        }
-        let layout: Vec<usize> = post.into_iter().filter(|&b| fold[b].is_none()).collect();
+        let layout = post;
         let mut pos = vec![u64::MAX; self.blocks.len()];
         for (n, &b) in layout.iter().enumerate() {
             pos[b] = n as u64;
         }
-        // Branch targets and phi blocks through folded latches.
-        let target = |t: usize| fold[t].map_or(pos[t], |(_, h)| pos[h]);
-        let from = |b: usize| fold[b].map_or(pos[b], |(p, _)| pos[p]);
 
         // Instruction value ids, in layout order.
         let base = funcs + self.consts.len() as u32;
@@ -1248,7 +1213,7 @@ impl Module {
                         r.push(u64::from(inst.ty.0));
                         for &(v, b) in incoming {
                             r.push(signed(i64::from(inst_id) - i64::from(abs(v))));
-                            r.push(from(b));
+                            r.push(pos[b]);
                         }
                         w.record(16, &r);
                     }
@@ -1275,11 +1240,11 @@ impl Module {
             }
             match b.term.expect("unterminated block") {
                 Term::Ret => w.record(10, &[]),
-                Term::Br(t) => w.record(11, &[target(t)]),
+                Term::Br(t) => w.record(11, &[pos[t]]),
                 Term::CondBr(c, t, f) => {
                     let a = abs(c);
                     assert!(a < inst_id);
-                    w.record(11, &[target(t), target(f), u64::from(inst_id - a)]);
+                    w.record(11, &[pos[t], pos[f], u64::from(inst_id - a)]);
                 }
             }
         }

@@ -7,6 +7,8 @@
 //!   `v_readlane_b32`), run on the card: what a change to that exchange
 //!   (a second bank, MiniXS's "ping-pong") must keep. On larp's own code
 //!   first.
+//! - `v_cmp_lg_f32` as one `fcmp one` (this fork took out larp's `olt | ogt`
+//!   pair, written for the AMD driver), run on the card and on WARP.
 //!
 //! This file is not among `crate::sources`, so a change to these tests does
 //! not empty the shader cache.
@@ -367,5 +369,81 @@ mod exchanges {
                 );
             }
         }
+    }
+}
+
+/// `v_cmp_lg_f32` lowers to one `fcmp one` (ordered and not equal). larp
+/// lowered it as `olt | ogt` for the AMD D3D12 driver, which runs `one` as
+/// unordered; this fork runs on an NVIDIA card and emits the one compare.
+/// Run on the card and on WARP over NaNs, infinities and signed zeros (no
+/// subnormals: a host may take them as zeros, whatever the compare).
+#[cfg(windows)]
+mod lg_compare {
+    use super::super::buffer_tests::gpu::{build_cs, run_cases_more, vop1};
+
+    const VALUES: [u32; 10] = [
+        0x0000_0000, // +0.0
+        0x8000_0000, // -0.0
+        0x3F80_0000, // 1.0
+        0xBF80_0000, // -1.0
+        0x3F00_0000, // 0.5
+        0x4000_0000, // 2.0
+        0x7F80_0000, // +infinity
+        0xFF80_0000, // -infinity
+        0x7FC0_0000, // +qNaN
+        0xFFC0_0001, // -qNaN
+    ];
+
+    /// `v0` = 1 where `v1` is less or greater than `v2`, else 0.
+    const BODY: [u32; 3] = [
+        // v_cmp_lg_f32 vcc, v1, v2
+        0x7C00_0000 | 0x05 << 17 | 2 << 9 | 257,
+        // v_mov_b32 v3, 1
+        vop1(0x001, 3, 129),
+        // v_cndmask_b32 v0, 0, v3
+        0x01 << 25 | 3 << 9 | 128,
+    ];
+
+    #[test]
+    fn the_lg_program_decodes_as_written() {
+        // s_endpgm closes it, as the builder does.
+        let code: Vec<u8> = BODY
+            .iter()
+            .chain(&[0xBF81_0000])
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let names: Vec<_> = crate::gfx10::decode(&code)
+            .expect("decode")
+            .iter()
+            .map(|i| i.name().unwrap_or("?"))
+            .collect();
+        assert_eq!(
+            names,
+            ["v_cmp_lg_f32", "v_mov_b32", "v_cndmask_b32", "s_endpgm"]
+        );
+    }
+
+    #[test]
+    fn lg_is_ordered_and_not_equal_on_the_card_and_on_warp() {
+        let shader = build_cs(&BODY, false);
+        let cases: Vec<[u32; 4]> = VALUES
+            .iter()
+            .flat_map(|&a| VALUES.iter().map(move |&b| [a, b, 0, 0]))
+            .collect();
+        run_cases_more(
+            &shader,
+            &cases,
+            None,
+            &|_, _, _| Vec::new(),
+            |label, [a, b, ..], got| {
+                let (x, y) = (f32::from_bits(a), f32::from_bits(b));
+                // Less or greater: false when either is a NaN, and for equal values.
+                let want = u32::from(matches!(
+                    x.partial_cmp(&y),
+                    Some(std::cmp::Ordering::Less | std::cmp::Ordering::Greater)
+                ));
+                assert_eq!(got, want, "{label}: v_cmp_lg_f32 {a:#010x}, {b:#010x}");
+            },
+        );
     }
 }

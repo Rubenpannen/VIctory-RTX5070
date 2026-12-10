@@ -8953,7 +8953,7 @@ impl<'a> Lower<'a> {
         }
         // Measured: the entry is a view of the host's with a size.
         self.note_slot(&src);
-        let h = self.size_view_handle(site, first, &src, props, image.is_none())?;
+        let h = self.handle(site, &src, false, props)?;
         let c = self.cur;
         let i32t = self.s.t.i32;
         let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
@@ -9528,26 +9528,6 @@ impl<'a> Lower<'a> {
                     && u.table_offset_dwords <= dword
             })
             .max_by_key(|u| u.table_offset_dwords)
-    }
-
-    /// AMD `amdxc64` (RX 9060 XT / 9070 / 9070 XT) crash fix (port of DexNom/VIctory PR 62 / Darner amd.rs):
-    /// `amdxc64` dereferences a null pointer (`0xC0000005` / `exit -1073741819`) during shader
-    /// compilation when a buffer's `getDimensions` size query shares a uniform heap handle with
-    /// the buffer's loads. Giving the size query its own non-uniform handle prevents merging.
-    fn size_view_handle(
-        &mut self,
-        site: Site,
-        first: u8,
-        src: &Source,
-        props: (u32, u32),
-        buffer: bool,
-    ) -> Result<V, Why> {
-        if !buffer || self.x.res.waterfall.loads.contains(&site) {
-            return self.handle(site, src, false, props);
-        }
-        let index = self.heap_index(site, first, false)?;
-        let index = self.listed(src, index, false, props);
-        Ok(self.s.heap_handle(self.cur, index, false, true, props))
     }
 
     /// A handle for the descriptor `src` read at `site`.
@@ -12790,33 +12770,25 @@ impl<'a> Lower<'a> {
                 } else {
                     (self.fsrc(inst, 0)?, self.fsrc(inst, 1)?)
                 };
-                if op == "lg" {
-                    // Ordered and not equal, false for a NaN, as `olt | ogt`.
-                    // `fcmp one` means the same, but the AMD D3D12 driver
-                    // runs it as unordered (true for a NaN) where NVIDIA
-                    // and WARP do not; olt and ogt agree on all three.
-                    let lt = self.s.m.cmp(c, pred::OLT, a, b);
-                    let gt = self.s.m.cmp(c, pred::OGT, a, b);
-                    self.s.m.bin(c, Bin::Or, lt, gt)
-                } else {
-                    let p = match op {
-                        "lt" => pred::OLT,
-                        "eq" => pred::OEQ,
-                        "le" => pred::OLE,
-                        "gt" => pred::OGT,
-                        "ge" => pred::OGE,
-                        "o" => pred::ORD,
-                        "u" => pred::UNO,
-                        "nge" => pred::ULT,
-                        "nlg" => pred::UEQ,
-                        "ngt" => pred::ULE,
-                        "nle" => pred::UGT,
-                        "neq" => pred::UNE,
-                        "nlt" => pred::UGE,
-                        _ => return Err(inst.name()),
-                    };
-                    self.s.m.cmp(c, p, a, b)
-                }
+                let p = match op {
+                    "lt" => pred::OLT,
+                    "eq" => pred::OEQ,
+                    "le" => pred::OLE,
+                    "gt" => pred::OGT,
+                    "ge" => pred::OGE,
+                    // Ordered and not equal, false for a NaN.
+                    "lg" => pred::ONE,
+                    "o" => pred::ORD,
+                    "u" => pred::UNO,
+                    "nge" => pred::ULT,
+                    "nlg" => pred::UEQ,
+                    "ngt" => pred::ULE,
+                    "nle" => pred::UGT,
+                    "neq" => pred::UNE,
+                    "nlt" => pred::UGE,
+                    _ => return Err(inst.name()),
+                };
+                self.s.m.cmp(c, p, a, b)
             }
             "u64" | "i64" => {
                 let (a, b) = (self.src64(inst, 0)?, self.src64(inst, 1)?);
