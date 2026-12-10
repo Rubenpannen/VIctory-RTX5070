@@ -3966,11 +3966,12 @@ fn no_upload(shadow: &Shadow) {
 /// What stands for a placed copy whose first upload cannot be made
 /// ([`lookup`]): the copy `zeroed` makes (a committed buffer, zeros), or
 /// none when it makes none. The placed one is let go either way and is
-/// never the answer: its piece holds a former buffer's bytes.
+/// never the answer: its piece holds a former buffer's bytes. It is let go
+/// first, so that its piece is back in its heap before the committed
+/// buffer is asked for (memory is short on this path).
 fn in_place_of_unfilled<T>(placed: T, zeroed: impl FnOnce() -> Option<T>, let_go: impl FnOnce(T)) -> Option<T> {
-    let zeroed = zeroed();
     let_go(placed);
-    zeroed
+    zeroed()
 }
 
 /// The buffer of an uploaded copy of `size` bytes
@@ -3994,7 +3995,14 @@ fn uploaded_buffer(
         windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
         windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
     );
-    placed.or_else(committed)
+    match placed {
+        Some(buffer) => {
+            // As `Host::uav_buffer` notes the committed ones.
+            crate::host::note_buffer("unordered access, placed", &buffer, size);
+            Some(buffer)
+        }
+        None => committed(),
+    }
 }
 
 /// [`owned_upload`] with [`OWNED_SENDS`] held already (`sends`) and the
@@ -5045,14 +5053,21 @@ mod tests {
     /// copy stands for it, or nothing does, and it is let go in both cases.
     #[test]
     fn an_unfilled_placed_copy_is_never_stored() {
-        let mut let_go = Vec::new();
-        let stored = in_place_of_unfilled("placed", || Some("zeroed"), |copy| let_go.push(copy));
+        // What happened, in order: the placed copy goes before the zeroed
+        // one is asked for.
+        let did = std::cell::RefCell::new(Vec::new());
+        let make = |made: Option<&'static str>| {
+            did.borrow_mut().push("zeroed asked for");
+            made
+        };
+        let let_go = |copy: &'static str| did.borrow_mut().push(copy);
+        let stored = in_place_of_unfilled("placed", || make(Some("zeroed")), let_go);
         assert_eq!(stored, Some("zeroed"));
-        assert_eq!(let_go, ["placed"]);
-        let mut let_go = Vec::new();
-        let stored = in_place_of_unfilled("placed", || None, |copy| let_go.push(copy));
+        assert_eq!(*did.borrow(), ["placed", "zeroed asked for"]);
+        did.borrow_mut().clear();
+        let stored = in_place_of_unfilled("placed", || make(None), let_go);
         assert_eq!(stored, None, "no committed buffer: no copy, not the placed one");
-        assert_eq!(let_go, ["placed"]);
+        assert_eq!(*did.borrow(), ["placed", "zeroed asked for"]);
     }
 
     /// What [`Shadow::uploaded_copy`] takes its buffer through: a copy that
