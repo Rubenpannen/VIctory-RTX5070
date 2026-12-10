@@ -53,7 +53,7 @@ const RECORD: usize = 32;
 /// barrier calls, DirectStorage reads, the async work pool, where buffer
 /// objects' copies are made and how long empty heaps are kept, none of which
 /// reaches a pipeline's description.
-const RUNTIME_ONLY: [&str; 29] = [
+const RUNTIME_ONLY: [&str; 32] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -79,6 +79,11 @@ const RUNTIME_ONLY: [&str; 29] = [
     // pipeline's description, so live A/B of either keeps the manifest.
     "LARP_DSP_REVERB",
     "LARP_SUBRENDER_WORKERS",
+    // Upload memory made ahead and placed copies (larp's pull request 3662,
+    // merged here): where buffers' memory comes from, not what a pipeline is.
+    "LARP_UPLOAD_SINGLEFLIGHT",
+    "LARP_UPLOAD_AHEAD",
+    "LARP_COPIES_PLACED",
     "LARP_SLOT_BITS",
     "LARP_BARRIER_LEAN",
     "LARP_DSTORAGE_HIT_DIRECT",
@@ -699,6 +704,9 @@ mod tests {
             ("LARP_TRACY_WAIT", "10"),
             ("LARP_DSP_REVERB", "0"),
             ("LARP_SUBRENDER_WORKERS", "6"),
+            ("LARP_UPLOAD_SINGLEFLIGHT", "1"),
+            ("LARP_UPLOAD_AHEAD", "1"),
+            ("LARP_COPIES_PLACED", "1"),
         ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));

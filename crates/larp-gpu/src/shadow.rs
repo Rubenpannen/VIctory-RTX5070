@@ -342,6 +342,8 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
     let buffer = host.uav_buffer(crate::hostmem::Pool::Copies, size);
     if buffer.is_none() {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+    } else {
+        crate::ahead::count(crate::ahead::counter::CARD_COPY);
     }
     buffer
 }
@@ -2209,7 +2211,7 @@ impl Shadow {
         // committed buffer is.
         let mut slab = None;
         let pooled = pooled.or_else(|| {
-            let (heap, offset, placed) = crate::ownedslab::place(size)?;
+            let (heap, offset, placed) = crate::ownedslab::place(size, crate::ownedslab::CopyKind::Owned)?;
             let buffer = host()?
                 .owned_title_buffer(size, Some((&heap, offset)))
                 .filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
@@ -2217,8 +2219,17 @@ impl Shadow {
             Some(buffer)
         });
         let buffer = match pooled {
-            Some(buffer) => buffer,
-            None => host()?.owned_title_buffer(size, None)?,
+            Some(buffer) => {
+                if slab.is_some() {
+                    crate::ahead::count(crate::ahead::counter::OWNED_PLACED);
+                }
+                buffer
+            }
+            None => {
+                let buffer = host()?.owned_title_buffer(size, None)?;
+                crate::ahead::count(crate::ahead::counter::OWNED_COMMITTED);
+                buffer
+            }
         };
         crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}, the GPU's"));
         // SAFETY: a live buffer.
@@ -2398,13 +2409,53 @@ impl Shadow {
     /// Placed only with `LARP_UPLOADED_PLACED` (this fork's switch, off by
     /// default: [`UPLOADED_PLACED`]); without it every copy is committed and
     /// zeroed, as before larp's pull request 5119.
+    ///
+    /// With `LARP_COPIES_PLACED` (larp's pull request 3662, off by default;
+    /// and the thread that makes their heaps ahead) the copy is instead
+    /// placed with other copies (`crate::ownedslab`), in a range never placed
+    /// before, so zeroed as a committed buffer is, and with the same
+    /// description and state (`Host::uav_buffer_from`). The two never place
+    /// the same copy: `LARP_COPIES_PLACED` goes first, and
+    /// `LARP_UPLOADED_PLACED` is read only when it is off ([`uploaded_pieces`]).
+    /// Where neither places it, it is committed, as before both.
     fn uploaded_copy(object: Arc<crate::bufobj::Object>, zeroed: bool) -> Option<Shadow> {
+        use crate::ahead::counter::{BO_COMMITTED, BO_FALLBACK, BO_LARGE, BO_PLACED};
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
         let host = host()?;
-        let committed = || host.uav_buffer(crate::hostmem::Pool::Copies, size);
-        // LARP_UPLOADED_PLACED (this fork's).
-        let buffer = uploaded_buffer_if(*UPLOADED_PLACED, &host.device, size, zeroed, committed)?;
+        let mut slab = None;
+        let placed = if crate::perf_flags::copies_placed() && crate::ahead::running() {
+            crate::ownedslab::place(size, crate::ownedslab::CopyKind::Uploaded).and_then(|(heap, offset, place)| {
+                let buffer = host.uav_buffer_from(&heap, offset, size).filter(|b| crate::poolheap::hold(b, &heap))?;
+                slab = Some(place);
+                Some(buffer)
+            })
+        } else {
+            None
+        };
+        let buffer = match placed {
+            Some(buffer) => {
+                crate::ahead::count(BO_PLACED);
+                buffer
+            }
+            // LARP_UPLOADED_PLACED (this fork's), only with LARP_COPIES_PLACED off.
+            None if uploaded_pieces() => {
+                let committed = || host.uav_buffer(crate::hostmem::Pool::Copies, size);
+                uploaded_buffer_if(true, &host.device, size, zeroed, committed)?
+            }
+            None => {
+                let buffer = host.uav_buffer(crate::hostmem::Pool::Copies, size)?;
+                crate::ahead::count(BO_COMMITTED);
+                if size > 1 << 20 {
+                    crate::ahead::count(BO_LARGE);
+                } else if crate::perf_flags::copies_placed() {
+                    // A copy that could have been placed: no room ahead, no thread, or a placement
+                    // the host refused.
+                    crate::ahead::count(BO_FALLBACK);
+                }
+                buffer
+            }
+        };
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -2412,6 +2463,7 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
         shadow.uploaded = Some(object);
+        shadow.slab = slab;
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(size, Ordering::Relaxed);
         Some(shadow)
@@ -4182,6 +4234,13 @@ static UPLOADED_PLACED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| 
     on
 });
 
+/// Whether a buffer object's uploaded copy may be a piece of a card heap
+/// ([`UPLOADED_PLACED`], this fork's): only with `LARP_COPIES_PLACED` off,
+/// which places them its own way when on (larp's pull request 3662).
+fn uploaded_pieces() -> bool {
+    *UPLOADED_PLACED && !crate::perf_flags::copies_placed()
+}
+
 /// Whether a value of `LARP_UPLOADED_PLACED` turns it on (this fork's).
 fn uploaded_placed_on(value: Option<&str>) -> bool {
     value.is_some_and(|v| {
@@ -4945,10 +5004,11 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
                                 // place (not stored yet: no list has it).
                                 // Without that one there is no copy: a
                                 // placed copy is never stored unfilled.
-                                // Only placed copies, with LARP_UPLOADED_PLACED
-                                // (this fork's): without it the copy is the
-                                // committed one already.
-                                if *UPLOADED_PLACED
+                                // Only pieces of LARP_UPLOADED_PLACED (this
+                                // fork's): otherwise the copy is a committed
+                                // one or one of LARP_COPIES_PLACED's never
+                                // used ranges, zeroed either way.
+                                if uploaded_pieces()
                                     && let Some(object) = copy.uploaded.clone()
                                 {
                                     copy = in_place_of_unfilled(copy, || Shadow::uploaded_copy(object, true).map(Arc::new), lost)?;
@@ -5358,6 +5418,7 @@ mod tests {
             return;
         }
         let device = device.expect("a device");
+        let _alone = crate::heaps::tests::card_pieces();
         for size in [1u64 << 16, 3 << 16, 32 << 20] {
             let mut committed = false;
             let buffer = uploaded_buffer(&device, size, false, || {
@@ -5406,6 +5467,7 @@ mod tests {
             return;
         }
         let device = device.expect("a device");
+        let _alone = crate::heaps::tests::card_pieces();
         for size in [1u64 << 16, 32 << 20] {
             let mut committed = false;
             let none = uploaded_buffer_if(false, &device, size, false, || {
