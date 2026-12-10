@@ -2241,21 +2241,7 @@ impl Shadow {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
         let host = host()?;
-        let placed = crate::heaps::buffer(
-            &host.device,
-            crate::heaps::Kind::Card,
-            crate::hostmem::Pool::Copies,
-            size,
-            windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
-            windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        );
-        let buffer = match placed {
-            Some(buffer) => {
-                UPLOADED_PLACED.store(true, Ordering::Relaxed);
-                buffer
-            }
-            None => host.uav_buffer(crate::hostmem::Pool::Copies, size)?,
-        };
+        let buffer = uploaded_buffer(&host.device, size, || host.uav_buffer(crate::hostmem::Pool::Copies, size))?;
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -3988,6 +3974,32 @@ fn no_upload(shadow: &Shadow) {
 static UPLOADED_PLACED: AtomicBool = AtomicBool::new(false);
 static UPLOADED_UNFILLED: AtomicBool = AtomicBool::new(false);
 
+/// The buffer of an uploaded copy of `size` bytes
+/// ([`Shadow::uploaded_copy`]): a piece of one of the layer's card heaps,
+/// and `committed`'s only when no piece is to be had (a copy past the
+/// largest piece, or a device that refuses to place it).
+fn uploaded_buffer(
+    device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
+    size: u64,
+    committed: impl FnOnce() -> Option<ID3D12Resource>,
+) -> Option<ID3D12Resource> {
+    let placed = crate::heaps::buffer(
+        device,
+        crate::heaps::Kind::Card,
+        crate::hostmem::Pool::Copies,
+        size,
+        windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
+        windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    );
+    match placed {
+        Some(buffer) => {
+            UPLOADED_PLACED.store(true, Ordering::Relaxed);
+            Some(buffer)
+        }
+        None => committed(),
+    }
+}
+
 /// [`owned_upload`] with [`OWNED_SENDS`] held already (`sends`) and the
 /// piece of upload memory cut in that same section (`piece`, of
 /// `shadow.len` bytes at least).
@@ -5020,6 +5032,41 @@ pub(crate) fn near(va: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What [`Shadow::uploaded_copy`] takes its buffer through: a copy that
+    /// fits a piece is placed and nothing is committed for it; only a copy
+    /// past the largest piece (32 MiB) falls to the committed buffer.
+    /// Skipped without a D3D12 device.
+    #[test]
+    fn an_uploaded_copy_is_placed_and_committed_only_past_the_largest_piece() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Direct3D12::{D3D12CreateDevice, ID3D12Device};
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain device creation on the default adapter.
+        if unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.is_err() {
+            eprintln!("no D3D12 device: skipped");
+            return;
+        }
+        let device = device.expect("a device");
+        for size in [1u64 << 16, 3 << 16, 32 << 20] {
+            let mut committed = false;
+            let buffer = uploaded_buffer(&device, size, || {
+                committed = true;
+                None
+            });
+            let buffer = buffer.expect("a placed copy");
+            assert!(!committed, "a copy of {size} bytes is placed, not committed");
+            assert!(UPLOADED_PLACED.load(Ordering::Relaxed));
+            // SAFETY: a live buffer.
+            assert_eq!(unsafe { buffer.GetDesc() }.Width, size);
+        }
+        let mut committed = false;
+        let none = uploaded_buffer(&device, (32 << 20) + (1 << 16), || {
+            committed = true;
+            None
+        });
+        assert!(committed && none.is_none(), "past the largest piece the copy is the committed one");
+    }
 
     #[test]
     fn snapshot_pool_caps_at_kept_and_rejects_oversized_single_buffers() {
