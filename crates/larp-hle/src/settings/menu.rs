@@ -518,7 +518,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     match s.menu.repeat {
         _ if pressed & DIRECTIONS != 0 => {
             let d = pressed & DIRECTIONS;
-            s.menu.repeat = Some((d & d.wrapping_neg(), now + REPEAT_AFTER));
+            s.menu.repeat = Some((d.isolate_lowest_one(), now + REPEAT_AFTER));
         }
         Some((d, _)) if held & d == 0 => s.menu.repeat = None,
         Some((d, at)) if now >= at => {

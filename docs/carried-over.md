@@ -92,6 +92,11 @@ owner's word: the `windows`, `windows-core` and `windows-sys` crates from 0.62.2
 0.101.0, and anyhow (1.0.105), clap (4.6.10), blake3 (1.8.9), memchr (2.8.4), zlib-rs (0.6.9)
 and opus-pure (0.2.6) by a patch release each; `Cargo.lock` follows. The same was done in the
 Darner tree (`62e26cf19` at `before-larp`). larp has the `windows` bump open as its pull request 1257.
+On 2026-12-10 that pull request was merged here at the owner's word (its head
+`abd50c11176960a8f54ff506677f83ae44a784cb`, not merged in larp then): in `playstation.rs` and
+`share.rs` its lines replace ours, which did the same; the workspace drops `windows-core` as it
+does (no crate names it); `rust-version` is 1.98; and its fix of PlayStation pads in auto mode
+(`gameinput.rs`, read only while XInput lists none) and its `.gitignore` lines came with it.
 
 The new `windows` crates need seven lines of larp's code changed, each doing the same as before:
 
@@ -112,8 +117,9 @@ Left where they were:
 - `tracy-client` 0.19.0 and `tracy-client-sys` 0.30.1 (0.19.1 and 0.31.0 exist): larp pins both
   exactly (`=`), as a profiler's client is pinned to its viewer's protocol; the `tracy` feature
   is off in every build made here.
-- `generator` 0.8.11 (0.8.13 exists): the newer one needs Rust 1.95, and the workspace says
-  1.88 (`rust-version`), which cargo keeps to.
+- `generator` 0.8.11 (0.8.13 exists): the newer one needs Rust 1.95, and the workspace said
+  1.88 (`rust-version`), which cargo keeps to. Since pull request 1257 it says 1.98, so it can
+  be raised; not done yet.
 - The lock file of the separate `tools/audio-tests` workspace (one package there is a patch
   release behind): that workspace refuses to build on Windows, so a change to it cannot be
   checked on this PC.
