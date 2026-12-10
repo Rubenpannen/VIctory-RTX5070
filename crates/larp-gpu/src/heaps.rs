@@ -450,7 +450,7 @@ pub(crate) fn make_upload_ahead() -> crate::ahead::Step {
     // pull request 3571, this fork's joining of the two): a take short of
     // room waits for this heap instead of making its own, and this looks
     // again once it has the lock, in case a take made one meanwhile.
-    let _making = MAKE_LOCK[Kind::Upload as usize].lock().unwrap_or_else(|e| e.into_inner());
+    let making = MAKE_LOCK[Kind::Upload as usize].lock().unwrap_or_else(|e| e.into_inner());
     if has_room(&pools()[Kind::Upload as usize]) {
         crate::texevents::upload_room();
         return Step::Done;
@@ -476,6 +476,9 @@ pub(crate) fn make_upload_ahead() -> crate::ahead::Step {
             None
         }
     };
+    // Held over the room check, the driver call and the install only: a
+    // surplus heap's release (another driver call) is made without it.
+    drop(making);
     match surplus {
         // After the lock: `create` counted it, so its release is counted as any other.
         Some((heap, room)) => {

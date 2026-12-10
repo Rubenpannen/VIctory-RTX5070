@@ -103,9 +103,12 @@ Not from an earlier tree: made here, at the owner's word.
 On 2026-12-10, at the owner's word ("merge the low risk PRs"), after a review of larp's open
 pull requests for fixes, speed and tooling (none for Linux or AMD; six judged high risk were
 declined: 3813, 4297, 3858, 3859, 4119, 4920). Each is merged at its head, not merged in larp
-then; each head's base is in our history, so only the pull request's own commits came. None
-changes a file of `larp-shader`, `shader_cache.rs` or a Cargo file: the shader cache is kept.
-(1257 and 1327, merged the same day, are under "Package versions".)
+then; each head's base is in our history, so only the pull request's own commits came. Of the
+first nine none changes a file of `larp-shader`, `shader_cache.rs` or a Cargo file: the shader
+cache is kept. Of those after them (5119, then six at the owner's word with their reviews' open
+points settled here), 3825 changes `emit/lower.rs` and empties the shader cache, and 4059's
+rules by hash have two programs translated again. (1257 and 1327, merged the same day, are
+under "Package versions".)
 
 | Pull request | Head | Merge | What it does | Conflict |
 |---|---|---|---|---|
