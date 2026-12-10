@@ -58,7 +58,14 @@ Cargo file. Later on 2026-12-09 `main` was merged again at the owner's word: com
 and the translator (among them `LARP_HOST_FLOAT` brought back, a CFG simplification pass, and
 the translator's files split into three lists, below), larp's CI, docs and tools. It changed
 translator files and `shader_cache.rs` (the shader cache is emptied) and no file under
-`shaders/replace/` or Cargo file. That commit is **the pin** now:
+`shaders/replace/` or Cargo file. On 2026-12-10 `main` was merged again at the owner's word:
+commit `fc8f8a8a69b2150c5434b00782b773370a13fdd3`, 116 commits past `6e833784`, fixes and
+speed work in `apps/larp`, `larp-core`, `larp-formats`, `larp-game`, `larp-gpu`, `larp-hle`,
+`larp-loader` and `larp-pe`, larp's docs, locales and tools, with no file of `larp-shader`,
+`shader_cache.rs`, file under `shaders/replace/` or Cargo file changed (the shader cache is
+kept). Two pieces of ours yielded to larp's own fixes of the same thing (the names of quality
+levels 4 and 5, and `zip-logs`' pipelines folder: `docs/carried-over.md`). That commit is
+**the pin** now:
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
@@ -215,8 +222,14 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   no warning (2026-12-08: 1 min 37 s, the dependencies already built); the release build
   has not been made there. At `038c34ec` the diag build succeeds with no warning
   (2026-12-09: 1 min 34 s, the dependencies already built); the release build has not been
-  made there. At the pin `6e833784` the diag build succeeds with no warning (2026-12-09:
-  1 min 25 s, after both clippy commands); the release build has not been made there.
+  made there. At `6e833784` the diag build succeeds with no warning (2026-12-09:
+  1 min 25 s, after both clippy commands); the release build has not been made there. At the
+  pin `fc8f8a8a` both builds succeed with no warning (2026-12-10, after both clippy commands:
+  diag 1 min 29 s, then release 57 s).
+- `cargo test -p larp-loader` alone does not compile its tests (larp's, seen 2026-12-10):
+  `detour.rs`' test takes `CreateFileMappingW`, which needs `windows-sys`' `Win32_Security`,
+  a feature only other crates of the workspace turn on. Name another package with it
+  (`-p larp-loader -p larp-hle`) and the features are unified, as in larp's `--workspace` run.
 - The build needs the C++ compiler of Visual Studio (`larp-gpu`'s `build.rs` compiles D3D12MA
   through the `cc` crate) and dxc: `apps/larp/build.rs` compiles the replacement shaders of
   `shaders/replace/` into `target\shader-replace\`. It takes the dxc that `DXC` names, else the
