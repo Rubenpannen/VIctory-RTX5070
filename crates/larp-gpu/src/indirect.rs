@@ -558,12 +558,12 @@ pub(crate) fn split_signature(
 /// through `signature` ([`split_signature`]).
 ///
 /// Each record of the signature sets the group-base root constant of its
-/// part. D3D12 resets root arguments that an indirect command signature
-/// changed to zero once `ExecuteIndirect` completes (Indirect Drawing,
-/// "State leakage"), so the next command reads base 0 without an explicit
-/// restore; other DWORDs of the same root constant block are untouched. The
-/// dispatch-only fallback differs: its bases are set by CPU-recorded
-/// setters the signature does not touch, so it restores 0 itself.
+/// part. What a root argument that an indirect command signature changed
+/// holds once `ExecuteIndirect` completes is not relied on: the caller sets
+/// the group base back to 0 after this call, as the dispatch-only fallback
+/// does after its CPU-recorded setters (this fork's, after vanya890's review
+/// of larp's pull request 1663). Other DWORDs of the same root constant
+/// block are untouched.
 ///
 /// # Safety
 /// An open list with the compute root signature and pipeline of `signature`
@@ -1137,10 +1137,9 @@ mod tests {
         eprintln!("Max1DDispatchSize reported {reported:?}, effective {limit}, path {:?}", split_path(limit));
         if split_path(limit) != SplitPath::Native {
             // Not a pass: the loaded runtime or adapter cannot run the path.
-            eprintln!(
-                "BLOCKED: this runtime/adapter reports {reported:?} < {GROUP_LIMIT}; the native path is not exercised"
-            );
-            return;
+            // A failure, not a skip (this fork's): the test is run only on
+            // purpose, and a pass must mean the native path ran.
+            panic!("BLOCKED: this runtime/adapter reports {reported:?} < {GROUP_LIMIT}; the native path is not exercised");
         }
         let cases = [
             ([GROUP_LIMIT, 1, 1], [GROUP_LIMIT, 1, 1]),

@@ -7275,13 +7275,16 @@ impl State {
                 // dispatch is one command, so no part is offset.
                 list.list.SetComputeRoot32BitConstant(param, 0, dword);
                 list.list.ExecuteIndirect(signature, 1, &bounded, at, None, 0);
-            } else if let (Some(signature), Some(_)) = (split_signature, parts) {
+            } else if let (Some(signature), Some((param, dword))) = (split_signature, parts) {
                 // Split: the GPU-written count says how many parts run; each
                 // part's record sets its own group base (a root constant) and
-                // then dispatches, and the runtime resets that constant to 0
-                // afterwards, so no explicit reset is recorded.
+                // then dispatches. The base is set back to 0 afterwards, as
+                // the other two ways do, whatever the runtime leaves in it
+                // (this fork's, after vanya890's review of larp's pull request
+                // 1663, which asked for the restore that was taken out again).
                 list.keep(signature);
                 crate::indirect::execute_split(&list.list, signature, (&bounded, at));
+                list.list.SetComputeRoot32BitConstant(param, 0, dword);
             } else if let (Some((param, dword)), Some(signature)) = (parts, &fallback_signature) {
                 for part in 0..crate::indirect::SPLIT {
                     list.list.SetComputeRoot32BitConstant(param, part * crate::indirect::PART, dword);
@@ -7383,7 +7386,7 @@ fn split_report(frames: f64) {
         "  indirect dispatches of programs that take their first group's number, per frame: {:.1} executed as the \
          title made them ({cpu:.1} bounded by the CPU's caps, {writer:.1} by their writer's groups, {screen:.1} by \
          the screen's tiles, {unread:.1} with no bound read and nothing read that passes the limit); {split:.1} \
-         executed in two parts through our clamp pass ({} programs), by program, most first: {}",
+         executed in parts through our clamp pass ({} programs), by program, most first: {}",
         cpu + writer + screen + unread,
         by.len(),
         most.join(", "),
