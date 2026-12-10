@@ -49,10 +49,10 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself. The
-/// last five are this fork's (`SWITCHES.md`): a slot search, the title's
-/// barrier calls, DirectStorage reads and the async work pool, none of which
-/// reaches a pipeline's description.
-const RUNTIME_ONLY: [&str; 27] = [
+/// last six are this fork's (`SWITCHES.md`): a slot search, the title's
+/// barrier calls, DirectStorage reads, the async work pool and where buffer
+/// objects' copies are made, none of which reaches a pipeline's description.
+const RUNTIME_ONLY: [&str; 28] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -83,6 +83,7 @@ const RUNTIME_ONLY: [&str; 27] = [
     "LARP_DSTORAGE_HIT_DIRECT",
     "LARP_XASYNC_TIMER",
     "LARP_XASYNC_SPAWN_COUNT",
+    "LARP_UPLOADED_PLACED",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
@@ -748,6 +749,7 @@ mod tests {
             "LARP_DSTORAGE_HIT_DIRECT",
             "LARP_XASYNC_TIMER",
             "LARP_XASYNC_SPAWN_COUNT",
+            "LARP_UPLOADED_PLACED",
         ] {
             assert_eq!(with(Some((key, "1"))), base, "{key}=1 changed the identity");
         }
