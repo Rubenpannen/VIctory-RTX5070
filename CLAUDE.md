@@ -18,7 +18,7 @@ again: commit `54c5a3de1be8bd8ff9399e6b21709ff879048694`, 32 commits past `17ded
 changed neither the translator nor `shaders/replace/` and made mimalloc the global allocator
 of `larp.exe`; and once more: commit `5807999432e8636aa619180ee2defe1999cb8c0e`, 2 commits
 past `54c5a3de`, which changed only `larp-gpu` (pipeline making and the present path, with a
-warm manifest, below) and no translator file; and in the evening once more: commit
+warm manifest) and no translator file; and in the evening once more: commit
 `7c24b49b3ecb252393a9cce9dc21b18e5b36b869`, 11 commits past `58079994`, fixes, tests and
 speed work in `apps/larp`, `larp-gpu`, `larp-hle`, `larp-game` and `larp-loader`, with no
 translator file, `shader_cache.rs`, file under `shaders/replace/` or Cargo file changed (the
@@ -305,30 +305,10 @@ Running:
   sets): `3-` keyboard and mouse, `4-` an Xbox pad, `5-` a PlayStation pad, each for a Series
   S and a Series X. They read the game's folder from `game-dir.txt`, point `LARP_CACHE_DIR`,
   `LARP_DATA_DIR`, `LARP_DLSS_PATH`, `LARP_FSR_PATH` and `LARP_SHADER_REPLACE` at the
-  folder's own `cache\`, `data\` and `bin\`, and start `larp.exe`. As of 2026-12-07 none of
-  them has been run on this PC yet.
+  folder's own `cache\`, `data\` and `bin\`, and start `larp.exe`.
 - The log is `logs\larp-<profile>-<date>-<time>.log` in the folder, a new one at each start.
   The frame lines are `larp_gpu::host`'s "N fps, N ms/frame (...)" and "times between presents
   over N frames".
-- **A new cache needs a warm-up of hours, and a warm-up is never measured.** larp queues
-  every pipeline the title created in earlier runs (60,620) and makes them at the start; its
-  README says input is held until that counter at the top of the window is done. Measured on
-  2026-12-06 in a copy of release `v1.1.12`'s folder (since removed): 11 to 13 pipelines a second in the first minute, then about
-  2.5 a second, with larp using 19 to 20 of the 24 logical processors and 11 GB (16 workers,
-  busy, not waiting); the same with the shader heap at its default and at 2048 MiB. That is
-  over 6 hours for a whole cache. What is made is kept when the title is closed. Since
-  `58079994` larp keeps a warm manifest beside the compiled pipelines
-  (`warm-manifest-v1.bin`, `LARP_WARM_MANIFEST`, on by default): a later start of the same
-  build skips the pipelines already on disk without translating their shaders first. How much
-  that shortens a start here is not measured.
-- **Never start a warm-up unless the owner says so** (owner, 2026-12-06). What needs the title
-  in the world waits for it and is reported as waiting.
-- **An exe we built from unchanged `v1.1.12` reused the cache the shipped `v1.1.12` exe
-  filled** (seen 2026-12-06: it took over the shipped exe's pipeline lists and files). An exe
-  of this tree does not share a shader cache with either: `main` and our two pieces changed
-  the translator. Pipeline files are named by a hash of the translated code
-  (`crates/larp-gpu/src/pipeline/blobs.rs`), so those of programs whose translation did not
-  change are found again.
 - `larp.exe nv-profile --mb 2048` sets the driver's shader heap for `larp.exe` and needs a
   PowerShell started as administrator (from a plain one it fails with
   `NvAPI_DRS_SetSetting failed (-137)`); `larp.exe nv-profile` shows the setting without it.
@@ -346,8 +326,8 @@ Running:
 
 Measuring:
 
-- **There is no baseline on larp yet** (no cache exists: the folders that held partial ones
-  were removed on 2026-12-07) (the Darner tree's `scripts\bench.ps1` cannot read larp's log).
+- **There is no baseline on larp yet** (the Darner tree's `scripts\bench.ps1` cannot read
+  larp's log).
   Runs are two minutes in the world, the log copied aside, the frame lines summarised with one
   method that is written down with the numbers.
 - larp's tools for it (none run here yet): `tools/frame-report/frame_report.py` summarises the
