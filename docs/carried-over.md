@@ -86,6 +86,27 @@ Not from an earlier tree: made here, at the owner's word.
 | `crates/larp-shader/src/emit/by_hash.rs` | Test code only: larp's test `scoped_and_core_sources_are_disjoint_and_unparsed_rules_stay_empty` counts 7 files in `aux_sources`, this fork's `emit/fork_tests.rs` among them (2026-12-10; it failed from `2acc0f121` on). The file is in `sources()` | yes |
 | `crates/larp-gpu/src/pipeline/manifest.rs` | This fork's five runtime switches (`LARP_SLOT_BITS`, `LARP_BARRIER_LEAN`, `LARP_DSTORAGE_HIT_DIRECT`, `LARP_XASYNC_TIMER`, `LARP_XASYNC_SPAWN_COUNT`) join `RUNTIME_ONLY`, so setting one no longer starts a new warm manifest: none reaches a pipeline's description, and an A/B of one of them otherwise started every run that changed it without the manifest (owner, 2026-12-10, after a look at larp's PRs 5003 and 5011, which do the same for larp's own switches). Our two `LARP_SHADER_*` switches change translations and stay in the identity. A fix, no switch. Test `fork_runtime_switches_keep_the_warm_manifest` | no |
 
+## larp's open pull requests merged here
+
+On 2026-12-10, at the owner's word ("merge the low risk PRs"), after a review of larp's open
+pull requests for fixes, speed and tooling (none for Linux or AMD; six judged high risk were
+declined: 3813, 4297, 3858, 3859, 4119, 4920). Each is merged at its head, not merged in larp
+then; each head's base is in our history, so only the pull request's own commits came. None
+changes a file of `larp-shader`, `shader_cache.rs` or a Cargo file: the shader cache is kept.
+(1257 and 1327, merged the same day, are under "Package versions".)
+
+| Pull request | Head | Merge | What it does | Conflict |
+|---|---|---|---|---|
+| 5307 | `c816277cf89fc23b2bb3fba33ac99eb438987654` | `ac08d4459` | `tools/queue-report` rejoins log lines Tee-Object broke | none |
+| 5011 | `e9cc3bc7d9474d56d74fc6e5eb77c30d1b42617f` | `c3e49322c` | `LARP_INPUT_SCRIPT` keeps the warm manifest | `manifest.rs`, with this fork's five runtime switches: both kept |
+| 5003 | `7f94c38ac514c6709154709ec12d1187fdb8b58f` | `a8b5adacd` | `LARP_DSP_REVERB`, `LARP_SUBRENDER_WORKERS` keep the warm manifest | `manifest.rs`, as 5011: all kept (27 names) |
+| 4909 | `b99f14e25647630dd7c072c02a97c2bcdd43e27a` | `1d893f950` | The frame line's copy time in nanoseconds, overlapping wide refreshes at their own wall time | none |
+| 4927 | `5f32ba377c7abf1cd4766a9961522e5553e78b64` | `d30c73dff` | BVH prebuild hook with nothing bound returns; an empty packed-index buffer is sized empty | none |
+| 995 | `598e26599cd8238dc529455108a2a27e47b07dc0` | `610bd12f9` | Ray counting in six replacements only with `LARP_RT_COUNTS` (diag builds) | none |
+| 2079 | `bfbbc062e849ccd786bfdd180acfd14a098344b3` | `285a30587` | `LARP_AB` flips perf flags within one run; `tools/ab.py` | docs row beside `LARP_HEAP_COALESCE`: both kept |
+| 664 | `33c2cf9eb60e1e4ece715351c4759508d6032dc4` | `cfde0f1cd` | `tools/measure` scripts (`Measure-Scene`, `Invoke-AB`, `Compare-Runs`) | none |
+| 3863 | `679812f438ff0a25a680f303b2b041881a2869cc` | `a0b697b70` | `LARP_DEFER_LISTS` (`0` by default, `1`, `auto`): list calls translated on larp's threads | none |
+
 ## Package versions
 
 On 2026-12-06 the packages in larp's `Cargo.toml` were raised to their newest releases, at the

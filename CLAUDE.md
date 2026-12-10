@@ -67,7 +67,10 @@ kept). Two pieces of ours yielded to larp's own fixes of the same thing (the nam
 levels 4 and 5, and `zip-logs`' pipelines folder: `docs/carried-over.md`). That commit is
 **the pin** now (on top of it, larp's open pull requests 1257, the `windows` crates at 0.101,
 at `abd50c11`, and 1327, a `.env` file for `larp.exe`, at `8a18e5d3`, are merged at the owner's
-word of 2026-12-10: `docs/carried-over.md`):
+word of 2026-12-10, and later that day nine more judged low risk: 5307, 5011, 5003, 4909,
+4927, 995, 2079, 664 and 3863, each at its head, none of them changing the translator,
+`shader_cache.rs` or a Cargo file; `docs/carried-over.md`, "larp's open pull requests merged
+here", names their heads):
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
@@ -344,11 +347,19 @@ Running:
 Measuring:
 
 - **There is no baseline on larp yet** (no cache exists: the folders that held partial ones
-  were removed on 2026-12-07), and larp has no measuring script (the Darner
-  tree's
-  `scripts\bench.ps1` cannot read larp's log). Runs are two minutes in the world, the log
-  copied aside, the frame lines summarised with one method that is written down with the
-  numbers.
+  were removed on 2026-12-07) (the Darner tree's `scripts\bench.ps1` cannot read larp's log).
+  Runs are two minutes in the world, the log copied aside, the frame lines summarised with one
+  method that is written down with the numbers.
+- larp's tools for it (none run here yet): `tools/frame-report/frame_report.py` summarises the
+  frame lines of a log between two times; `tools/measure` (pull request 664) runs a scripted
+  scene with PresentMon (`Measure-Scene.ps1`, which starts the title: asked for each time),
+  alternates arms with the pipeline cache put back (`Invoke-AB.ps1`) and compares them
+  (`Compare-Runs.ps1`, `analyze.py`); `LARP_AB` (pull request 2079) flips perf flags within one
+  run, read by `tools/ab.py`.
+- Since pull request 995 the replacement shaders a build compiles into `target\shader-replace`
+  depend on the profile: a diag build's count rays (`LARP_RT_COUNTS`), a release build's do
+  not, and each build compiles them all again when the other built last. `make-larp-folder.ps1`
+  copies whichever was built last, so `-Build` (release) right before it.
 - The Darner tree's last numbers, for the record only (its diag build, `bench.ps1`, hardware
   ray tracing, two runs): medians of 26.9 and 27.3 fps, 1 % lows of 11 to 13. They are not
   comparable with a hand-played run of larp.
