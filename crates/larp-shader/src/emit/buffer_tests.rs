@@ -1933,7 +1933,9 @@ pub(super) mod gpu {
             } else {
                 (h & 0x3FF | 0x400) << 13 & 0x7F_FFFF | ((h >> 10) + 112) << 23
             };
-            let tie = ((f32::from_bits(v) as f64 + 2f64.powi(((h >> 10).max(1) as i32) - 25)) as f32).to_bits();
+            // Half a step of half h (a step is 2^(max(e,1) - 25)); this fork's correction, a whole
+            // step gave the next half, not the tie.
+            let tie = ((f32::from_bits(v) as f64 + 2f64.powi(((h >> 10).max(1) as i32) - 26)) as f32).to_bits();
             for b in [v, tie] {
                 inputs.extend([b.wrapping_sub(1), b, b + 1]);
             }

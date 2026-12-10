@@ -5459,7 +5459,7 @@ impl<'a> Lower<'a> {
     /// `bits(s) - bits(C)`; the carry out of the binade is the next exponent, and |f|
     /// clamped to 65520 carries to infinity (the clamp also takes infinity and NaN there).
     /// An f32 denormal that the `fadd` flushes reads as zero, which is its f16 result too.
-    /// It needs only a correctly rounded `fadd`, as the pre-round of #2575 does. The same
+    /// It needs only a correctly rounded `fadd`. The same
     /// bits as the bit path for all 2^32 inputs on the CPU (with and without FTZ) and on an
     /// RTX 5070 Ti (driver 610.88); `rne_tests` checks the model below.
     fn f16_bits_rne(&mut self, f: V) -> V {
@@ -15964,8 +15964,6 @@ mod rne_tests {
         assert_eq!(checked, 3 << 20);
     }
 }
-
-
 
 /// [`Lower::rcp_rounded`] on bits: `r` (near `1 / a`) moved to the rounded reciprocal.
 #[cfg(test)]
