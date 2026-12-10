@@ -76,10 +76,31 @@ const TITLE: [Words; 25] = [
 /// under names no longer asked for.
 const GENERATION: u32 = 1;
 
+/// Distinct 16x-promoted forms of the anisotropic entries in [`TITLE`]
+/// (`TITLE[10]`, `TITLE[14]`, `TITLE[16]`/`TITLE[17]`, `TITLE[18]`), primed
+/// immediately after [`TITLE`] at places `25..29` only when opt-in
+/// `LARP_ANISO_16=1` is latched for this run. Assigning separate places isolates
+/// promoted blobs from default-off blobs (affected pipelines recompile once on
+/// first opt-in run, then hit cache with zero per-run fallback). Append only.
+const TITLE_ANISO16: [Words; 4] = [
+    [0x55, 0x1, 0x1, 0x1, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x4, 0x4, 0x4, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x3, 0x3, 0x3, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x1, 0x1, 0x1, 0xbfc00000, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+];
+
+fn seeded_at(place: usize, seeded_len: usize) -> Option<&'static Words> {
+    if place >= seeded_len {
+        return None;
+    }
+    TITLE.get(place).or_else(|| place.checked_sub(TITLE.len()).and_then(|i| TITLE_ANISO16.get(i)))
+}
+
 /// The samplers made, by place, and their root signatures: kept, so that the
 /// driver keeps the places.
 struct Made {
     samplers: Vec<Words>,
+    seeded_len: usize,
     _roots: Vec<ID3D12RootSignature>,
 }
 
@@ -89,42 +110,61 @@ unsafe impl Send for Made {}
 /// Set by [`prime`] where the order matters (NVIDIA, native Windows).
 static MADE: OnceLock<Mutex<Made>> = OnceLock::new();
 
+fn seed_samplers(prime_aniso16: bool) -> Vec<Words> {
+    if prime_aniso16 {
+        TITLE.iter().chain(&TITLE_ANISO16).copied().collect()
+    } else {
+        TITLE.to_vec()
+    }
+}
+
 /// Makes the title's samplers in their order. Called right after the device
 /// is made, before anything else has a static sampler.
 pub(crate) fn prime(device: &ID3D12Device) {
     if crate::host::on_wine() || !nvidia(device) {
         return;
     }
-    let mut roots = Vec::with_capacity(TITLE.len());
-    for w in &TITLE {
+    let seeded = seed_samplers(crate::sampler::aniso_16_active());
+    let seeded_len = seeded.len();
+    let mut roots = Vec::with_capacity(seeded_len);
+    for w in &seeded {
         match root_with(device, w) {
             Ok(root) => roots.push(root),
             Err(e) => {
                 // The places after it would be off: [`places`] then names
                 // every blob for this run alone.
                 tracing::warn!(error = %e, sampler = ?w, "static samplers: one was refused, pipelines with any are not kept");
-                let _ = MADE.set(Mutex::new(Made { samplers: Vec::new(), _roots: roots }));
+                let _ = MADE.set(Mutex::new(Made {
+                    samplers: Vec::new(),
+                    seeded_len: 0,
+                    _roots: roots,
+                }));
                 return;
             }
         }
     }
     tracing::info!(samplers = roots.len(), "static samplers: made first, in a fixed order (NVIDIA)");
-    let _ = MADE.set(Mutex::new(Made { samplers: TITLE.to_vec(), _roots: roots }));
+    let _ = MADE.set(Mutex::new(Made {
+        samplers: seeded,
+        seeded_len,
+        _roots: roots,
+    }));
 }
 
 /// What the name of a blob takes besides its root signature: the places of
 /// its samplers. Empty without samplers and where the order does not matter.
-/// For a sampler not in [`TITLE`] the place is this run's own, and so is the
-/// name: a later run never reads the blob. Call before the root signature is
+/// For a sampler not in the primed list ([`seeded_at`]) the place is this run's
+/// own, and so is the name: a later run never reads the blob. Call before the root signature is
 /// made.
 pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u8> {
     let Some(made) = MADE.get().filter(|_| !samplers.is_empty()) else {
         return Vec::new();
     };
     let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
-    let Made { samplers: list, _roots: roots } = &mut *made;
+    let Made { samplers: list, seeded_len, _roots: roots } = &mut *made;
     places_in(
         list,
+        *seeded_len,
         samplers,
         || {
             RUN_OWN.set(true);
@@ -140,9 +180,11 @@ pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u
 /// [`places`] without the device: looks each sampler up in `made` (the
 /// samplers made, by place), appends one not there and calls `unlisted` with
 /// it to make it, and gives the bytes of [`encode`]. `run` is asked only for
-/// a sampler whose place is not its index in [`TITLE`].
+/// a sampler whose place is not its index in the primed list ([`seeded_at`]:
+/// [`TITLE`], then [`TITLE_ANISO16`] when `LARP_ANISO_16` primed them too).
 fn places_in(
     made: &mut Vec<Words>,
+    seeded_len: usize,
     samplers: &[StaticSampler],
     run: impl Fn() -> u128,
     mut unlisted: impl FnMut(&Words),
@@ -156,13 +198,13 @@ fn places_in(
             made.push(w);
             made.len() - 1
         });
-        places.push((place as u32, (TITLE.get(place) != Some(&w)).then(&run)));
+        places.push((place as u32, (seeded_at(place, seeded_len) != Some(&w)).then(&run)));
     }
     encode(&places)
 }
 
 /// The bytes [`places`] gives: the [`GENERATION`], then each place, followed
-/// by this run's number for one not in [`TITLE`]. Nothing for no places.
+/// by this run's number for one not in the primed list. Nothing for no places.
 fn encode(places: &[(u32, Option<u128>)]) -> Vec<u8> {
     if places.is_empty() {
         return Vec::new();
@@ -285,10 +327,110 @@ mod tests {
         }
     }
 
+    /// [`places_in`] as the tests of larp's pull request 2910 ask it (this fork's, for its
+    /// merge over the [`GENERATION`]): the name, and whether this run's number went in.
+    fn looked(
+        made: &mut Vec<Words>,
+        seeded_len: usize,
+        samplers: &[StaticSampler],
+        unlisted: impl FnMut(&Words),
+    ) -> (Vec<u8>, bool) {
+        let took = std::cell::Cell::new(false);
+        let name = places_in(
+            made,
+            seeded_len,
+            samplers,
+            || {
+                took.set(true);
+                7
+            },
+            unlisted,
+        );
+        (name, took.get())
+    }
+
     #[test]
     fn the_titles_samplers_are_distinct() {
-        let distinct: std::collections::HashSet<_> = TITLE.iter().collect();
-        assert_eq!(distinct.len(), TITLE.len());
+        let all: Vec<_> = TITLE.iter().chain(&TITLE_ANISO16).collect();
+        let distinct: std::collections::HashSet<_> = all.iter().copied().collect();
+        assert_eq!(distinct.len(), all.len());
+    }
+
+    #[test]
+    fn promoted_title_anisotropic_samplers_get_deterministic_places_and_isolate_blob_names() {
+        let mut made: Vec<Words> = TITLE.iter().chain(&TITLE_ANISO16).copied().collect();
+        let seeded_len = made.len();
+        assert!(made.starts_with(&TITLE), "identity() keeps b\"title places\"");
+
+        // Every original TITLE sampler keeps its original 0..25 place with zero run() fallback.
+        for (i, w) in TITLE.iter().enumerate() {
+            let (name, run_own) = looked(&mut made, seeded_len, &[sampler(w)], |_| panic!("unexpected new sampler"));
+            assert_eq!(name, encode(&[(i as u32, None)]));
+            assert!(!run_own);
+        }
+
+        // Every anisotropic TITLE entry promoted to 16x hits TITLE_ANISO16 (places 25..29)
+        // with zero run() fallback, and produces a distinct VICBLOB1 blob name from its
+        // unpromoted form.
+        let mut promoted_count = 0usize;
+        for (i, w) in TITLE.iter().enumerate() {
+            let orig = sampler(w);
+            let promoted = crate::sampler::promote_static_sampler(&orig, true);
+            if !crate::sampler::is_anisotropic_filter(orig.filter) {
+                assert_eq!(promoted, orig);
+                continue;
+            }
+            promoted_count += 1;
+            assert_eq!(promoted.max_anisotropy, 16);
+
+            let (orig_places, orig_run_own) = looked(&mut made, seeded_len, &[orig], |_| panic!("unexpected new sampler"));
+            let (prom_places, prom_run_own) = looked(&mut made, seeded_len, &[promoted], |_| panic!("unexpected new sampler"));
+            assert!(!orig_run_own);
+            assert!(!prom_run_own, "promoted TITLE[{i}] fell back to run()");
+            assert_ne!(orig_places, prom_places, "promoted TITLE[{i}] must use a distinct place");
+            assert_eq!(prom_places.len(), 14 + 4 + 4, "no 16-byte run() suffix");
+
+            let orig_blob = super::super::blobs::name("graphics", &orig_places, &[b"dxil"], "state");
+            let prom_blob = super::super::blobs::name("graphics", &prom_places, &[b"dxil"], "state");
+            assert_ne!(orig_blob, prom_blob, "VICBLOB1 names must isolate 2/4/8x from 16x");
+        }
+        assert_eq!(promoted_count, 5, "all 5 anisotropic entries in TITLE covered");
+        assert_eq!(made.len(), TITLE.len() + TITLE_ANISO16.len());
+
+        // An unlisted sampler still falls back to run().
+        let mut other = TITLE[0];
+        other[4] = 0.25f32.to_bits();
+        let mut added = 0usize;
+        let (other_places, other_run_own) = looked(&mut made, seeded_len, &[sampler(&other)], |_| added += 1);
+        assert_eq!(added, 1);
+        assert!(other_run_own);
+        assert_eq!(other_places.len(), 14 + 4 + 4 + 16);
+    }
+
+    #[test]
+    fn unprimed_title_aniso16_keeps_title_slots_and_marks_16x_run_own() {
+        let mut made = seed_samplers(false);
+        let seeded_len = made.len();
+        assert_eq!(seeded_len, TITLE.len());
+        assert_eq!(made.len(), 25);
+        assert_eq!(seed_samplers(true).len(), TITLE.len() + TITLE_ANISO16.len());
+
+        // Original TITLE samplers stay deterministic at 0..25 with zero run() fallback.
+        for (i, w) in TITLE.iter().enumerate() {
+            let (name, run_own) = looked(&mut made, seeded_len, &[sampler(w)], |_| panic!("unexpected new sampler"));
+            assert_eq!(name, encode(&[(i as u32, None)]));
+            assert!(!run_own);
+        }
+
+        // When TITLE_ANISO16 was NOT primed (`seeded_len == TITLE.len()`), a 16x sampler
+        // dynamically landing at slot 25 must NOT be misclassified as seeded.
+        let mut added = 0usize;
+        let (prom_places, prom_run_own) =
+            looked(&mut made, seeded_len, &[sampler(&TITLE_ANISO16[0])], |_| added += 1);
+        assert_eq!(added, 1);
+        assert!(prom_run_own, "unprimed 16x sampler at slot 25 must carry run() suffix");
+        assert_eq!(prom_places.len(), 14 + 4 + 4 + 16);
+        assert_eq!(made.len(), TITLE.len() + 1);
     }
 
     /// A blob written by larp 1.2.2 to 1.2.6-rc.1 was named by
@@ -342,20 +484,20 @@ mod tests {
         let mut made = TITLE.to_vec();
 
         for (i, w) in TITLE.iter().enumerate() {
-            let now = places_in(&mut made, &[sampler(w)], run, |_| made_now.set(made_now.get() + 1));
+            let now = places_in(&mut made, TITLE.len(), &[sampler(w)], run, |_| made_now.set(made_now.get() + 1));
             let before = [b"sampler places".as_slice(), &(i as u32).to_le_bytes()].concat();
             assert_eq!(now, tag(&[i as u32]));
             assert_ne!(now, before);
             assert_ne!(named(&now), named(&before));
         }
-        let two = places_in(&mut made, &[sampler(&TITLE[3]), sampler(&TITLE[5])], run, |_| unreachable!());
+        let two = places_in(&mut made, TITLE.len(), &[sampler(&TITLE[3]), sampler(&TITLE[5])], run, |_| unreachable!());
         assert_eq!(two, tag(&[3, 5]));
         assert_ne!(named(&two), named(&[b"sampler places".as_slice(), &3u32.to_le_bytes(), &5u32.to_le_bytes()].concat()));
         assert_eq!((runs.get(), made_now.get(), made.len()), (0, 0, TITLE.len()));
 
         let mut other = TITLE[0];
         other[4] = 0.25f32.to_bits();
-        let first = places_in(&mut made, &[sampler(&TITLE[2]), sampler(&other)], run, |w| {
+        let first = places_in(&mut made, TITLE.len(), &[sampler(&TITLE[2]), sampler(&other)], run, |w| {
             assert_eq!(*w, other);
             made_now.set(made_now.get() + 1);
         });
@@ -363,11 +505,11 @@ mod tests {
         own.extend(run_id.to_le_bytes());
         assert_eq!(first, own);
         assert_eq!((runs.get(), made_now.get(), made.len(), made[TITLE.len()]), (1, 1, TITLE.len() + 1, other));
-        let again = places_in(&mut made, &[sampler(&TITLE[2]), sampler(&other)], run, |_| unreachable!());
+        let again = places_in(&mut made, TITLE.len(), &[sampler(&TITLE[2]), sampler(&other)], run, |_| unreachable!());
         assert_eq!(again, first);
         assert_eq!((runs.get(), made.len()), (2, TITLE.len() + 1));
 
-        let none = places_in(&mut made, &[], run, |_| unreachable!());
+        let none = places_in(&mut made, TITLE.len(), &[], run, |_| unreachable!());
         assert!(none.is_empty());
         assert_eq!(runs.get(), 2);
         assert_eq!(named(&none), super::super::blobs::name("compute", root, &[b"code"], ""));
