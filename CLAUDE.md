@@ -65,7 +65,9 @@ speed work in `apps/larp`, `larp-core`, `larp-formats`, `larp-game`, `larp-gpu`,
 `shader_cache.rs`, file under `shaders/replace/` or Cargo file changed (the shader cache is
 kept). Two pieces of ours yielded to larp's own fixes of the same thing (the names of quality
 levels 4 and 5, and `zip-logs`' pipelines folder: `docs/carried-over.md`). That commit is
-**the pin** now:
+**the pin** now (on top of it, larp's open pull requests 1257, the `windows` crates at 0.101,
+at `abd50c11`, and 1327, a `.env` file for `larp.exe`, at `8a18e5d3`, are merged at the owner's
+word of 2026-12-10: `docs/carried-over.md`):
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
@@ -225,7 +227,8 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   made there. At `6e833784` the diag build succeeds with no warning (2026-12-09:
   1 min 25 s, after both clippy commands); the release build has not been made there. At the
   pin `fc8f8a8a` both builds succeed with no warning (2026-12-10, after both clippy commands:
-  diag 1 min 29 s, then release 57 s).
+  diag 1 min 29 s, then release 57 s), and again with pull requests 1257 and 1327 merged on
+  top (diag 1 min 44 s, release 1 min 03 s).
 - `cargo test -p larp-loader` alone does not compile its tests (larp's, seen 2026-12-10):
   `detour.rs`' test takes `CreateFileMappingW`, which needs `windows-sys`' `Win32_Security`,
   a feature only other crates of the workspace turn on. Name another package with it

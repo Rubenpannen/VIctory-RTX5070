@@ -97,6 +97,10 @@ On 2026-12-10 that pull request was merged here at the owner's word (its head
 `share.rs` its lines replace ours, which did the same; the workspace drops `windows-core` as it
 does (no crate names it); `rust-version` is 1.98; and its fix of PlayStation pads in auto mode
 (`gameinput.rs`, read only while XInput lists none) and its `.gitignore` lines came with it.
+The same day larp's open pull request 1327 was merged too (head
+`8a18e5d355004358c021672a118467364fae1759`): `larp.exe` takes the `LARP_*` variables of a
+`.env` file in the folder it is started in, with the new package `dotenvy` 0.15.7 (its newest
+release); `.env` is ignored by git, above this fork's block.
 
 The new `windows` crates need seven lines of larp's code changed, each doing the same as before:
 

@@ -76,6 +76,8 @@ Thumbs.db
 # A mod's overlay settings (DLSS Enabler writes it into the folder the launcher runs from)
 /imgui.ini
 
+.env
+
 # ---------------------------------------------------------------------------
 # From here on: this fork's block, not larp's (larp's lines are the ones above).
 # RULE #1: nothing from the game is ever committed, except the title's shader
