@@ -39,6 +39,7 @@ The Windows NVIDIA v1.3.0 launcher ignores both files. To override a variable on
 | `LARP_CONTROLS` | `auto`, `mnk`, `pad` | `auto` | `mnk` forces PC Mouse & Keyboard mode; `pad` disables Raw Input mouse capture; `auto` uses KB+M until a gamepad is used. |
 | `LARP_SDL_PATH` | Folder containing `SDL3.dll` | Folder containing `larp.exe` | Sets where the optional SDL controller backend looks for its DLL. See the [controller guide](controls-and-input.md) for SDL and native DualSense support. |
 | `LARP_CONTROLS_INI` | `<path>` | unset (searched) | Explicit `controls.ini` to load. Unset, it is searched at the Larp root and in `data\7952987A\`, beside `larp.exe`, then in the working directory. |
+| `LARP_INPUT_SCRIPT` | `<path>` | unset | Timed scripted gamepad input on host pad slot 0, for runs nobody plays: one step per line (`<when> <what>`, `#` starts a comment; `<when>` is `<seconds>s` or `f<frame>`, `<what>` is `press`/`down`/`up <button>`, `stick <l\|r> <x> <y>` or `trigger <l\|r> <v>`). Slot 0 is then always connected, with the script's state merged over the host pad there. The path is not part of the pipeline warm manifest identity, so a harness that gives each run its own script file reuses the saved manifest. |
 | `LARP_MOUSE_SENS` | float (e.g. `1.0`, `1.5`) | `1.0` | Mouse look sensitivity multiplier (can also be set in `controls.ini`). |
 | `LARP_MOUSE_INVERT_Y` | `0`, `1` | `0` | Inverts vertical mouse look when `1`. |
 | `LARP_WHEEL_SCROLL_INVERT` | `0`, `1` | `0` | Inverts scroll-wheel weapon/radio cycling direction. |
