@@ -44,7 +44,7 @@
 //! indexed heaps keep what their first use copied.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -2237,7 +2237,9 @@ impl Shadow {
     /// to the next 64 KiB. A copy too large for a piece, or one the device
     /// refuses to place, is committed and zeroed, as before, and so is one
     /// asked for `zeroed`: the copy whose first upload cannot be made
-    /// ([`lookup`]), which nothing else would fill.
+    /// ([`lookup`]), which nothing else would fill. If that committed buffer
+    /// cannot be made, the lookup has no copy, as when a copy could not be
+    /// made at all: a placed copy is never handed out unfilled.
     fn uploaded_copy(object: Arc<crate::bufobj::Object>, zeroed: bool) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
@@ -3961,11 +3963,6 @@ fn no_upload(shadow: &Shadow) {
     }
 }
 
-/// Whether a placed uploaded copy was left without its first upload
-/// because no committed one could be made in its place ([`lookup`], said
-/// once).
-static UPLOADED_UNFILLED: AtomicBool = AtomicBool::new(false);
-
 /// The buffer of an uploaded copy of `size` bytes
 /// ([`Shadow::uploaded_copy`]): a piece of one of the layer's card heaps,
 /// and `committed`'s when it has to be `zeroed` or no piece is to be had
@@ -4659,18 +4656,12 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
                                 // a committed one, zeroed by the system as
                                 // it always was, takes the placed one's
                                 // place (not stored yet: no list has it).
+                                // Without that one there is no copy: a
+                                // placed copy is never stored unfilled.
                                 if let Some(object) = copy.uploaded.clone() {
-                                    match Shadow::uploaded_copy(object, true) {
-                                        Some(zeroed) => lost(std::mem::replace(&mut copy, Arc::new(zeroed))),
-                                        None if !UPLOADED_UNFILLED.swap(true, Ordering::Relaxed) => tracing::error!(
-                                            start = format_args!("{:#x}", copy.start),
-                                            len = copy.len,
-                                            "buffer objects: an uploaded copy got no first upload (no upload memory) \
-                                             and no committed buffer could be made in its place: if it is placed its \
-                                             bytes are a former buffer's, not zeros (said once)"
-                                        ),
-                                        None => {}
-                                    }
+                                    let zeroed = Shadow::uploaded_copy(object, true);
+                                    lost(copy);
+                                    copy = Arc::new(zeroed?);
                                 }
                             }
                         }
