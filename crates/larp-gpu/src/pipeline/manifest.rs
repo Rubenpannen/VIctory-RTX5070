@@ -786,7 +786,12 @@ mod tests {
     /// shader replacements, or the blobs' own switch.
     #[test]
     fn runtime_knobs_never_name_a_description_input() {
-        let inputs = larp_shader::SWITCHES.iter().copied().chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS"]);
+        // LARP_ANISO_16 (larp's pull request 2910) changes static samplers, and so root
+        // signatures and blob names: it stays in the identity (this fork's addition).
+        let inputs = larp_shader::SWITCHES
+            .iter()
+            .copied()
+            .chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS", "LARP_ANISO_16"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");
             assert!(!RUNTIME_ONLY.contains(&input), "{input} is listed as runtime-only");
