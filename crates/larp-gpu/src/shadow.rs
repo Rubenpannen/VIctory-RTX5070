@@ -3963,6 +3963,16 @@ fn no_upload(shadow: &Shadow) {
     }
 }
 
+/// What stands for a placed copy whose first upload cannot be made
+/// ([`lookup`]): the copy `zeroed` makes (a committed buffer, zeros), or
+/// none when it makes none. The placed one is let go either way and is
+/// never the answer: its piece holds a former buffer's bytes.
+fn in_place_of_unfilled<T>(placed: T, zeroed: impl FnOnce() -> Option<T>, let_go: impl FnOnce(T)) -> Option<T> {
+    let zeroed = zeroed();
+    let_go(placed);
+    zeroed
+}
+
 /// The buffer of an uploaded copy of `size` bytes
 /// ([`Shadow::uploaded_copy`]): a piece of one of the layer's card heaps,
 /// and `committed`'s when it has to be `zeroed` or no piece is to be had
@@ -4659,9 +4669,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
                                 // Without that one there is no copy: a
                                 // placed copy is never stored unfilled.
                                 if let Some(object) = copy.uploaded.clone() {
-                                    let zeroed = Shadow::uploaded_copy(object, true);
-                                    lost(copy);
-                                    copy = Arc::new(zeroed?);
+                                    copy = in_place_of_unfilled(copy, || Shadow::uploaded_copy(object, true).map(Arc::new), lost)?;
                                 }
                             }
                         }
@@ -5032,6 +5040,20 @@ pub(crate) fn near(va: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A placed copy with no first upload is never the answer: the zeroed
+    /// copy stands for it, or nothing does, and it is let go in both cases.
+    #[test]
+    fn an_unfilled_placed_copy_is_never_stored() {
+        let mut let_go = Vec::new();
+        let stored = in_place_of_unfilled("placed", || Some("zeroed"), |copy| let_go.push(copy));
+        assert_eq!(stored, Some("zeroed"));
+        assert_eq!(let_go, ["placed"]);
+        let mut let_go = Vec::new();
+        let stored = in_place_of_unfilled("placed", || None, |copy| let_go.push(copy));
+        assert_eq!(stored, None, "no committed buffer: no copy, not the placed one");
+        assert_eq!(let_go, ["placed"]);
+    }
 
     /// What [`Shadow::uploaded_copy`] takes its buffer through: a copy that
     /// fits a piece is placed and nothing is committed for it; only a copy
