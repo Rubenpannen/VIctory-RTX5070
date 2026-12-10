@@ -69,7 +69,11 @@ larp's open pull requests 1257, the `windows` crates at 0.101, at `abd50c11`, an
 `.env` file for `larp.exe`, at `8a18e5d3`, are merged at the owner's word of 2026-12-10, and
 later that day nine more judged low risk: 5307, 5011, 5003, 4909, 4927, 995, 2079, 664 and
 3863, each at its head, none of them changing the translator, `shader_cache.rs` or a Cargo
-file, and 5119 at its head behind this fork's switch `LARP_UPLOADED_PLACED`, off by default
+file, and 5119 at its head behind this fork's switch `LARP_UPLOADED_PLACED`, off by default,
+and six more at the owner's word, with their reviews' open points settled here: 4059, 3825
+(which empties the shader cache), 1663, 2910 (`LARP_ANISO_16`), 3571 (its hold behind this
+fork's `LARP_PC_HEAP_HOLD`) and 3662 with cuda-cat's fixes (`LARP_UPLOAD_SINGLEFLIGHT`,
+`LARP_UPLOAD_AHEAD`, `LARP_COPIES_PLACED`), every new switch off by default
 (`docs/carried-over.md`, "larp's open pull requests merged here", names their heads). Later on
 2026-12-10 `main` was merged again at the owner's word: commit
 `712074ef150fc6a457d37fbbe9cd6d59f17f89aa`, 47 commits past `fc8f8a8a`, fixes, tests and
