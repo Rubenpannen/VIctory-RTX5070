@@ -790,7 +790,7 @@ mod tests {
         let aux = crate::aux_sources();
         assert!(!core.is_empty());
         assert_eq!(scoped.len(), 8);
-        assert_eq!(aux.len(), 6); // 5 of larp's and this fork's `emit/image_tests.rs`
+        assert_eq!(aux.len(), 7); // 5 of larp's and this fork's `emit/image_tests.rs` and `emit/fork_tests.rs`
         for s in scoped {
             assert!(!core.contains(s), "scoped source leaked into core sources");
             assert!(!aux.contains(s), "scoped source overlapped aux sources");
