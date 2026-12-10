@@ -18,9 +18,14 @@ enum Rule {
 }
 
 const WHOLE: &[(u64, Rule)] = include!("../src/emit/by_hash/whole.rs");
+const STRIPPED_GONE: &[u64] = include!("../src/emit/by_hash/stripped_gone.rs");
 
 /// Their stripped forms leave 4x4 squares in the reflections on car paint and glass
-/// on a host of 32-lane waves; wave-wide, every skip kept, they do not.
+/// on a host of 32-lane waves; wave-wide, every skip kept, they do not. Each also stays
+/// in `STRIPPED_GONE`, as the tiled shadow programs do (`tests/tiled_shadows.rs`): should
+/// the wave-wide form be refused, `emit_forms` goes on to the stripped forms, which keep
+/// their marks only for the programs that list names (this fork's addition, after
+/// kadiratesdev's review of larp's pull request 4059).
 #[test]
 fn ssr_ray_pre_passes_run_wave_wide() {
     let programs: [(u64, &str); 2] = [
@@ -30,5 +35,6 @@ fn ssr_ray_pre_passes_run_wave_wide() {
     for (hash, name) in programs {
         let rule = WHOLE.iter().find(|e| e.0 == hash).map(|e| e.1);
         assert_eq!(rule, Some(Rule::WaveWide), "{name} ({hash:016x})");
+        assert!(STRIPPED_GONE.contains(&hash), "{name} ({hash:016x}) left STRIPPED_GONE");
     }
 }
