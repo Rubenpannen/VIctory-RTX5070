@@ -20,6 +20,7 @@
 /out/
 
 **/*.rs.bk
+measure-out/
 
 # Executables, libraries, symbols
 *.exe
