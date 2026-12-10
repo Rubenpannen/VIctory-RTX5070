@@ -2,7 +2,9 @@
 
 The `LARP_*` switches this fork adds to larp, and only those: larp's own are in
 `docs/environment-variables.md`. Each is off unless set, and stays only if it proves itself
-(`CLAUDE.md`). Where each is read, a comment says what it does.
+(`CLAUDE.md`). Where each is read, a comment says what it does. A switch that changes no
+translation is listed in the warm manifest's `RUNTIME_ONLY`
+(`crates/larp-gpu/src/pipeline/manifest.rs`), so setting it keeps the manifest.
 
 | Switch | What it does | Read in | Changes a translation | State |
 |---|---|---|---|---|

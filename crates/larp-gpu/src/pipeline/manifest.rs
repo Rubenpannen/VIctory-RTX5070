@@ -48,8 +48,10 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
-/// itself.
-const RUNTIME_ONLY: [&str; 19] = [
+/// itself. The last five are this fork's (`SWITCHES.md`): a slot search, the
+/// title's barrier calls, DirectStorage reads and the async work pool, none
+/// of which reaches a pipeline's description.
+const RUNTIME_ONLY: [&str; 24] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -69,6 +71,11 @@ const RUNTIME_ONLY: [&str; 19] = [
     "LARP_STACKS",
     "LARP_STACKS_AT_KILL",
     "LARP_TITLE_WATCHDOG",
+    "LARP_SLOT_BITS",
+    "LARP_BARRIER_LEAN",
+    "LARP_DSTORAGE_HIT_DIRECT",
+    "LARP_XASYNC_TIMER",
+    "LARP_XASYNC_SPAWN_COUNT",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
@@ -708,6 +715,32 @@ mod tests {
             assert_eq!(with(Some((key, value))), base, "{key}={value} changed the identity");
         }
         assert_ne!(with(Some(("LARP_RESOLUTION", "3840x2160"))), base);
+    }
+
+    /// This fork's runtime switches keep the manifest, so an A/B of one of
+    /// them does not start every other run without it; its translator
+    /// switches still change the identity.
+    #[test]
+    fn fork_runtime_switches_keep_the_warm_manifest() {
+        let with = |extra: Option<(&str, &str)>| {
+            let mut p = parts();
+            let vars = [("LARP_SHADER_REPLACE", "1")].into_iter().chain(extra);
+            p.env = blob_env(vars.map(|(k, v)| (OsString::from(k), OsString::from(v))));
+            p.identity()
+        };
+        let base = with(None);
+        for key in [
+            "LARP_SLOT_BITS",
+            "LARP_BARRIER_LEAN",
+            "LARP_DSTORAGE_HIT_DIRECT",
+            "LARP_XASYNC_TIMER",
+            "LARP_XASYNC_SPAWN_COUNT",
+        ] {
+            assert_eq!(with(Some((key, "1"))), base, "{key}=1 changed the identity");
+        }
+        for key in ["LARP_SHADER_BARRIER_DEDUP", "LARP_SHADER_WIDE_LOADS"] {
+            assert_ne!(with(Some((key, "1"))), base, "{key}=1 kept the identity");
+        }
     }
 
     /// No runtime knob, by name or prefix, leaves out of the identity a
