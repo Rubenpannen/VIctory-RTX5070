@@ -64,7 +64,9 @@
 //! Settles and the title's fence waits order the queues on the CPU: what
 //! they wait for has run.
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_DIRECT};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_DIRECT,
+};
 
 /// The host queue of the title's graphics queue, of the layer's own sends,
 /// presents and synchronous submissions.
@@ -72,14 +74,60 @@ pub(crate) const GRAPHICS: usize = 0;
 /// The host queue of the title's compute queues.
 pub(crate) const COMPUTE: usize = 1;
 
-/// The type of host queue [`COMPUTE`]. A second direct queue takes the
-/// host lists as they are made (all direct) and every resource state the
-/// layer moves textures to. A compute queue (`D3D12_COMMAND_LIST_TYPE_COMPUTE`)
-/// would need the compute queues' host lists and their preludes made of
-/// that type, and no move to or from a state of the graphics stages
-/// (targets, depth, pixel-shader reads) on them. The waits between the
+/// The type of host queue [`COMPUTE`]. By default a second direct queue,
+/// which takes the host lists as they are made (all direct) and every
+/// resource state the layer moves textures to; on NVIDIA's driver a second
+/// direct queue is not known to run beside the first.
+///
+/// With [`async_compute`] on, a compute queue (`D3D12_COMMAND_LIST_TYPE_COMPUTE`):
+/// the title's compute lists' host lists, their preludes and the lists
+/// behind them are made of that type (`crate::allocators::COMPUTE`, kept
+/// apart from the direct ones wherever host lists are kept for reuse), the
+/// barriers recorded on them are made legal there (`crate::barriers`
+/// `compute_texture`, `compute_global`), and the layer's own legacy states
+/// on them leave out those of the graphics stages. The waits between the
 /// queues are fence waits, which a compute queue takes as they are.
-pub(crate) const COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE = D3D12_COMMAND_LIST_TYPE_DIRECT;
+pub(crate) fn compute_type() -> D3D12_COMMAND_LIST_TYPE {
+    if async_compute() { D3D12_COMMAND_LIST_TYPE_COMPUTE } else { D3D12_COMMAND_LIST_TYPE_DIRECT }
+}
+
+/// Whether a title list of queue kind `kind` (`D3D12_COMMAND_LIST_TYPE`:
+/// 2 compute) has a host list of the compute type: its submissions run on
+/// [`COMPUTE`] and that queue is a compute queue ([`async_compute`]).
+pub(crate) fn compute_list(kind: u32) -> bool {
+    async_compute() && for_kind(kind) == COMPUTE
+}
+
+/// `LARP_ASYNC_COMPUTE=1` (this fork's, off unless set; from
+/// skuza-oss/vodka 8c65543, where it is on unless set to 0): host queue
+/// [`COMPUTE`] is a compute queue instead of a second direct queue, so
+/// that the card may run the title's compute work beside its graphics
+/// work ([`compute_type`]). Off with `LARP_ONE_QUEUE=1`, which runs
+/// everything on the graphics host queue, and in a timing run
+/// (`LARP_GPU_TIMING`, no `crate::host::late`), whose submissions all run
+/// on the graphics host queue. Read once.
+fn parse_async_compute(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value.trim() == "1")
+}
+
+pub(crate) fn async_compute() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = parse_async_compute(std::env::var("LARP_ASYNC_COMPUTE").ok().as_deref());
+        let on = asked && !one() && crate::host::late();
+        if on {
+            tracing::info!(
+                "host queues: the title's compute queues run on a compute queue of the card's (LARP_ASYNC_COMPUTE=1)"
+            );
+        } else if asked {
+            tracing::info!(
+                "host queues: LARP_ASYNC_COMPUTE=1 is left off: LARP_ONE_QUEUE=1 or a timing run (LARP_GPU_TIMING) \
+                 runs every submission on the graphics host queue"
+            );
+        }
+        on
+    })
+}
 
 /// The title's queue kind (`D3D12_COMMAND_LIST_TYPE`: 2 compute) as the
 /// host queue its submissions run on.
@@ -457,7 +505,17 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_one_queue;
+    use super::{parse_async_compute, parse_one_queue};
+
+    #[test]
+    fn async_compute_flag_is_on_only_at_one() {
+        assert!(parse_async_compute(Some("1")));
+        assert!(parse_async_compute(Some(" 1\r\n")));
+        assert!(!parse_async_compute(None));
+        assert!(!parse_async_compute(Some("0")));
+        assert!(!parse_async_compute(Some("")));
+        assert!(!parse_async_compute(Some("on")));
+    }
 
     #[test]
     fn one_queue_flag_trims_environment_whitespace() {

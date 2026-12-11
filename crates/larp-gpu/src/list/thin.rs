@@ -537,7 +537,19 @@ impl Drop for Recording {
 
 /// A list of ours, closed (opened by its stream's first call, a reset).
 fn back_list(kind: u32) -> This {
-    if let Some(back) = held(&BACKS).pop() {
+    // One whose host list is of the type `kind` asks, or has none
+    // (`crate::queues::compute_list`, `LARP_ASYNC_COMPUTE`; this fork's):
+    // the newest such, the newest of all while every host list is direct.
+    let compute = crate::queues::compute_list(kind);
+    let reused = {
+        let mut backs = held(&BACKS);
+        backs
+            .iter()
+            // SAFETY: lists of ours nobody uses.
+            .rposition(|&b| unsafe { (*(b as *const List)).host.as_ref() }.is_none_or(|h| h.compute() == compute))
+            .map(|at| backs.swap_remove(at))
+    };
+    if let Some(back) = reused {
         // SAFETY: a list of ours nobody uses.
         unsafe { (*(back as *mut List)).kind = kind };
         return back as This;

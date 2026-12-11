@@ -341,24 +341,35 @@ fn spare_state() -> crate::draw::State {
     SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_default()
 }
 
-/// A host list that has run and was given back ([`IDLE`]), if one is kept.
-fn idle_list() -> Option<crate::host::HostList> {
+/// A host list that has run and was given back ([`IDLE`]), if one is kept,
+/// of the compute type where `compute` (`LARP_ASYNC_COMPUTE`; this fork's:
+/// the newest of that type, the newest of all while every list is direct).
+fn idle_list(compute: bool) -> Option<crate::host::HostList> {
     let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-    let Idle(list, bytes) = idle.0.pop()?;
+    let at = idle.0.iter().rposition(|Idle(list, _)| list.compute() == compute)?;
+    let Idle(list, bytes) = idle.0.swap_remove(at);
     idle.1 -= bytes;
     Some(list)
 }
 
+/// Whether title list `this`'s host lists are of the compute type
+/// (`crate::queues::compute_list`, `LARP_ASYNC_COMPUTE`; this fork's).
+fn compute_host(this: This) -> bool {
+    // SAFETY: `this` is one of our lists.
+    crate::queues::compute_list(unsafe { (*this.cast::<List>()).kind })
+}
+
 /// A host list open for recording on one of this thread's allocators (for
-/// the part after a cut): one that has run, or a new one.
-fn fresh_list() -> Option<crate::host::HostList> {
-    match idle_list() {
+/// the part after a cut): one that has run, or a new one; of the compute
+/// type where `compute`.
+fn fresh_list(compute: bool) -> Option<crate::host::HostList> {
+    match idle_list(compute) {
         Some(list) => {
             list.open();
             Some(list)
         }
         None => crate::host::host().and_then(|h| {
-            let mut list = h.new_list().ok()?;
+            let mut list = h.new_title_list(true, compute).ok()?;
             list.mark_title();
             Some(list)
         }),
@@ -368,11 +379,11 @@ fn fresh_list() -> Option<crate::host::HostList> {
 /// A closed host list on no allocator, for a title list whose host side a
 /// submission takes: the title's next call on its list is a reset, which
 /// opens it on the thread that records ([`reset`]). One that has run, or a
-/// new one.
-fn spare_list() -> Option<crate::host::HostList> {
-    idle_list().or_else(|| {
+/// new one; of the compute type where `compute`.
+fn spare_list(compute: bool) -> Option<crate::host::HostList> {
+    idle_list(compute).or_else(|| {
         crate::host::host().and_then(|h| {
-            let mut list = h.new_closed_list().ok()?;
+            let mut list = h.new_title_list(false, compute).ok()?;
             list.mark_title();
             Some(list)
         })
@@ -494,7 +505,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
 /// list too ([`end_at_write`]), so that a waiter goes behind what was
 /// recorded before the write and nothing after it.
 fn cut(this: This, wait: ValueWait) {
-    cut_with(this, wait, crate::pix::forward_enabled(), fresh_list);
+    cut_with(this, wait, crate::pix::forward_enabled(), || fresh_list(compute_host(this)));
 }
 
 fn cut_with(
@@ -602,7 +613,7 @@ fn end_at_write(this: This, address: u64, what: Written, bytes: usize) {
         what,
         bytes,
         crate::pix::forward_enabled(),
-        fresh_list,
+        || fresh_list(compute_host(this)),
     );
 }
 
@@ -735,7 +746,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
             }
             continue;
         }
-        let Some(fresh) = spare_list() else {
+        let Some(fresh) = spare_list(compute_host(this)) else {
             continue;
         };
         // SAFETY: one of our lists, closed and submitted: nothing records
@@ -830,7 +841,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             order.extend_from_slice(places);
             continue;
         }
-        let Some(fresh) = spare_list() else {
+        let Some(fresh) = spare_list(compute_host(this)) else {
             continue;
         };
         // SAFETY: one of our lists, closed and submitted: nothing records
@@ -973,7 +984,7 @@ fn boxed(kind: u32, pipeline: This, made: Made) -> Box<List> {
         newer: [0; 256],
         uploads: Default::default(),
         host: match made {
-            Made::Title => crate::host::host().and_then(|h| match h.new_list() {
+            Made::Title => crate::host::host().and_then(|h| match h.new_title_list(true, crate::queues::compute_list(kind)) {
                 Ok(mut list) => {
                     list.mark_title();
                     Some(list)
@@ -984,7 +995,7 @@ fn boxed(kind: u32, pipeline: This, made: Made) -> Box<List> {
                 }
             }),
             Made::Front => None,
-            Made::Back => spare_list(),
+            Made::Back => spare_list(crate::queues::compute_list(kind)),
         },
         state: {
             let mut state = crate::draw::State::default();

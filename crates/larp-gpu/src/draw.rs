@@ -3209,6 +3209,11 @@ impl State {
     /// the next draw or dispatch sets the heaps, root signatures and
     /// pipeline, and the fixed-function state the title set is set again.
     pub(crate) fn after_foreign(&mut self, list: &HostList) {
+        if list.compute() {
+            // (`LARP_ASYNC_COMPUTE`; this fork's: counted and said, as a
+            // pass not known to be legal on a compute list.)
+            crate::barriers::compute_lost(crate::barriers::LOST_FOREIGN);
+        }
         self.set_again(list);
     }
 
@@ -3220,9 +3225,11 @@ impl State {
         self.input_index = None;
         if self.targets_set {
             self.targets_viewed(list);
-        } else {
+        } else if !list.compute() {
             // The title set none: none of ours stays set (the depth target
-            // of the pass that draws a twin into its depth plane).
+            // of the pass that draws a twin into its depth plane). (A
+            // compute list, `LARP_ASYNC_COMPUTE`, has no targets to set and
+            // may not record the call: this fork's.)
             // SAFETY: an open list.
             unsafe { list.list.OMSetRenderTargets(0, None, false, None) };
         }

@@ -1134,7 +1134,34 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
 
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
+/// On a compute list (`LARP_ASYNC_COMPUTE`), as [`compute_global`] and
+/// [`compute_texture`] make them legal there.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
+    if crate::queues::async_compute()
+        // SAFETY: a plain query of a live list.
+        && unsafe { list7.GetType() } == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE
+    {
+        let globals: Vec<Global> = globals.iter().filter_map(|g| compute_global(*g)).collect();
+        let textures: Vec<Texture> = textures
+            .iter()
+            .map(|t| {
+                let (t, lost) = compute_texture(*t);
+                if lost {
+                    compute_lost(LOST_LAYOUT);
+                }
+                t
+            })
+            .collect();
+        if globals.is_empty() && textures.is_empty() {
+            return;
+        }
+        record_as_is(list7, &globals, &textures);
+        return;
+    }
+    record_as_is(list7, globals, textures);
+}
+
+fn record_as_is(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
     let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
     let mut count = 0;
     if !globals.is_empty() {
@@ -1857,6 +1884,271 @@ pub(crate) mod stats {
     }
 }
 
+// Barriers on a compute list (`LARP_ASYNC_COMPUTE=1`, this fork's, from
+// skuza-oss/vodka 8c65543, `barriers.rs` `compute_sync` to
+// `sanitize_compute_texture`, written again here: vodka's tables name
+// video bits for the acceleration structures' accesses, the video layouts
+// for the direct queue's, and no ray tracing sync). The values are the
+// `windows` crate's `D3D12_BARRIER_*`; what a compute queue takes is
+// Microsoft's D3D12EnhancedBarriers.md (sync, access and layout by queue
+// type). Checked against the debug layer in a run of the title, not here.
+
+const SYNC_RAYTRACING: u32 = 0x100;
+const SYNC_NON_PIXEL_SHADING: u32 = 0x2000;
+const SYNC_EMIT_POSTBUILD: u32 = 0x4000;
+const SYNC_CLEAR_UNORDERED_ACCESS_VIEW: u32 = 0x8000;
+const SYNC_BUILD_RAYTRACING_AS: u32 = 0x80_0000;
+const SYNC_COPY_RAYTRACING_AS: u32 = 0x100_0000;
+const SYNC_SPLIT: u32 = 0x8000_0000;
+/// The stages a compute queue runs.
+const SYNC_COMPUTE_QUEUE: u32 = SYNC_ALL
+    | SYNC_COMPUTE_SHADING
+    | SYNC_RAYTRACING
+    | SYNC_COPY
+    | SYNC_EXECUTE_INDIRECT
+    | SYNC_EMIT_POSTBUILD
+    | SYNC_CLEAR_UNORDERED_ACCESS_VIEW
+    | SYNC_BUILD_RAYTRACING_AS
+    | SYNC_COPY_RAYTRACING_AS
+    | SYNC_SPLIT;
+/// Shading of every kind on a compute queue: what ALL_SHADING and
+/// NON_PIXEL_SHADING stand for there.
+const SYNC_COMPUTE_QUEUE_SHADING: u32 = SYNC_COMPUTE_SHADING | SYNC_RAYTRACING;
+
+const ACCESS_CONSTANT_BUFFER: u32 = 0x2;
+const ACCESS_RAYTRACING_AS_READ: u32 = 0x4000;
+const ACCESS_RAYTRACING_AS_WRITE: u32 = 0x8000;
+/// The accesses a compute queue makes.
+const ACCESS_COMPUTE_QUEUE: u32 = ACCESS_CONSTANT_BUFFER
+    | ACCESS_UNORDERED_ACCESS
+    | ACCESS_SHADER_RESOURCE
+    | ACCESS_INDIRECT_ARGUMENT
+    | ACCESS_COPY_DEST
+    | ACCESS_COPY_SOURCE
+    | ACCESS_RAYTRACING_AS_READ
+    | ACCESS_RAYTRACING_AS_WRITE;
+
+const LAYOUT_DIRECT_QUEUE_COMMON: u32 = 18;
+const LAYOUT_DIRECT_QUEUE_COPY_DEST: u32 = 23;
+const LAYOUT_COMPUTE_QUEUE_COMMON: u32 = 24;
+const LAYOUT_COMPUTE_QUEUE_GENERIC_READ: u32 = 25;
+const LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS: u32 = 26;
+const LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE: u32 = 27;
+const LAYOUT_COMPUTE_QUEUE_COPY_SOURCE: u32 = 28;
+const LAYOUT_COMPUTE_QUEUE_COPY_DEST: u32 = 29;
+
+/// Sync `sync` on a compute list: the graphics stages left out (none of
+/// them runs on the queue), ALL_SHADING and NON_PIXEL_SHADING as the
+/// shading a compute queue has. NONE where nothing is left.
+pub(crate) fn compute_sync(sync: u32) -> u32 {
+    if sync & SYNC_ALL != 0 {
+        return SYNC_ALL;
+    }
+    let shading = if sync & (SYNC_ALL_SHADING | SYNC_NON_PIXEL_SHADING) != 0 { SYNC_COMPUTE_QUEUE_SHADING } else { 0 };
+    let kept = (sync & SYNC_COMPUTE_QUEUE) | shading;
+    // (SPLIT alone orders nothing.)
+    if kept & !SYNC_SPLIT == 0 { SYNC_NONE } else { kept }
+}
+
+/// The accesses of `access` that sync `sync` (a compute list's,
+/// [`compute_sync`]) covers: each access goes with the stages that make
+/// it (D3D12EnhancedBarriers.md, the access bits' compatible syncs).
+fn compute_access_for(access: u32, sync: u32) -> u32 {
+    if sync & SYNC_ALL != 0 {
+        return access;
+    }
+    let shading = sync & SYNC_COMPUTE_QUEUE_SHADING != 0;
+    let mut kept = 0;
+    let mut keep = |bit: u32, on: bool| {
+        if on {
+            kept |= access & bit;
+        }
+    };
+    keep(ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE, shading);
+    keep(ACCESS_UNORDERED_ACCESS, shading || sync & SYNC_CLEAR_UNORDERED_ACCESS_VIEW != 0);
+    keep(ACCESS_INDIRECT_ARGUMENT, sync & SYNC_EXECUTE_INDIRECT != 0);
+    keep(ACCESS_COPY_DEST | ACCESS_COPY_SOURCE, sync & SYNC_COPY != 0);
+    keep(
+        ACCESS_RAYTRACING_AS_READ,
+        shading || sync & (SYNC_BUILD_RAYTRACING_AS | SYNC_COPY_RAYTRACING_AS | SYNC_EMIT_POSTBUILD) != 0,
+    );
+    keep(ACCESS_RAYTRACING_AS_WRITE, sync & (SYNC_BUILD_RAYTRACING_AS | SYNC_COPY_RAYTRACING_AS) != 0);
+    kept
+}
+
+/// A global barrier as a compute list may record it: each side's sync as
+/// [`compute_sync`] has it, its accesses those of a compute queue that the
+/// sync covers. None where a side is left with nothing: what it would
+/// order runs on no compute queue. (A global barrier takes no NO_ACCESS,
+/// [`Global::global_takes`].)
+pub(crate) fn compute_global(g: Global) -> Option<Global> {
+    let mut out = g;
+    for i in 0..2 {
+        let sync = compute_sync(g.sync[i]);
+        if sync == SYNC_NONE || g.access[i] == ACCESS_NO_ACCESS {
+            return None;
+        }
+        out.sync[i] = sync;
+        if g.access[i] != ACCESS_COMMON {
+            let access = compute_access_for(g.access[i] & ACCESS_COMPUTE_QUEUE, sync);
+            if access == 0 {
+                return None;
+            }
+            out.access[i] = access;
+        }
+    }
+    if out != g {
+        compute_narrowed();
+    }
+    Some(out)
+}
+
+/// Layout `layout` on a compute list, and whether it is another layout,
+/// the texture then not in the layout the title states: the common
+/// layouts and the compute queue's own as they are; the direct queue's
+/// own as the common layout of the same use; every layout of the graphics
+/// stages (targets, depth, resolves, shading rate) and of video as
+/// COMMON. A title's compute queue on the console states none of those;
+/// the layer's brackets may (a texture a draw wrote, copied back behind a
+/// compute submission).
+pub(crate) fn compute_layout(layout: u32) -> (u32, bool) {
+    match layout {
+        LAYOUT_UNDEFINED
+        | LAYOUT_COMMON
+        | LAYOUT_GENERIC_READ
+        | LAYOUT_UNORDERED_ACCESS
+        | LAYOUT_SHADER_RESOURCE
+        | LAYOUT_COPY_SOURCE
+        | LAYOUT_COPY_DEST
+        | LAYOUT_COMPUTE_QUEUE_COMMON..=LAYOUT_COMPUTE_QUEUE_COPY_DEST => (layout, false),
+        LAYOUT_DIRECT_QUEUE_COMMON..=LAYOUT_DIRECT_QUEUE_COPY_DEST => {
+            const AS_COMMON: [u32; 6] = [
+                LAYOUT_COMMON,
+                LAYOUT_GENERIC_READ,
+                LAYOUT_UNORDERED_ACCESS,
+                LAYOUT_SHADER_RESOURCE,
+                LAYOUT_COPY_SOURCE,
+                LAYOUT_COPY_DEST,
+            ];
+            (AS_COMMON[(layout - LAYOUT_DIRECT_QUEUE_COMMON) as usize], true)
+        }
+        _ => (LAYOUT_COMMON, true),
+    }
+}
+
+/// The accesses a texture in layout `layout` (a compute list's,
+/// [`compute_layout`]) may be given there.
+fn compute_layout_access(layout: u32) -> u32 {
+    match layout {
+        // (Unordered access in the common layout only of a texture made
+        // for simultaneous access, which the layer gives ACCESS_COMMON.)
+        LAYOUT_COMMON => ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE | ACCESS_COPY_DEST,
+        LAYOUT_COMPUTE_QUEUE_COMMON => {
+            ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE | ACCESS_COPY_DEST | ACCESS_UNORDERED_ACCESS
+        }
+        LAYOUT_GENERIC_READ | LAYOUT_COMPUTE_QUEUE_GENERIC_READ => ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE,
+        LAYOUT_UNORDERED_ACCESS | LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS => ACCESS_UNORDERED_ACCESS,
+        LAYOUT_SHADER_RESOURCE | LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE => ACCESS_SHADER_RESOURCE,
+        LAYOUT_COPY_SOURCE | LAYOUT_COMPUTE_QUEUE_COPY_SOURCE => ACCESS_COPY_SOURCE,
+        LAYOUT_COPY_DEST | LAYOUT_COMPUTE_QUEUE_COPY_DEST => ACCESS_COPY_DEST,
+        _ => 0,
+    }
+}
+
+/// One side `(sync, access, layout)` of a texture barrier on a compute
+/// list, and whether its layout is another ([`compute_layout`]). Its
+/// layout change is always kept. A side that names stages or accesses of
+/// which a compute queue has none becomes every stage and any access the
+/// layout holds (ALL and COMMON), not NONE and NO_ACCESS: the debug layer
+/// refuses SyncBefore NONE for a subresource the list has named before
+/// (its message: "has been accessed before, a barrier that specifies
+/// D3D12_BARRIER_SYNC_NONE as SyncBefore is invalid"), which a title's
+/// barrier of a texture its compute list used, from a pixel shader's read,
+/// would be.
+fn compute_texture_side(sync: u32, access: u32, layout: u32) -> ((u32, u32, u32), bool) {
+    let (layout, lost) = compute_layout(layout);
+    let none = (SYNC_NONE, ACCESS_NO_ACCESS, layout);
+    let every = (SYNC_ALL, ACCESS_COMMON, layout);
+    if layout == LAYOUT_UNDEFINED || sync == SYNC_NONE || access == ACCESS_NO_ACCESS {
+        return (none, lost);
+    }
+    let sync = compute_sync(sync);
+    if sync == SYNC_NONE {
+        return (every, lost);
+    }
+    if access == ACCESS_COMMON {
+        // Any access the layout holds: a lost layout's then the common
+        // layout's.
+        return ((sync, ACCESS_COMMON, layout), lost);
+    }
+    match compute_access_for(access & compute_layout_access(layout), sync) {
+        0 => (every, lost),
+        kept => ((sync, kept, layout), lost),
+    }
+}
+
+/// A texture barrier as a compute list may record it
+/// ([`compute_texture_side`] for both sides), and whether a layout in it
+/// is another than the one it names.
+pub(crate) fn compute_texture(t: Texture) -> (Texture, bool) {
+    let ((sb, ab, lb), lost_b) = compute_texture_side(t.sync[0], t.access[0], t.layout[0]);
+    let ((sa, aa, la), lost_a) = compute_texture_side(t.sync[1], t.access[1], t.layout[1]);
+    let out = Texture { sync: [sb, sa], access: [ab, aa], layout: [lb, la], ..t };
+    if out.sync != t.sync || out.access != t.access {
+        compute_narrowed();
+    }
+    (out, lost_b || lost_a)
+}
+
+/// What a compute list could not record as the layer has it
+/// (`LARP_ASYNC_COMPUTE`): a texture barrier's layout another than it
+/// names ([`compute_layout`]), the pass that draws a depth plane's twin
+/// into the plane (`crate::host::HostList::twin_out`), a texture of the
+/// layer's own whose resting state a compute list cannot move it from
+/// (`crate::host::HostList::own_use`), a pass of a library's (the
+/// upscaler, the sharpener: `crate::draw::State::after_foreign`) recorded
+/// on a compute list, which it is not known to take.
+pub(crate) const LOST_LAYOUT: usize = 0;
+pub(crate) const LOST_PLANE_PASS: usize = 1;
+pub(crate) const LOST_OWN_STATE: usize = 2;
+pub(crate) const LOST_FOREIGN: usize = 3;
+static LOST: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+static NARROWED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts one of the `LOST_` places and says so at the 1st, 10th, 100th
+/// ... time: each is a place where the picture or the card's state may
+/// differ from a run with the switch off, which a run with it on should
+/// show none of.
+pub(crate) fn compute_lost(what: usize) {
+    let n = LOST[what].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if is_power_of_ten(n) {
+        let text = match what {
+            LOST_LAYOUT => "a barrier's layout that a compute list cannot name, recorded as another",
+            LOST_PLANE_PASS => "the draw of a depth plane's twin into the plane, left out (a draw)",
+            LOST_OWN_STATE => "a texture of the layer's own resting in a state of the graphics stages, not moved",
+            _ => "an upscaler's or sharpener's pass recorded on a compute list",
+        };
+        tracing::warn!(times = n, "async compute (LARP_ASYNC_COMPUTE=1): {text}");
+    }
+}
+
+/// Counts a barrier whose sync or access was narrowed for a compute list
+/// (no layout lost: what it orders runs on no compute queue), said at the
+/// 1st, 10th, 100th ... time.
+fn compute_narrowed() {
+    let n = NARROWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if is_power_of_ten(n) {
+        tracing::info!(times = n, "async compute (LARP_ASYNC_COMPUTE=1): a barrier's sync or access narrowed to a compute queue's");
+    }
+}
+
+fn is_power_of_ten(mut n: u64) -> bool {
+    while n >= 10 && n.is_multiple_of(10) {
+        n /= 10;
+    }
+    n == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1980,4 +2272,578 @@ mod tests {
         assert_eq!(resolve_subresource_layout(shape, LAYOUT_COMMON, entries, 12), None);
     }
 
+
+    // `LARP_ASYNC_COMPUTE` (this fork's): barriers on a compute list.
+
+    const SYNC_DRAW: u32 = 0x2;
+    const SYNC_PIXEL_SHADING: u32 = 0x10;
+    const SYNC_RENDER_TARGET: u32 = 0x40;
+    const ACCESS_RENDER_TARGET: u32 = 0x8;
+    const ACCESS_VERTEX_BUFFER: u32 = 0x1;
+
+    fn texture(sync: [u32; 2], access: [u32; 2], layout: [u32; 2]) -> Texture {
+        Texture { sync, access, layout, resource: std::ptr::null_mut(), sub: WHOLE, flags: 0 }
+    }
+
+    #[test]
+    fn compute_sync_keeps_the_compute_queues_stages() {
+        assert_eq!(compute_sync(SYNC_ALL | SYNC_DRAW), SYNC_ALL);
+        assert_eq!(compute_sync(SYNC_NONE), SYNC_NONE);
+        assert_eq!(compute_sync(SYNC_DRAW | SYNC_PIXEL_SHADING | SYNC_DEPTH_STENCIL), SYNC_NONE);
+        assert_eq!(compute_sync(SYNC_PIXEL_SHADING | SYNC_COPY), SYNC_COPY);
+        assert_eq!(compute_sync(SYNC_ALL_SHADING), SYNC_COMPUTE_SHADING | SYNC_RAYTRACING);
+        assert_eq!(compute_sync(SYNC_NON_PIXEL_SHADING | SYNC_COPY), SYNC_COMPUTE_SHADING | SYNC_RAYTRACING | SYNC_COPY);
+        // Ray tracing and its structures' builds are a compute queue's
+        // (vodka's table had neither ray tracing nor the right bits).
+        assert_eq!(compute_sync(SYNC_RAYTRACING), SYNC_RAYTRACING);
+        assert_eq!(
+            compute_sync(SYNC_BUILD_RAYTRACING_AS | SYNC_COPY_RAYTRACING_AS | SYNC_EMIT_POSTBUILD),
+            SYNC_BUILD_RAYTRACING_AS | SYNC_COPY_RAYTRACING_AS | SYNC_EMIT_POSTBUILD
+        );
+        assert_eq!(compute_sync(SYNC_CLEAR_UNORDERED_ACCESS_VIEW), SYNC_CLEAR_UNORDERED_ACCESS_VIEW);
+        assert_eq!(compute_sync(SYNC_SPLIT), SYNC_NONE);
+        assert_eq!(compute_sync(SYNC_SPLIT | SYNC_COMPUTE_SHADING), SYNC_SPLIT | SYNC_COMPUTE_SHADING);
+    }
+
+    #[test]
+    fn compute_global_keeps_acceleration_structure_orders() {
+        let build = Global {
+            sync: [SYNC_BUILD_RAYTRACING_AS, SYNC_RAYTRACING | SYNC_COMPUTE_SHADING],
+            access: [ACCESS_RAYTRACING_AS_WRITE, ACCESS_RAYTRACING_AS_READ],
+        };
+        assert_eq!(compute_global(build), Some(build));
+        let unordered = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING | SYNC_EXECUTE_INDIRECT],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE | ACCESS_INDIRECT_ARGUMENT],
+        };
+        assert_eq!(compute_global(unordered), Some(unordered));
+        assert_eq!(compute_global(FULL), Some(FULL));
+    }
+
+    #[test]
+    fn compute_global_drops_what_runs_on_no_compute_queue() {
+        // Targets' writes before: nothing of the kind ran on the queue.
+        let targets = Global {
+            sync: [SYNC_RENDER_TARGET, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_RENDER_TARGET, ACCESS_UNORDERED_ACCESS],
+        };
+        assert_eq!(compute_global(targets), None);
+        // Vertex reads after: nothing of the kind runs after it there.
+        let vertices = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_DRAW],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_VERTEX_BUFFER],
+        };
+        assert_eq!(compute_global(vertices), None);
+        // Any access after, for the draws alone: nothing.
+        let draws = Global { sync: [SYNC_COMPUTE_SHADING, SYNC_DRAW], access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON] };
+        assert_eq!(compute_global(draws), None);
+    }
+
+    #[test]
+    fn compute_global_narrows_accesses_to_the_sync_left() {
+        // A pixel shader's read and a copy's: the copy's is left.
+        let g = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_PIXEL_SHADING | SYNC_COPY],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE],
+        };
+        assert_eq!(
+            compute_global(g),
+            Some(Global {
+                sync: [SYNC_COMPUTE_SHADING, SYNC_COPY],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_COPY_SOURCE]
+            })
+        );
+    }
+
+    #[test]
+    fn compute_layout_maps_what_a_compute_queue_cannot_name() {
+        for layout in [
+            LAYOUT_UNDEFINED,
+            LAYOUT_COMMON,
+            LAYOUT_GENERIC_READ,
+            LAYOUT_UNORDERED_ACCESS,
+            LAYOUT_SHADER_RESOURCE,
+            LAYOUT_COPY_SOURCE,
+            LAYOUT_COPY_DEST,
+            LAYOUT_COMPUTE_QUEUE_COMMON,
+            LAYOUT_COMPUTE_QUEUE_GENERIC_READ,
+            LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS,
+            LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE,
+            LAYOUT_COMPUTE_QUEUE_COPY_SOURCE,
+            LAYOUT_COMPUTE_QUEUE_COPY_DEST,
+        ] {
+            assert_eq!(compute_layout(layout), (layout, false), "{layout}");
+        }
+        // The direct queue's own, as the `windows` crate numbers them.
+        assert_eq!(compute_layout(18), (LAYOUT_COMMON, true));
+        assert_eq!(compute_layout(LAYOUT_DIRECT_GENERIC_READ), (LAYOUT_GENERIC_READ, true));
+        assert_eq!(compute_layout(20), (LAYOUT_UNORDERED_ACCESS, true));
+        assert_eq!(compute_layout(21), (LAYOUT_SHADER_RESOURCE, true));
+        assert_eq!(compute_layout(22), (LAYOUT_COPY_SOURCE, true));
+        assert_eq!(compute_layout(23), (LAYOUT_COPY_DEST, true));
+        for layout in [
+            LAYOUT_RENDER_TARGET,
+            LAYOUT_DEPTH_STENCIL_WRITE,
+            LAYOUT_DEPTH_STENCIL_READ,
+            LAYOUT_RESOLVE_SOURCE,
+            LAYOUT_RESOLVE_DEST,
+            LAYOUT_SHADING_RATE_SOURCE,
+            12,
+            17,
+            30,
+            LAYOUT_DISPLAYED,
+        ] {
+            assert_eq!(compute_layout(layout), (LAYOUT_COMMON, true), "{layout}");
+        }
+    }
+
+    #[test]
+    fn compute_texture_widens_a_side_with_nothing_left() {
+        let (t, lost) = compute_texture(texture(
+            [SYNC_DEPTH_STENCIL, SYNC_COMPUTE_SHADING],
+            [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_UNORDERED_ACCESS],
+            [LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_UNORDERED_ACCESS],
+        ));
+        assert!(lost);
+        assert_eq!(t.sync, [SYNC_ALL, SYNC_COMPUTE_SHADING]);
+        assert_eq!(t.access, [ACCESS_COMMON, ACCESS_UNORDERED_ACCESS]);
+        assert_eq!(t.layout, [LAYOUT_COMMON, LAYOUT_UNORDERED_ACCESS]);
+        // A pixel shader's read before, in a layout a compute queue has:
+        // every stage, any access.
+        let (t, lost) = compute_texture(texture(
+            [SYNC_PIXEL_SHADING, SYNC_COMPUTE_SHADING],
+            [ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS],
+            [LAYOUT_GENERIC_READ, LAYOUT_UNORDERED_ACCESS],
+        ));
+        assert!(!lost);
+        assert_eq!(t.sync, [SYNC_ALL, SYNC_COMPUTE_SHADING]);
+        assert_eq!(t.access, [ACCESS_COMMON, ACCESS_UNORDERED_ACCESS]);
+        // As the title gives it: NONE and NO_ACCESS stay.
+        let (t, _) = compute_texture(texture(
+            [SYNC_NONE, SYNC_COMPUTE_SHADING],
+            [ACCESS_NO_ACCESS, ACCESS_UNORDERED_ACCESS],
+            [LAYOUT_UNDEFINED, LAYOUT_UNORDERED_ACCESS],
+        ));
+        assert_eq!((t.sync[0], t.access[0]), (SYNC_NONE, ACCESS_NO_ACCESS));
+    }
+
+    #[test]
+    fn compute_texture_passes_a_compute_queues_barrier_unchanged() {
+        // As `side` makes a shader-read entry: GENERIC_READ, a copy's
+        // read with it.
+        let b = texture(
+            [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING | SYNC_COPY],
+            [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE],
+            [LAYOUT_UNORDERED_ACCESS, LAYOUT_GENERIC_READ],
+        );
+        let (t, lost) = compute_texture(b);
+        assert!(!lost);
+        assert_eq!((t.sync, t.access, t.layout), (b.sync, b.access, b.layout));
+        // From UNDEFINED, and the common layout with any access.
+        let b = texture([SYNC_NONE, SYNC_ALL], [ACCESS_NO_ACCESS, ACCESS_COMMON], [LAYOUT_UNDEFINED, LAYOUT_COMMON]);
+        let (t, lost) = compute_texture(b);
+        assert!(!lost);
+        assert_eq!((t.sync, t.access, t.layout), (b.sync, b.access, b.layout));
+    }
+
+    #[test]
+    fn compute_texture_narrows_a_pixel_shaders_read() {
+        let (t, lost) = compute_texture(texture(
+            [SYNC_COMPUTE_SHADING, SYNC_PIXEL_SHADING | SYNC_COPY],
+            [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE],
+            [LAYOUT_UNORDERED_ACCESS, LAYOUT_GENERIC_READ],
+        ));
+        assert!(!lost);
+        assert_eq!(t.sync, [SYNC_COMPUTE_SHADING, SYNC_COPY]);
+        assert_eq!(t.access, [ACCESS_UNORDERED_ACCESS, ACCESS_COPY_SOURCE]);
+    }
+
+    /// Every combination of the values below comes out in a form a
+    /// compute list takes: its syncs, accesses and layouts a compute
+    /// queue's, NONE with NO_ACCESS and with nothing else, ALL alone, the
+    /// accesses each covered by the sync and held by the layout.
+    #[test]
+    fn compute_rewrite_always_gives_what_a_compute_list_takes() {
+        let syncs = [
+            SYNC_NONE,
+            SYNC_ALL,
+            SYNC_DRAW,
+            SYNC_PIXEL_SHADING,
+            SYNC_DEPTH_STENCIL,
+            SYNC_RENDER_TARGET,
+            SYNC_COMPUTE_SHADING,
+            SYNC_RAYTRACING,
+            SYNC_COPY,
+            SYNC_EXECUTE_INDIRECT,
+            SYNC_ALL_SHADING,
+            SYNC_NON_PIXEL_SHADING,
+            SYNC_BUILD_RAYTRACING_AS,
+            SYNC_PIXEL_SHADING | SYNC_COPY,
+            SYNC_SPLIT,
+        ];
+        let accesses = [
+            ACCESS_COMMON,
+            ACCESS_NO_ACCESS,
+            ACCESS_VERTEX_BUFFER,
+            ACCESS_CONSTANT_BUFFER,
+            ACCESS_RENDER_TARGET,
+            ACCESS_UNORDERED_ACCESS,
+            ACCESS_DEPTH_STENCIL_WRITE,
+            ACCESS_SHADER_RESOURCE,
+            ACCESS_INDIRECT_ARGUMENT,
+            ACCESS_COPY_DEST,
+            ACCESS_COPY_SOURCE,
+            ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE,
+            ACCESS_RAYTRACING_AS_READ,
+            ACCESS_RAYTRACING_AS_WRITE,
+        ];
+        let layouts = [LAYOUT_UNDEFINED, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31];
+        let legal_sync = |s: u32| s == SYNC_NONE || s == SYNC_ALL || (s & !SYNC_COMPUTE_QUEUE == 0 && s & SYNC_ALL == 0);
+        let legal_access = |a: u32| a == ACCESS_COMMON || a == ACCESS_NO_ACCESS || a & !ACCESS_COMPUTE_QUEUE == 0;
+        for &sync in &syncs {
+            for &access in &accesses {
+                for &layout in &layouts {
+                    let ((s, a, l), _) = compute_texture_side(sync, access, layout);
+                    assert!(legal_sync(s), "{sync:#x} {access:#x} {layout}: sync {s:#x}");
+                    assert!(legal_access(a), "{sync:#x} {access:#x} {layout}: access {a:#x}");
+                    assert_eq!(compute_layout(l), (l, false), "{sync:#x} {access:#x} {layout}: layout {l}");
+                    assert_eq!(s == SYNC_NONE, a == ACCESS_NO_ACCESS, "{sync:#x} {access:#x} {layout}: {s:#x} {a:#x}");
+                    if a != ACCESS_COMMON && a != ACCESS_NO_ACCESS {
+                        assert_eq!(a & !compute_layout_access(l), 0, "{sync:#x} {access:#x} {layout}: {a:#x} in {l}");
+                        assert_eq!(compute_access_for(a, s), a, "{sync:#x} {access:#x} {layout}: {a:#x} by {s:#x}");
+                    }
+                }
+                for &after in &syncs {
+                    let Some(g) = compute_global(Global { sync: [sync, after], access: [access, access] }) else {
+                        continue;
+                    };
+                    for i in 0..2 {
+                        assert!(legal_sync(g.sync[i]) && g.sync[i] != SYNC_NONE, "{g:?}");
+                        assert!(legal_access(g.access[i]) && g.access[i] != ACCESS_NO_ACCESS, "{g:?}");
+                        if g.access[i] != ACCESS_COMMON {
+                            assert_eq!(compute_access_for(g.access[i], g.sync[i]), g.access[i], "{g:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the rewrite gives is what D3D12 takes on a compute list: with
+    /// the debug layer on, a texture is taken through every layout by
+    /// barriers of every sync and access below as [`compute_texture`] makes
+    /// them, each from where the last left it, and global barriers as
+    /// [`compute_global`] makes them are recorded beside; the debug layer
+    /// says no error and the list closes. (Checks the tables against the
+    /// runtime, not against the specification as read here.)
+    #[test]
+    #[ignore = "requires D3D12 with the debug layer (Graphics Tools)"]
+    fn the_debug_layer_takes_the_compute_rewrite() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+        use windows::core::Interface;
+        // As `descriptor::host`'s test of null views: turning the debug
+        // layer on removes the devices the process has, so this runs in a
+        // process of its own.
+        const CHILD: &str = "LARP_TEST_DEBUG_LAYER_CHILD";
+        const NAME: &str = "barriers::tests::the_debug_layer_takes_the_compute_rewrite";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+                .args(["--exact", NAME, "--ignored", "--test-threads=1"])
+                .env(CHILD, "1")
+                .output()
+                .expect("the test binary started again");
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed;"), "{said}");
+            return;
+        }
+        // SAFETY: plain D3D12 calls on objects made here.
+        unsafe {
+            let mut debug: Option<ID3D12Debug> = None;
+            D3D12GetDebugInterface(&mut debug).expect("the debug layer");
+            debug.expect("the debug layer").EnableDebugLayer();
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).expect("a device");
+            let device = device.expect("a device");
+            let messages: ID3D12InfoQueue = device.cast().expect("the debug layer's messages");
+            let said = || {
+                let mut said = Vec::new();
+                for i in 0..messages.GetNumStoredMessages() {
+                    let mut len = 0;
+                    let _ = messages.GetMessage(i, None, &mut len);
+                    let mut bytes = vec![0u64; len.div_ceil(8)];
+                    let message = bytes.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                    if messages.GetMessage(i, Some(message), &mut len).is_ok()
+                        && (*message).Severity.0 <= D3D12_MESSAGE_SEVERITY_ERROR.0
+                    {
+                        said.push(std::ffi::CStr::from_ptr((*message).pDescription.cast()).to_string_lossy().into_owned());
+                    }
+                }
+                messages.ClearStoredMessages();
+                said
+            };
+            let errors = |what: &dyn Fn() -> String| {
+                let said = said();
+                assert!(said.is_empty() && device.GetDeviceRemovedReason().is_ok(), "{}: {said:?}", what());
+            };
+            messages.ClearStoredMessages();
+            let mut texture: Option<ID3D12Resource> = None;
+            device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                        Width: 64,
+                        Height: 64,
+                        DepthOrArraySize: 1,
+                        MipLevels: 1,
+                        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                        ..Default::default()
+                    },
+                    D3D12_RESOURCE_STATE_COMMON,
+                    None,
+                    &mut texture,
+                )
+                .expect("a texture");
+            let texture = texture.expect("a texture");
+            let allocator: ID3D12CommandAllocator =
+                device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE).expect("an allocator");
+            let list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, &allocator, None).expect("a list");
+            let list7: ID3D12GraphicsCommandList7 = list.cast().expect("enhanced barriers");
+            errors(&|| "the device, texture and list".into());
+            let syncs = [
+                SYNC_ALL,
+                SYNC_DRAW,
+                SYNC_PIXEL_SHADING,
+                SYNC_DEPTH_STENCIL,
+                SYNC_COMPUTE_SHADING,
+                SYNC_RAYTRACING,
+                SYNC_COPY,
+                SYNC_EXECUTE_INDIRECT,
+                SYNC_ALL_SHADING,
+                SYNC_NON_PIXEL_SHADING,
+                SYNC_PIXEL_SHADING | SYNC_COPY,
+                SYNC_DRAW | SYNC_COMPUTE_SHADING,
+            ];
+            let accesses = [
+                ACCESS_COMMON,
+                ACCESS_NO_ACCESS,
+                ACCESS_RENDER_TARGET,
+                ACCESS_UNORDERED_ACCESS,
+                ACCESS_DEPTH_STENCIL_WRITE,
+                ACCESS_SHADER_RESOURCE,
+                ACCESS_COPY_DEST,
+                ACCESS_COPY_SOURCE,
+                ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE,
+                ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE,
+            ];
+            let layouts = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31];
+            let resource = texture.as_raw();
+            let mut at = (SYNC_NONE, ACCESS_NO_ACCESS, LAYOUT_COMMON);
+            for &layout in &layouts {
+                for &sync in &syncs {
+                    // (NO_ACCESS after is the title's own to give: the
+                    // next barrier's NONE before it is then the title's
+                    // too.)
+                    for &access in accesses.iter().filter(|&&a| a != ACCESS_NO_ACCESS) {
+                        let input = Texture {
+                            sync: [at.0, sync],
+                            access: [at.1, access],
+                            layout: [at.2, layout],
+                            resource,
+                            sub: WHOLE,
+                            flags: 0,
+                        };
+                        let (t, _) = compute_texture(input);
+                        record_as_is(&list7, &[], &[t]);
+                        errors(&|| {
+                            format!("{:?} as {:?}", (input.sync, input.access, input.layout), (t.sync, t.access, t.layout))
+                        });
+                        at = (t.sync[1], t.access[1], t.layout[1]);
+                    }
+                }
+            }
+            for &before in &syncs {
+                for &after in &syncs {
+                    for &a in &accesses {
+                        for &b in &accesses {
+                            let input = Global { sync: [before, after], access: [a, b] };
+                            if !input.global_takes() {
+                                continue;
+                            }
+                            if let Some(g) = compute_global(input) {
+                                record_as_is(&list7, &[g], &[]);
+                                errors(&|| format!("{input:?} as {g:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+            // The layer's own waits and the repeated wait for earlier work
+            // ([`Wait::global`], [`sync_on`]): a compute queue's already.
+            for g in [Wait::ClampAfter, Wait::CopyBefore, Wait::CopyBetween, Wait::CopyAfter]
+                .map(Wait::global)
+                .into_iter()
+                .chain([FULL])
+            {
+                assert_eq!(compute_global(g), Some(g));
+                record_as_is(&list7, &[g], &[]);
+                errors(&|| format!("{g:?}"));
+            }
+            list.Close().expect("the list closes");
+            errors(&|| "the close".into());
+            // The legacy states the layer moves its own resources between
+            // on a compute list (`crate::host`): a buffer from a copy to
+            // every read state a compute queue has (the fills' chunks,
+            // `COMPUTE_READ`) and the list constants' state both ways
+            // (`card_constants_at`); a texture resting in unordered access
+            // (a depth twin) to a copy's states and the non-pixel shaders'
+            // read and back (`own_use`, `compute_states`).
+            let mut buffer: Option<ID3D12Resource> = None;
+            device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                        Width: 1 << 16,
+                        Height: 1,
+                        DepthOrArraySize: 1,
+                        MipLevels: 1,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                        ..Default::default()
+                    },
+                    D3D12_RESOURCE_STATE_COMMON,
+                    None,
+                    &mut buffer,
+                )
+                .expect("a buffer");
+            let buffer = buffer.expect("a buffer");
+            let mut rests: Option<ID3D12Resource> = None;
+            device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                        Width: 64,
+                        Height: 64,
+                        DepthOrArraySize: 1,
+                        MipLevels: 1,
+                        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_FLOAT,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                        ..Default::default()
+                    },
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    None,
+                    &mut rests,
+                )
+                .expect("a texture resting in unordered access");
+            let rests = rests.expect("a texture resting in unordered access");
+            let legacy: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, &allocator, None)
+                .expect("a list for the legacy states");
+            let constants = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            let state = |bits: u32| D3D12_RESOURCE_STATES(bits as i32);
+            let unordered = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            let non_pixel = state(crate::host::compute_states_for_test(0x80, unordered.0 as u32));
+            for (resource, from, to) in [
+                (&buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
+                (&buffer, D3D12_RESOURCE_STATE_COPY_DEST, crate::host::COMPUTE_READ),
+                (&buffer, crate::host::COMPUTE_READ, D3D12_RESOURCE_STATE_COPY_DEST),
+                (&buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants),
+                (&buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST),
+                (&rests, unordered, D3D12_RESOURCE_STATE_COPY_DEST),
+                (&rests, D3D12_RESOURCE_STATE_COPY_DEST, unordered),
+                (&rests, unordered, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                (&rests, D3D12_RESOURCE_STATE_COPY_SOURCE, unordered),
+                (&rests, unordered, non_pixel),
+                (&rests, non_pixel, unordered),
+            ] {
+                legacy.ResourceBarrier(&[crate::host::transition(resource, from, to)]);
+                errors(&|| format!("a legacy move from {:#x} to {:#x}", from.0, to.0));
+            }
+            legacy.Close().expect("the legacy states' list closes");
+            errors(&|| "the legacy states' list's close".into());
+            // And the debug layer does refuse what a compute list cannot
+            // take: a target's layout, not rewritten, on another list.
+            let other: ID3D12GraphicsCommandList7 = device
+                .CreateCommandList::<_, _, ID3D12GraphicsCommandList>(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, &allocator, None)
+                .and_then(|l| l.cast())
+                .expect("another list");
+            let target = Texture {
+                sync: [SYNC_ALL, SYNC_RENDER_TARGET],
+                access: [ACCESS_COMMON, ACCESS_RENDER_TARGET],
+                layout: [at.2, LAYOUT_RENDER_TARGET],
+                resource,
+                sub: WHOLE,
+                flags: 0,
+            };
+            record_as_is(&other, &[], &[target]);
+            assert!(!said().is_empty(), "a target's layout on a compute list, and the debug layer said nothing");
+            // A depth texture's copy to its colour twin and back
+            // (`crate::host` `record_twin_copy`), the depth texture in the
+            // common layout, as a compute list records them where the
+            // title's compute list takes depth into unordered access.
+            let made = |format, flags| {
+                let mut texture: Option<ID3D12Resource> = None;
+                device
+                    .CreateCommittedResource(
+                        &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                        D3D12_HEAP_FLAG_NONE,
+                        &D3D12_RESOURCE_DESC {
+                            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                            Width: 64,
+                            Height: 64,
+                            DepthOrArraySize: 1,
+                            MipLevels: 1,
+                            Format: format,
+                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                            Flags: flags,
+                            ..Default::default()
+                        },
+                        D3D12_RESOURCE_STATE_COMMON,
+                        None,
+                        &mut texture,
+                    )
+                    .expect("a texture");
+                texture.expect("a texture")
+            };
+            let depth = made(
+                windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_TYPELESS,
+                D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+            );
+            let twin = made(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            let allocator: ID3D12CommandAllocator =
+                device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE).expect("an allocator for the twins");
+            let copies: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, &allocator, None)
+                .expect("a list for the twins");
+            messages.ClearStoredMessages();
+            // (Each on a list of its own: the states the copies promote
+            // the textures to last to the list's end.)
+            copies.CopyResource(&twin, &depth);
+            copies.Close().expect("the twins' list closes");
+            let back: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, &allocator, None)
+                .expect("a list for the copy back");
+            back.CopyResource(&depth, &twin);
+            back.Close().expect("the copy back's list closes");
+            errors(&|| "a depth texture's copies to its twin and back on a compute list".into());
+        }
+    }
+
+    #[test]
+    fn powers_of_ten_are_told() {
+        let told: Vec<u64> = (1..=1000).filter(|&n| is_power_of_ten(n)).collect();
+        assert_eq!(told, [1, 10, 100, 1000]);
+    }
 }

@@ -54,7 +54,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// last six are this fork's (`SWITCHES.md`): a slot search, the title's
 /// barrier calls, DirectStorage reads, the async work pool and how long empty
 /// heaps are kept, none of which reaches a pipeline's description.
-const RUNTIME_ONLY: [&str; 42] = [
+const RUNTIME_ONLY: [&str; 43] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -113,6 +113,9 @@ const RUNTIME_ONLY: [&str; 42] = [
     "LARP_RELAY_PRIORITY",
     // Who translates a submission's deferred lists first (this fork's, `list/thin.rs`).
     "LARP_DEFER_STEAL",
+    // The compute host queue's type (this fork's, `queues.rs`): a pipeline
+    // state runs on either list type, so no pipeline changes.
+    "LARP_ASYNC_COMPUTE",
     // The planned and timed cuts of a submission (this fork's, `host/sendprep.rs`).
     "LARP_SEND_AS_PREPARED",
     "LARP_SEND_AS_PREPARED_PARTS",
@@ -847,6 +850,7 @@ mod tests {
         };
         let base = with(None);
         for key in [
+            "LARP_ASYNC_COMPUTE",
             "LARP_SLOT_BITS",
             "LARP_BARRIER_LEAN",
             "LARP_DSTORAGE_HIT_DIRECT",
