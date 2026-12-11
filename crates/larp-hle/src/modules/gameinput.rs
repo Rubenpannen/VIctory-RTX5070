@@ -1988,13 +1988,13 @@ mod host {
                     |i| xinput_state(i, &mut self.packets),
                     |i| ps_slot(i, u64::MAX),
                 );
-                // In automatic mode the HID pads are read only while XInput
-                // answers for none: a pad a remapper also shows through
-                // XInput is not read twice (larp's pull request 1257, merged
-                // here). The XInput slots are read first for it; all of them
-                // are read here, at slot 0, so one poll has one answer.
-                let listed = self.xinput.iter().any(Option::is_some);
-                if super::playstation::reads_hid(super::playstation::mode(), listed) {
+                // This fork's (a6c95f99): in auto mode the PlayStation HID
+                // pads are read only while XInput lists none this poll, so a
+                // pad a remapper also shows through XInput is not read twice.
+                if super::playstation::reads_hid(
+                    super::playstation::mode(),
+                    self.xinput.iter().any(Option::is_some),
+                ) {
                     super::playstation::pads_into(&mut self.ps_cache);
                 } else {
                     self.ps_cache.clear();

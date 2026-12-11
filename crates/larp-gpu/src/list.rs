@@ -178,9 +178,7 @@ fn with_state_raw(
     mark_used: bool,
     f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State),
 ) {
-    // A title list written down: the list of ours, its stream translated so
-    // far (this fork's, with larp's pull request 3863); the state below is
-    // that list's.
+    // A title list written down: the list of ours, its stream translated so far.
     let this = thin::for_external(this);
     let Some(list) = host_list(this) else { return };
     #[cfg(feature = "diagnostics")]

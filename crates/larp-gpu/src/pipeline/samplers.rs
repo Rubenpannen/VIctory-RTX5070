@@ -80,14 +80,14 @@ const TITLE: [Words; 27] = [
 /// under names no longer asked for.
 const GENERATION: u32 = 1;
 
-/// Distinct 16x-promoted forms of the anisotropic entries in [`TITLE`]
-/// (`TITLE[10]`, `TITLE[14]`, `TITLE[16]`/`TITLE[17]`, `TITLE[18]`), primed
-/// immediately after [`TITLE`] only when opt-in `LARP_ANISO_16=1` is latched
-/// for this run ([`seed`]). Assigning separate places isolates promoted blobs
-/// from default-off blobs (affected pipelines recompile once on first opt-in
-/// run, then hit cache with zero per-run fallback). Append only. (larp's pull
-/// request 2910, merged here; on larp's [`List`] since larp's #3431, which
-/// also made [`TITLE`] longer: the places of these four follow it.)
+/// The 16x forms of the anisotropic entries of [`TITLE`] (`TITLE[10]`,
+/// `TITLE[14]`, `TITLE[16]` and `TITLE[17]`, `TITLE[18]`), made right after
+/// [`TITLE`], at places 27 to 30, only in a run with `LARP_ANISO_16`
+/// (`crate::sampler::aniso_16_active`): their pipelines' blobs are then named
+/// by places every such run gives them, apart from the 2x to 8x ones'.
+/// (larp's pull request 2910, merged here at its head
+/// `9bd4f57548f52e7383368343b74b0e4459988a2d`; not merged in larp.) Append
+/// only.
 const TITLE_ANISO16: [Words; 4] = [
     [0x55, 0x1, 0x1, 0x1, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
     [0x55, 0x4, 0x4, 0x4, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
@@ -95,10 +95,15 @@ const TITLE_ANISO16: [Words; 4] = [
     [0x55, 0x1, 0x1, 0x1, 0xbfc00000, 0x10, 0x1, 0x0, 0x0, 0x41400000],
 ];
 
-/// The samplers [`prime`] gives the driver, in order: [`TITLE`], then with
-/// `aniso16` (`LARP_ANISO_16`) [`TITLE_ANISO16`].
-fn seed(aniso16: bool) -> impl Iterator<Item = &'static Words> {
-    TITLE.iter().chain(TITLE_ANISO16.iter().filter(move |_| aniso16))
+/// The samplers [`prime`] makes in its order: [`TITLE`], then
+/// [`TITLE_ANISO16`] with `prime_aniso16` (larp's pull request 2910).
+fn seed_samplers(prime_aniso16: bool) -> &'static [Words] {
+    static WITH_ANISO16: OnceLock<Vec<Words>> = OnceLock::new();
+    if prime_aniso16 {
+        WITH_ANISO16.get_or_init(|| TITLE.iter().chain(&TITLE_ANISO16).copied().collect())
+    } else {
+        &TITLE
+    }
 }
 
 /// The samplers made, by place: first the ones of [`TITLE`] that [`prime`]
@@ -107,9 +112,10 @@ fn seed(aniso16: bool) -> impl Iterator<Item = &'static Words> {
 struct List {
     samplers: Vec<Words>,
     /// How many of [`TITLE`] [`prime`] placed: all, or those before the
-    /// first one the driver refused. With `LARP_ANISO_16`, of [`seed`].
+    /// first one the driver refused.
     placed: usize,
-    /// How many [`prime`] set out to place ([`seed`]'s length).
+    /// How many it was to place: [`TITLE`]'s, and [`TITLE_ANISO16`]'s after
+    /// them with `LARP_ANISO_16` ([`seed_samplers`]).
     seeded: usize,
 }
 
@@ -122,36 +128,35 @@ impl List {
     fn prime<E>(
         make: impl FnMut(&Words) -> Result<(), E>,
     ) -> (Self, Option<(&'static Words, E)>) {
-        Self::prime_seed(false, make)
+        Self::prime_seeded(&TITLE, make)
     }
 
-    /// [`List::prime`] over [`seed`]: with `aniso16`, [`TITLE_ANISO16`] after
-    /// [`TITLE`].
-    fn prime_seed<E>(
-        aniso16: bool,
+    /// [`List::prime`] with the samplers of `seeds` ([`seed_samplers`]).
+    fn prime_seeded<E>(
+        seeds: &'static [Words],
         mut make: impl FnMut(&Words) -> Result<(), E>,
     ) -> (Self, Option<(&'static Words, E)>) {
-        for (placed, w) in seed(aniso16).enumerate() {
+        for (placed, w) in seeds.iter().enumerate() {
             if let Err(e) = make(w) {
-                return (Self::primed_seed(placed, aniso16), Some((w, e)));
+                return (Self::primed_from(seeds, placed), Some((w, e)));
             }
         }
-        (Self::primed_seed(seed(aniso16).count(), aniso16), None)
+        (Self::primed_from(seeds, seeds.len()), None)
     }
 
     /// The list after [`prime`] placed the first `placed` samplers of
     /// [`TITLE`].
     #[cfg(test)]
     fn primed(placed: usize) -> Self {
-        Self::primed_seed(placed, false)
+        Self::primed_from(&TITLE, placed)
     }
 
-    /// [`List::primed`] over [`seed`].
-    fn primed_seed(placed: usize, aniso16: bool) -> Self {
+    /// [`List::primed`] for the samplers of `seeds`.
+    fn primed_from(seeds: &[Words], placed: usize) -> Self {
         Self {
-            samplers: seed(aniso16).take(placed).copied().collect(),
+            samplers: seeds[..placed].to_vec(),
             placed,
-            seeded: seed(aniso16).count(),
+            seeded: seeds.len(),
         }
     }
 
@@ -185,9 +190,9 @@ pub(crate) fn prime(device: &ID3D12Device) {
     if crate::host::on_wine() || !nvidia(device) {
         return;
     }
-    let aniso16 = crate::sampler::aniso_16_active();
-    let mut roots = Vec::with_capacity(TITLE.len() + TITLE_ANISO16.len());
-    let (list, refused) = List::prime_seed(aniso16, |w| root_with(device, w).map(|root| roots.push(root)));
+    let seeds = seed_samplers(crate::sampler::aniso_16_active());
+    let mut roots = Vec::with_capacity(seeds.len());
+    let (list, refused) = List::prime_seeded(seeds, |w| root_with(device, w).map(|root| roots.push(root)));
     match refused {
         Some((w, e)) => {
             tracing::warn!(error = %e, sampler = ?w, placed = list.placed, "static samplers: one was refused, the order ends before it this run; pipelines with it or a later one are compiled at every start")
@@ -442,8 +447,16 @@ mod tests {
         );
     }
 
-    /// [`places_in`] as the tests of larp's pull request 2910 ask it (this fork's, for its
-    /// merge over the [`GENERATION`]): the name, and whether this run's number went in.
+    #[test]
+    fn the_titles_samplers_are_distinct() {
+        let all: Vec<_> = TITLE.iter().chain(&TITLE_ANISO16).collect();
+        let distinct: std::collections::HashSet<_> = all.iter().copied().collect();
+        assert_eq!(distinct.len(), all.len());
+    }
+
+    /// [`places_in`] as the tests of larp's pull request 2910 ask it (this
+    /// fork's, for its merge over larp's [`List`]): the name, and whether
+    /// this run's number went in.
     fn looked(list: &mut List, samplers: &[StaticSampler], unlisted: impl FnMut(&Words)) -> (Vec<u8>, bool) {
         let took = std::cell::Cell::new(false);
         let name = places_in(
@@ -459,31 +472,22 @@ mod tests {
     }
 
     #[test]
-    fn the_titles_samplers_are_distinct() {
-        let all: Vec<_> = TITLE.iter().chain(&TITLE_ANISO16).collect();
-        let distinct: std::collections::HashSet<_> = all.iter().copied().collect();
-        assert_eq!(distinct.len(), all.len());
-    }
-
-    #[test]
     fn promoted_title_anisotropic_samplers_get_deterministic_places_and_isolate_blob_names() {
-        let seeded = TITLE.len() + TITLE_ANISO16.len();
-        let (mut list, refused) = List::prime_seed(true, |_| Ok::<(), ()>(()));
-        assert!(refused.is_none());
-        assert_eq!((list.placed, list.seeded, list.samplers.len()), (seeded, seeded, seeded));
+        let seeds = seed_samplers(true);
+        let mut list = List::primed_from(seeds, seeds.len());
         assert!(list.samplers.starts_with(&TITLE));
-        assert_eq!(list.identity(), List::primed(TITLE.len()).identity(), "whole: the title's places");
+        assert_eq!(list.identity(), b"title places");
 
-        // Every original TITLE sampler keeps its original place with zero run() fallback.
+        // Every TITLE sampler keeps its place with no run() fallback.
         for (i, w) in TITLE.iter().enumerate() {
             let (name, run_own) = looked(&mut list, &[sampler(w)], |_| panic!("unexpected new sampler"));
             assert_eq!(name, encode(&[(i as u32, None)]));
             assert!(!run_own);
         }
 
-        // Every anisotropic TITLE entry promoted to 16x hits TITLE_ANISO16 (the places after
-        // TITLE) with zero run() fallback, and produces a distinct VICBLOB1 blob name from its
-        // unpromoted form.
+        // Every anisotropic TITLE entry promoted to 16x is found in
+        // TITLE_ANISO16 (places 27 to 30) with no run() fallback, under a blob
+        // name apart from its unpromoted form's.
         let mut promoted_count = 0usize;
         for (i, w) in TITLE.iter().enumerate() {
             let orig = sampler(w);
@@ -504,10 +508,10 @@ mod tests {
 
             let orig_blob = super::super::blobs::name("graphics", &orig_places, &[b"dxil"], "state");
             let prom_blob = super::super::blobs::name("graphics", &prom_places, &[b"dxil"], "state");
-            assert_ne!(orig_blob, prom_blob, "VICBLOB1 names must isolate 2/4/8x from 16x");
+            assert_ne!(orig_blob, prom_blob, "blob names must keep 2/4/8x apart from 16x");
         }
         assert_eq!(promoted_count, 5, "all 5 anisotropic entries in TITLE covered");
-        assert_eq!(list.samplers.len(), seeded);
+        assert_eq!(list.samplers.len(), TITLE.len() + TITLE_ANISO16.len());
 
         // An unlisted sampler still falls back to run().
         let mut other = TITLE[0];
@@ -521,40 +525,41 @@ mod tests {
 
     #[test]
     fn unprimed_title_aniso16_keeps_title_slots_and_marks_16x_run_own() {
-        let mut list = List::primed(TITLE.len());
-        assert_eq!((list.placed, list.seeded, list.samplers.len()), (TITLE.len(), TITLE.len(), TITLE.len()));
-        assert_eq!(seed(true).count(), TITLE.len() + TITLE_ANISO16.len());
+        let seeds = seed_samplers(false);
+        assert_eq!(seeds.len(), TITLE.len());
+        assert_eq!(seed_samplers(true).len(), TITLE.len() + TITLE_ANISO16.len());
+        let mut list = List::primed_from(seeds, seeds.len());
 
-        // Original TITLE samplers stay deterministic at their places with zero run() fallback.
         for (i, w) in TITLE.iter().enumerate() {
             let (name, run_own) = looked(&mut list, &[sampler(w)], |_| panic!("unexpected new sampler"));
             assert_eq!(name, encode(&[(i as u32, None)]));
             assert!(!run_own);
         }
 
-        // When TITLE_ANISO16 was NOT primed, a 16x sampler dynamically landing at the place
-        // after TITLE must NOT be misclassified as seeded.
+        // With TITLE_ANISO16 not primed, a 16x sampler landing right after
+        // TITLE is this run's own.
         let mut added = 0usize;
         let (prom_places, prom_run_own) = looked(&mut list, &[sampler(&TITLE_ANISO16[0])], |_| added += 1);
         assert_eq!(added, 1);
-        assert!(prom_run_own, "unprimed 16x sampler after TITLE must carry run() suffix");
+        assert!(prom_run_own, "an unprimed 16x sampler after TITLE must carry run()");
         assert_eq!(prom_places.len(), 14 + 4 + 4 + 16);
         assert_eq!(list.samplers.len(), TITLE.len() + 1);
     }
 
-    /// With `LARP_ANISO_16` a refusal among the promoted four ends the order there: the
-    /// identity then says how many were placed, as for a refusal within [`TITLE`].
+    /// A refusal among the 16x forms ends the order there, as one among
+    /// TITLE's: the identity says how many were placed of the 31.
     #[test]
-    fn a_refused_promoted_sampler_ends_the_order_before_it() {
-        let at = TITLE.len() + 1;
-        let mut asked = 0;
-        let (list, refused) = List::prime_seed(true, |_| {
-            asked += 1;
-            if asked > at { Err(()) } else { Ok(()) }
+    fn a_refusal_among_the_16x_forms_keeps_the_places_before_it() {
+        let seeds = seed_samplers(true);
+        let at = TITLE.len() + 2;
+        let mut n = 0;
+        let (list, refusal) = List::prime_seeded(seeds, |_| {
+            n += 1;
+            if n > at { Err(()) } else { Ok(()) }
         });
-        assert_eq!(refused.map(|(w, ())| *w), Some(TITLE_ANISO16[1]));
-        assert_eq!((list.placed, list.samplers.len()), (at, at));
-        assert_ne!(list.identity(), List::primed(TITLE.len()).identity());
+        assert_eq!(list.placed, at);
+        assert_eq!(refusal.map(|(w, ())| *w), Some(TITLE_ANISO16[2]));
+        assert_eq!(list.identity(), [b"title places".as_slice(), &(at as u32).to_le_bytes()].concat());
     }
 
     /// A blob written by larp 1.2.2 to 1.2.6-rc.1 was named by

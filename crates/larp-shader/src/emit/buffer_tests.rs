@@ -534,11 +534,15 @@ pub(super) mod gpu {
     /// `host`; the dword it stores, per case. The table's list (t252), the
     /// shifts (t253) and every other root view the translation declares
     /// read zeros (the table's descriptor is the raw view at heap slot 0),
-    /// but the table of strides, which holds `typed`'s. `more` makes further
-    /// views in the heap (this fork's, for `image_tests`): given the device,
-    /// the heap's first handle and its step, it returns what must outlive
-    /// the dispatches.
-    fn run(
+    /// but the table of strides, which holds `typed`'s.
+    fn run(host: &Host, shader: &HostShader, cases: &[[u32; 4]], typed: Option<Typed>) -> Result<Vec<u32>, String> {
+        run_more(host, shader, cases, typed, &|_, _, _| Vec::new())
+    }
+
+    /// [`run`] with further views in the heap (this fork's, for
+    /// `image_tests`): `more`, given the device, the heap's first handle and
+    /// its step, makes them and returns what must outlive the dispatches.
+    fn run_more(
         host: &Host,
         shader: &HostShader,
         cases: &[[u32; 4]],
@@ -808,7 +812,7 @@ pub(super) mod gpu {
                     continue;
                 }
             };
-            let got = run(&host, shader, cases, typed, more).unwrap_or_else(|e| panic!("{label}: {e}"));
+            let got = run_more(&host, shader, cases, typed, more).unwrap_or_else(|e| panic!("{label}: {e}"));
             for (case, got) in cases.iter().zip(got) {
                 check(label, *case, got);
             }
@@ -2317,7 +2321,7 @@ pub(super) mod gpu {
                     .expect("NVIDIA FMA norm_quotient shader must validate");
             }
             let cases: Vec<[u32; 4]> = normalized_codes(bits).iter().map(|&a| [a, 0, 0, 0]).collect();
-            let got = run(&host, &shader, &cases, None, &|_, _, _| Vec::new()).expect("NVIDIA hardware run");
+            let got = run(&host, &shader, &cases, None).expect("NVIDIA hardware run");
             for ([a, ..], got) in cases.iter().zip(got) {
                 let (m, d, negative) = if signed {
                     let top = (1i32 << (bits - 1)) - 1;
@@ -2515,7 +2519,7 @@ pub(super) mod gpu {
     }
 
     #[test]
-    #[allow(clippy::identity_op)] // ours: larp's form kept
+    #[allow(clippy::identity_op)]
     fn a7_mbcnt_all_ones_fast_path_eliminates_countbits() {
         // v_mbcnt_lo_u32_b32 v0, -1, 0; v_mbcnt_hi_u32_b32 v0, -1, v0
         let body = [
@@ -2545,18 +2549,18 @@ pub(super) mod gpu {
         if let Ok(host) = device(false) {
             let lo_body = [0xD765_0000u32, 193 | ((128 + 5) << 9)];
             let lo_shader = build_cs_with(&lo_body, false, [32, 1, 1], false, false);
-            let got = run(&host, &lo_shader, &[[0, 0, 0, 0]], None, &|_, _, _| Vec::new()).expect("hardware mbcnt_lo");
+            let got = run(&host, &lo_shader, &[[0, 0, 0, 0]], None).expect("hardware mbcnt_lo");
             assert_eq!(got[0], 5, "hardware v_mbcnt_lo(-1, 5) on lane 0 must be 5");
 
             let hi_body = [0xD766_0000u32, 193 | ((128 + 7) << 9)];
             let hi_shader = build_cs_with(&hi_body, false, [32, 1, 1], false, false);
-            let got = run(&host, &hi_shader, &[[0, 0, 0, 0]], None, &|_, _, _| Vec::new()).expect("hardware mbcnt_hi");
+            let got = run(&host, &hi_shader, &[[0, 0, 0, 0]], None).expect("hardware mbcnt_hi");
             assert_eq!(got[0], 7, "hardware v_mbcnt_hi(-1, 7) on lane 0 must be 7");
         }
     }
 
     #[test]
-    #[allow(clippy::identity_op)] // ours: larp's form kept
+    #[allow(clippy::identity_op)]
     fn a7_quad_live_uses_quad_op_across_x_and_y() {
         // Pixel shader with `s_and_b32` + `s_cbranch_scc0` + `s_wqm_b32` that triggers `Atom::QuadLive`:
         let words: &[u32] = &[
@@ -3342,7 +3346,7 @@ pub(super) mod gpu {
             .unwrap_or_else(|e| e.into_inner());
         if let Ok(host) = device(false) {
             let pattern = [0xDEADBEEFu32, 0x7FC0_0001, 0x8000_0000, 0x1234_5678];
-            let got = run(&host, &shader, &[pattern], None, &|_, _, _| Vec::new()).expect("hardware rawBufferLoad.i32");
+            let got = run(&host, &shader, &[pattern], None).expect("hardware rawBufferLoad.i32");
             assert_eq!(
                 got[0], pattern[0],
                 "hardware rawBufferLoad.i32 must preserve exact raw integer bits"
@@ -3351,7 +3355,7 @@ pub(super) mod gpu {
     }
 
     #[test]
-    #[allow(clippy::identity_op)] // ours: larp's form kept
+    #[allow(clippy::identity_op)]
     fn p3c1_t252_packed_shift_eliminates_t253_and_preserves_safety() {
         struct ResetLimits(u32, u32);
         impl Drop for ResetLimits {
@@ -4377,13 +4381,13 @@ pub(super) mod gpu {
             if !supports_wave32 {
                 continue;
             }
-            let got = run(&host, &shader, &cases, None, &|_, _, _| Vec::new())
+            let got = run(&host, &shader, &cases, None)
                 .unwrap_or_else(|e| panic!("{label} P4-4 readfirstlane/ballot: {e}"));
             assert_eq!(
                 got, expected,
                 "{label}: P4-4 readfirstlane_pair + ballot_dedup mismatch"
             );
-            let got_partial = run(&host, &partial_shader, &partial_cases, None, &|_, _, _| Vec::new())
+            let got_partial = run(&host, &partial_shader, &partial_cases, None)
                 .unwrap_or_else(|e| panic!("{label} P4-4 partial-wave wave_wide: {e}"));
             assert_eq!(
                 got_partial, partial_expected,
@@ -4468,9 +4472,9 @@ pub(super) mod gpu {
         if !supports_wave32 {
             return;
         }
-        let got = run(&host, &ge, &ge_cases, None, &|_, _, _| Vec::new()).expect("cached readfirstlane, s0 <= v0");
+        let got = run(&host, &ge, &ge_cases, None).expect("cached readfirstlane, s0 <= v0");
         assert_eq!(got, ge_expected, "cached-ballot readfirstlane, lanes s0..63");
-        let got = run(&host, &lt, &lt_cases, None, &|_, _, _| Vec::new()).expect("cached readfirstlane, s0 > v0");
+        let got = run(&host, &lt, &lt_cases, None).expect("cached readfirstlane, s0 > v0");
         assert_eq!(got, lt_expected, "cached-ballot readfirstlane, lanes 0..s0");
     }
 }

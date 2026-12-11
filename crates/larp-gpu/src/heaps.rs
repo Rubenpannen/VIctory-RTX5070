@@ -19,10 +19,8 @@
 //! buffers whose taker writes every byte it reads later are cut here: upload
 //! memory the CPU fills, read-back buffers a copy fills, ray tracing's
 //! structures, scratch, decoded inputs, instance arrays and compacted sizes
-//! (zeroed by their maker), a list's indirect arguments, and buffer objects'
-//! uploaded copies, whose every byte of the object goes up before their
-//! first use (`crate::shadow`'s `Shadow::uploaded_copy`). Other host copies
-//! of title memory, which are read where nothing was written, stay committed
+//! (zeroed by their maker), and a list's indirect arguments. Host copies of
+//! title memory, which are read where nothing was written, stay committed
 //! (the fed graphics heap's is placed over a heap of its own, new and
 //! zeroed: `Host::uav_buffer_in_heap`).
 //!
@@ -269,8 +267,8 @@ impl HeapCreation {
         }
     }
 
-    /// No more heaps of this kind are made (this fork's, for the takes that
-    /// may not make one and the heaps made ahead: it opens no retry).
+    /// No more heaps of this kind are made (a failure other than out of
+    /// memory). This fork's, for the heaps made ahead (`LARP_UPLOAD_AHEAD`).
     fn refused(&self) -> bool {
         matches!(self, Self::Refused)
     }
@@ -282,7 +280,7 @@ struct Pool<T = ID3D12Heap> {
     creation: HeapCreation,
 }
 
-impl<H> Default for Pool<H> {
+impl<T> Default for Pool<T> {
     fn default() -> Self {
         Self { heaps: Vec::new(), creation: HeapCreation::Ready(0) }
     }
@@ -299,23 +297,10 @@ enum HeapRequest<T> {
 impl<T: Clone> Pool<T> {
     /// Take an existing fit before consulting the growth cooldown.
     fn request(&mut self, len: u64, now: impl FnOnce() -> Instant) -> Option<HeapRequest<T>> {
-        let fullest = self
-            .heaps
-            .iter()
-            .enumerate()
-            .filter_map(|(i, h)| {
-                let h = h.as_ref()?;
-                let (at, n) = h.free.fit(len)?;
-                Some((h.free.bytes, i, at, n))
-            })
-            .min_by_key(|&(free, ..)| free);
-        if let Some((_, i, at, n)) = fullest
-            && let Some(h) = self.heaps[i].as_mut()
-        {
-            h.free.take(at, n, len);
-            // (this fork's, with larp's pull request 3571: no longer empty.)
-            h.empty_since = None;
-            return Some(HeapRequest::Existing(h.heap.clone(), i, at));
+        // (The fit is `try_take_locked`'s, larp's pull request 3571's, which
+        // also ends an empty heap's hold.)
+        if let Some((heap, i, at)) = try_take_locked(self, len) {
+            return Some(HeapRequest::Existing(heap, i, at));
         }
         self.creation.begin(now).map(HeapRequest::Grow)
     }
@@ -359,10 +344,10 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A heap of `kind` made: the driver call, counted and noted; `None` where the host refuses. With
-/// `attempt` ([`Pool::request`]'s, of a take), a failure pauses or ends the making of heaps of the
-/// kind ([`HeapCreation::failed`]); a heap made ahead has none: its failure stops nothing but itself.
-fn create(device: &ID3D12Device, kind: Kind, attempt: Option<u64>) -> Option<ID3D12Heap> {
+/// A heap of `kind` made: the driver call, counted and noted; where the host refuses, its error
+/// (`None` where it gave none). Who asked decides what a refusal does: [`take`] goes by the kind's
+/// [`HeapCreation`], a heap made ahead stops nothing but itself ([`refused_ahead`]).
+fn create(device: &ID3D12Device, kind: Kind) -> Result<ID3D12Heap, Option<HRESULT>> {
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: HEAP,
         Properties: match kind {
@@ -383,26 +368,7 @@ fn create(device: &ID3D12Device, kind: Kind, attempt: Option<u64>) -> Option<ID3
     // SAFETY: plain creation.
     let made = unsafe { device.CreateHeap(&desc, &mut heap) };
     let Some(heap) = made.as_ref().ok().and(heap) else {
-        let Some(attempt) = attempt else {
-            refused_ahead(kind);
-            return None;
-        };
-        let error = made.err().map(|err| err.code());
-        let notice = pools()[kind as usize].creation.failed(attempt, error, Instant::now);
-        match notice {
-            Some(CreationNotice::OutOfMemory) => tracing::warn!(
-                kind = kind as usize,
-                cooldown = ?HEAP_RETRY_DELAY,
-                "out of memory creating a heap for placed buffers; pausing heap creation of this kind"
-            ),
-            Some(CreationNotice::Refused) => tracing::warn!(
-                kind = kind as usize,
-                ?error,
-                "no heap for placed buffers; disabling heap creation of this kind"
-            ),
-            None => (),
-        }
-        return None;
+        return Err(made.err().map(|err| err.code()));
     };
     crate::made::at("heap of placed buffers", HEAP);
     crate::hostmem::heap_of_pieces(kind.place(), HEAP);
@@ -412,11 +378,31 @@ fn create(device: &ID3D12Device, kind: Kind, attempt: Option<u64>) -> Option<ID3
         if kind == Kind::Card { crate::residency::Priority::Critical } else { crate::residency::Priority::Low },
     );
     crate::host::name(&heap, || "a heap of placed buffers".into());
-    Some(heap)
+    Ok(heap)
 }
 
-/// A heap made ahead that the host refused to make: said once, and nothing else (the next is made
-/// when needed, by a take, whose failure is the one that counts).
+/// A heap [`take`] could not make, at `attempt` of its kind's creation: out of memory pauses
+/// growth of the kind and admits one retry at a time, another failure ends it (larp's
+/// [`HeapCreation`]).
+fn creation_failed(kind: Kind, attempt: u64, error: Option<HRESULT>) {
+    let notice = pools()[kind as usize].creation.failed(attempt, error, Instant::now);
+    match notice {
+        Some(CreationNotice::OutOfMemory) => tracing::warn!(
+            kind = kind as usize,
+            cooldown = ?HEAP_RETRY_DELAY,
+            "out of memory creating a heap for placed buffers; pausing heap creation of this kind"
+        ),
+        Some(CreationNotice::Refused) => tracing::warn!(
+            kind = kind as usize,
+            ?error,
+            "no heap for placed buffers; disabling heap creation of this kind"
+        ),
+        None => (),
+    }
+}
+
+/// A heap made ahead the host refused: said once and nothing else (this fork's, with
+/// `LARP_UPLOAD_AHEAD`).
 fn refused_ahead(kind: Kind) {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
@@ -437,8 +423,8 @@ fn refused_ahead(kind: Kind) {
 /// A heap is in `POOLS` only once installed, so nothing cuts from it or
 /// releases it before. Takes short of room at once make one heap: the others
 /// wait on [`MAKE_LOCK`] and look again. Out of memory pauses growth of that
-/// kind and admits one retry at a time (larp's [`HeapCreation`]; it is asked
-/// under [`MAKE_LOCK`], right before the heap is made).
+/// kind and admits one retry at a time ([`HeapCreation`]); the retry is
+/// opened only by the maker holding [`MAKE_LOCK`], so it is always ended.
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64, may_make: bool) -> Option<(ID3D12Heap, usize, u64)> {
     {
@@ -464,7 +450,13 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64, may_make: bool) -> Option<(
             HeapRequest::Grow(attempt) => attempt,
         }
     };
-    let heap = create(device, kind, Some(attempt))?;
+    let heap = match create(device, kind) {
+        Ok(heap) => heap,
+        Err(error) => {
+            creation_failed(kind, attempt, error);
+            return None;
+        }
+    };
     if kind == Kind::Upload {
         crate::ahead::count(crate::ahead::counter::UPLOAD_HEAP_INLINE);
     }
@@ -485,8 +477,8 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64, may_make: bool) -> Option<(
             pool.heaps.len() - 1
         }
     };
-    let recovered = pool.creation.succeeded(attempt);
     reserve_ahead(kind, pool);
+    let recovered = pool.creation.succeeded(attempt);
     drop(pools);
     if recovered {
         tracing::info!(kind = kind as usize, "heap creation for placed buffers resumed");
@@ -570,7 +562,7 @@ pub(crate) fn make_upload_ahead() -> crate::ahead::Step {
         return Step::Done;
     }
     let heap = match make_speculative_upload(crate::ahead::refresh_ram, || {
-        crate::host::host().and_then(|host| create(&host.device, Kind::Upload, None))
+        crate::host::host().and_then(|host| create(&host.device, Kind::Upload).map_err(|_| refused_ahead(Kind::Upload)).ok())
     }) {
         Ok(heap) => heap,
         Err(step) => {
@@ -1403,51 +1395,6 @@ mod tests {
         }
     }
 
-    /// A buffer object's uploaded copy (`crate::shadow`'s
-    /// `Shadow::uploaded_copy`) as it asks for it: a card-heap piece in the
-    /// copies' pool with unordered access, of the asked width, given back
-    /// when the host destroys it and then taken by the next one; a copy past
-    /// the largest piece is left to the caller, which commits it. Skipped
-    /// without a D3D12 device.
-    #[test]
-    fn uploaded_copies_are_card_heap_pieces_up_to_the_largest() {
-        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
-        use windows::Win32::Graphics::Direct3D12::{
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, D3D12CreateDevice,
-        };
-        let mut device: Option<ID3D12Device> = None;
-        // SAFETY: plain device creation on the default adapter.
-        if unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.is_err() {
-            eprintln!("no D3D12 device: skipped");
-            return;
-        }
-        let device = device.expect("a device");
-        let copy = |size| {
-            buffer(
-                &device,
-                Kind::Card,
-                crate::hostmem::Pool::Copies,
-                size,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-            )
-        };
-        for size in [STEP, 3 * STEP, MOST] {
-            let placed = copy(size).expect("placed in a card heap");
-            // SAFETY: a live buffer.
-            let desc = unsafe { placed.GetDesc() };
-            assert_eq!(desc.Width, size);
-            assert!(desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
-            // SAFETY: as above.
-            let at = unsafe { placed.GetGPUVirtualAddress() };
-            drop(placed);
-            let again = copy(size).expect("placed again");
-            // SAFETY: as above.
-            assert_eq!(unsafe { again.GetGPUVirtualAddress() }, at, "the piece given back is taken again");
-        }
-        assert!(copy(MOST + STEP).is_none(), "past the largest piece: committed by the caller");
-    }
-
     #[test]
     fn a_piece_is_whole_steps_up_to_the_largest() {
         assert_eq!(piece_len(0), Some(STEP));
@@ -1552,14 +1499,15 @@ mod tests {
         assert_eq!(trim_empty(&mut heaps, true, empty), (Step::Done, vec![]));
     }
 
-    /// A heap made ahead that fails does not stop placed buffers of its kind; a take's does.
+    /// A heap made ahead that fails does not stop placed buffers of its kind; a take's refusal
+    /// (a failure other than out of memory) does.
     #[test]
-    fn only_a_takes_refusal_commits_the_kind() {
-        let mut pool: Pool<u32> = Pool::default();
+    fn only_a_takes_refusal_ends_the_kind() {
+        let mut pool: Pool = Pool::default();
         refused_ahead(Kind::Upload);
         assert!(!pool.creation.refused());
-        let attempt = pool.creation.begin(Instant::now).expect("open");
-        assert_eq!(pool.creation.failed(attempt, None, Instant::now), Some(CreationNotice::Refused));
+        let attempt = pool.creation.begin(Instant::now).expect("ready");
+        pool.creation.failed(attempt, Some(HRESULT(crate::object::E_INVALIDARG)), Instant::now);
         assert!(pool.creation.refused());
     }
 

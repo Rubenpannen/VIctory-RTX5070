@@ -84,15 +84,20 @@ under `shaders/replace/` or Cargo file changed (the shader cache is kept); its p
 frame generation on a single graphics queue (`LARP_FG_MIDFRAME`, for Wine) is taken out
 again, at the owner's word to filter out AMD GPU and Linux code (`docs/carried-over.md`).
 On 2026-12-11 `main` was merged again at the owner's word: commit
-`2447376c3800e553599b5b6ec4f2ad8c5fa2e3d9`, 468 commits past `712074ef`, across `apps/larp`
-and every crate, larp's docs, locales, tools and Linux scripts. It changed files of
-`larp-shader` that `sources()` lists (the shader cache is emptied) and 73 files under
-`shaders/replace/`, and no Cargo file. larp had by then merged pull requests 5307, 5011,
-5003, 4909, 4927 and 5119 itself and made its own fix of what 995 did; where a piece of ours
-met larp's later work, ours yielded or was joined with it (`docs/carried-over.md`, "The merge
-of 2026-12-11"). 5119, taken out here the day before, is in again as larp's main has it, with
-`LARP_COPIES_PLACED` tried first when it is on.
-That commit is **the pin** now:
+`ee93df2d4dcd42df5baaa34c8d1deb0702b2d124`, 442 commits past `712074ef` (larp's release
+v1.3.1 among them), fixes, features and speed work across the workspace and the translator. It
+changed translator files (the shader cache is emptied) and files under `shaders/replace/`, and
+no Cargo file. larp had merged six of the pull requests merged here itself (5119 among them,
+taken out again); 1663 and 995 yielded to larp's own solutions. At the owner's word to filter
+out AMD GPU and Linux code, its Linux scripts, Nix files and Linux CI jobs, its packing of host
+copies on AMD cards (`LARP_PACK_COPIES`) and four Wine-only pieces are taken out
+(`docs/carried-over.md`). Later that day `main` was merged once more: commit
+`2447376c3800e553599b5b6ec4f2ad8c5fa2e3d9`, 26 commits past `ee93df2d`, fixes and speed work in
+`apps/larp`, `larp-core`, `larp-formats` (an AVX2 BCPack decoder), `larp-gpu`, `larp-hle`,
+`larp-loader` and the translator (the shader cache is emptied), with no Cargo file changed. It
+joined two merges of the day made on two PCs: the one of `ee93df2d` stands as it was made, the
+other (`4b3308499`, of `2447376c` unfiltered and with 5119 in) is in the history only. That
+commit is **the pin** now:
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
@@ -253,7 +258,8 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   1 min 25 s, after both clippy commands); the release build has not been made there. At the
   pin `fc8f8a8a` both builds succeed with no warning (2026-12-10, after both clippy commands:
   diag 1 min 29 s, then release 57 s), and again with pull requests 1257 and 1327 merged on
-  top (diag 1 min 44 s, release 1 min 03 s).
+  top (diag 1 min 44 s, release 1 min 03 s). At the pin `ee93df2d` both builds succeed with no
+  warning (2026-12-11, after both clippy commands: diag 4 min 33 s, then release 4 min 48 s).
 - `cargo test -p larp-loader` alone does not compile its tests (larp's, seen 2026-12-10):
   `detour.rs`' test takes `CreateFileMappingW`, which needs `windows-sys`' `Win32_Security`,
   a feature only other crates of the workspace turn on. Name another package with it
@@ -295,10 +301,8 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   and says so at each start ("asking Windows for SDK version 616"), and its log then reads
   `byteviews ... supported=false`: a buffer view ending past a buffer's first 4 GiB then
   removes the device (`crates/larp-gpu/src/byteviews.rs`).
-- The play launchers write the log as UTF-8 without a byte order mark, each line whole (since
-  2026-12-10, `docs/carried-over.md`). Logs written before then are UTF-16 LE with the first
-  line as a red `NativeCommandError` block and long lines broken at the console's width; the
-  readers take both.
+- larp's launchers pipe the exe's log through Windows PowerShell, which shows the first line
+  as a red `NativeCommandError` block and breaks the lines after it oddly. It is not an error.
 - **Both clippy commands pass with warnings as errors** (since 2026-12-06, owner's word; larp
   itself does not run clippy, and its 108 warnings were dealt with here: `docs/carried-over.md`,
   "Clippy"):
@@ -360,10 +364,10 @@ Measuring:
   alternates arms with the pipeline cache put back (`Invoke-AB.ps1`) and compares them
   (`Compare-Runs.ps1`, `analyze.py`); `LARP_AB` (pull request 2079) flips perf flags within one
   run, read by `tools/ab.py`.
-- Since larp's `5ea84561e` every build compiles the replacement shaders that count rays
-  (`LARP_RT_COUNTS`) both ways: without the counters into `target\shader-replace`, with them
-  into its `rt-counts\` folder, which only a diagnostics build reads. (Pull request 995's way,
-  one flavour by profile, yielded to it on 2026-12-11.)
+- Since the merge of `ee93df2d` every build compiles a replacement that counts rays
+  (`LARP_RT_COUNTS`) both ways, the counting one into `target\shader-replace\rt-counts\`,
+  which only a diag build reads (larp's way; this fork's pull request 995 yielded to it). So
+  a release and a diag build share the folder, and `make-larp-folder.ps1` copies both.
 - The Darner tree's last numbers, for the record only (its diag build, `bench.ps1`, hardware
   ray tracing, two runs): medians of 26.9 and 27.3 fps, 1 % lows of 11 to 13. They are not
   comparable with a hand-played run of larp.

@@ -1114,8 +1114,7 @@ pub(super) fn mode() -> Mode {
 /// Whether PlayStation pads are read beside the pads XInput lists. XInput
 /// does not say which HID device a pad is, so in `Auto` a pad a remapper
 /// (DS4Windows, Steam Input) also shows through XInput would be read twice:
-/// there they are read only while XInput lists none (larp's pull request
-/// 1257, merged here; larp's own `slots` models the same for its tests).
+/// there they are read only while XInput lists none.
 #[cfg(any(windows, test))]
 pub(super) fn reads_hid(mode: Mode, xinput_lists_a_pad: bool) -> bool {
     match mode {
@@ -1204,7 +1203,7 @@ pub(super) fn slots(
     assigned: &mut [Option<u64>; super::PADS],
     hid: impl FnOnce() -> Vec<(u64, PadState)>,
 ) -> [Option<PadState>; super::PADS] {
-    if mode == Mode::Off || mode == Mode::Auto && xinput.iter().any(Option::is_some) {
+    if !reads_hid(mode, xinput.iter().any(Option::is_some)) {
         assigned.fill(None);
         return xinput;
     }
@@ -2200,39 +2199,6 @@ mod tests {
         assert!(!reads_hid(Mode::Off, true));
     }
 
-    #[test]
-    fn automatic_input_prefers_the_remapper_in_any_slot_and_falls_back_to_hid() {
-        let physical = PadState {
-            buttons: A,
-            ..PadState::default()
-        };
-        let remapped = PadState {
-            buttons: Y,
-            ..PadState::default()
-        };
-        let mut assigned = [None; super::super::PADS];
-        let none = [None; super::super::PADS];
-        let xinput = [None, None, Some(remapped), None];
-
-        assert_eq!(
-            slots(Mode::Auto, none, &mut assigned, || vec![(1, physical)])[0],
-            Some(physical)
-        );
-        assert_eq!(
-            slots(Mode::Auto, xinput, &mut assigned, || panic!(
-                "HID not needed"
-            )),
-            xinput
-        );
-        assert_eq!(
-            slots(Mode::Off, none, &mut assigned, || panic!("HID disabled")),
-            none
-        );
-        assert_eq!(
-            slots(Mode::Auto, none, &mut assigned, || vec![(2, physical)])[0],
-            Some(physical)
-        );
-    }
 
     #[test]
     fn native_hid_slots_keep_rumble_owners_when_a_lower_slot_disconnects() {

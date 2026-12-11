@@ -457,7 +457,6 @@ impl Module {
         self.known_u32_max_inner(v, depth, &mut visiting)
     }
 
-    #[allow(clippy::if_same_then_else)] // ours: larp's two arms kept apart, each with its own condition
     fn known_u32_max_inner(&self, v: V, depth: u32, visiting: &mut Vec<u32>) -> u32 {
         if let Some((bits, k)) = self.int_k(v) {
             return if bits <= 32 { k as u32 } else { u32::MAX };
@@ -629,13 +628,11 @@ impl Module {
                         Some((_, w)) if w < 32 => (1u32 << (w as u32)) - 1,
                         _ => type_max,
                     }
-                } else if (name == "dx.op.flattenedThreadIdInGroup.i32"
+                } else if ((name == "dx.op.flattenedThreadIdInGroup.i32"
                     || name == "dx.op.flattenedThreadIdInGroup")
-                    && args.first().and_then(|&a| self.int_value(a)) == Some(96)
-                {
-                    1023
-                } else if (name == "dx.op.threadIdInGroup.i32" || name == "dx.op.threadIdInGroup")
-                    && args.first().and_then(|&a| self.int_value(a)) == Some(95)
+                    && args.first().and_then(|&a| self.int_value(a)) == Some(96))
+                    || ((name == "dx.op.threadIdInGroup.i32" || name == "dx.op.threadIdInGroup")
+                        && args.first().and_then(|&a| self.int_value(a)) == Some(95))
                 {
                     1023
                 } else if name == "dx.op.waveGetLaneIndex"

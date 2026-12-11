@@ -509,7 +509,7 @@ impl Shader {
         )
     }
 
-    #[allow(clippy::too_many_arguments)] // ours: larp's signature kept
+    #[allow(clippy::too_many_arguments)]
     fn op_inner(
         &mut self,
         block: usize,

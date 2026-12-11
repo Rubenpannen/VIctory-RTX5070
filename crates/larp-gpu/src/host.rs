@@ -580,19 +580,6 @@ pub(crate) struct CopyUp {
     pub(crate) len: u64,
 }
 
-/// The bytes of [`Host::zeros`].
-pub(crate) const ZEROS_LEN: u64 = 1 << 16;
-
-/// The copies from [`Host::zeros`] that fill `tail` bytes from offset `len`
-/// of a buffer with zeros: where in the buffer, and how many bytes, each
-/// [`ZEROS_LEN`] at most. None for no tail.
-pub(crate) fn zero_pieces(len: u64, tail: u64) -> impl Iterator<Item = (u64, u64)> {
-    (0..tail.div_ceil(ZEROS_LEN)).map(move |i| {
-        let done = i * ZEROS_LEN;
-        (len + done, (tail - done).min(ZEROS_LEN))
-    })
-}
-
 /// Disjoint ranges `[from, to)` of one buffer by their start, those that
 /// touch joined.
 /// Borrowed equivalent of [`CopyUp`] so callers can submit without cloning
@@ -945,19 +932,6 @@ mod oversized_generation_tests {
 #[cfg(test)]
 mod copy_runs_tests {
     use super::*;
-
-    /// A tail's zeros come in pieces of the zeros' size at most, end to
-    /// end from the upload's end, all of the tail and nothing past it.
-    #[test]
-    fn zero_pieces_cover_the_tail_and_nothing_else() {
-        assert_eq!(zero_pieces(1024, 0).count(), 0);
-        assert_eq!(zero_pieces(1024, 64_512).collect::<Vec<_>>(), [(1024, 64_512)]);
-        assert_eq!(zero_pieces(0, ZEROS_LEN).collect::<Vec<_>>(), [(0, ZEROS_LEN)]);
-        assert_eq!(
-            zero_pieces(100, 2 * ZEROS_LEN + 7).collect::<Vec<_>>(),
-            [(100, ZEROS_LEN), (100 + ZEROS_LEN, ZEROS_LEN), (100 + 2 * ZEROS_LEN, 7)]
-        );
-    }
 
     #[test]
     fn repeated_copy_spans_keep_the_last_input_index() {
@@ -2768,30 +2742,26 @@ fn note_native_16bit(device: &ID3D12Device) {
     let supported = native_16bit_supported(device);
     let _ = NATIVE_16BIT.set(supported);
     if supported == Some(false) {
-        tracing::warn!("{}", native_16bit_missing(on_wine()));
+        tracing::warn!("{}", native_16bit_missing());
     }
 }
 
 /// The warning a run on a device without native 16-bit shader operations
 /// goes on with.
-fn native_16bit_missing(wine: bool) -> String {
-    format!(
-        "host device: no native 16-bit shader operations (D3D12_OPTIONS4.Native16BitShaderOpsSupported): \
-         the shader replacements that use 16-bit floats are not used, and their programs run as translated, \
-         which can be slower.{}",
-        if wine { WINE_SHADER_CAPS } else { "" }
-    )
+fn native_16bit_missing() -> String {
+    "host device: no native 16-bit shader operations (D3D12_OPTIONS4.Native16BitShaderOpsSupported): \
+     the shader replacements that use 16-bit floats are not used, and their programs run as translated, \
+     which can be slower."
+        .to_owned()
 }
 
 #[cfg(test)]
 #[test]
 fn the_missing_native_16bit_warning_says_what_runs_instead() {
-    let native = native_16bit_missing(false);
+    let native = native_16bit_missing();
     for part in ["Native16BitShaderOpsSupported", "shader replacements", "run as translated"] {
         assert!(native.contains(part), "{part:?} in {native}");
     }
-    assert!(!native.contains("vkd3d"), "{native}");
-    assert!(native_16bit_missing(true).contains("vkd3d-proton"));
 }
 
 /// What a host device's non-optional D3D12 shader capabilities
@@ -8533,23 +8503,15 @@ impl Host {
                     len: c.len,
                 });
             }
-            let zeros = self.zeros();
             for send in &up {
-                let class = if send.copy.uploaded() { CopyClass::Object } else { CopyClass::Taken };
                 copies.push(CopyRef {
-                    class,
+                    class: if send.copy.uploaded() { CopyClass::Object } else { CopyClass::Taken },
                     to: &send.copy.buffer,
                     from: &send.upload,
                     offset: send.offset,
                     at: 0,
                     len: send.len,
                 });
-                // (A copy has a tail to fill only where there are zeros.)
-                if let Some(zeros) = zeros {
-                    for (at, len) in zero_pieces(send.len, send.tail) {
-                        copies.push(CopyRef { class, to: &send.copy.buffer, from: zeros, offset: 0, at, len });
-                    }
-                }
             }
             if let Some((ref queued, ref buffer)) = heap {
                 for q in queued {
@@ -8653,26 +8615,17 @@ impl Host {
         }
         let (owned, up): (Vec<_>, Vec<_>) = owned.into_iter().partition(|send| send.copy.readback().is_some());
         if !up.is_empty() {
-            let zeros = self.zeros();
-            let mut copies: Vec<CopyUp> = Vec::with_capacity(up.len());
-            for send in &up {
-                let class = if send.copy.uploaded() { CopyClass::Object } else { CopyClass::Taken };
-                copies.push(CopyUp {
-                    class,
+            let copies: Vec<CopyUp> = up
+                .iter()
+                .map(|send| CopyUp {
+                    class: if send.copy.uploaded() { CopyClass::Object } else { CopyClass::Taken },
                     to: send.copy.buffer.clone(),
                     from: send.upload.clone(),
                     offset: send.offset,
                     at: 0,
                     len: send.len,
-                });
-                // (A copy has a tail to fill only where there are zeros.)
-                if let Some(zeros) = zeros {
-                    for (at, len) in zero_pieces(send.len, send.tail) {
-                        let (to, from) = (send.copy.buffer.clone(), zeros.clone());
-                        copies.push(CopyUp { class, to, from, offset: 0, at, len });
-                    }
-                }
-            }
+                })
+                .collect();
             self.copy_send(number, &copies);
             // Until this submission has finished (it is counted started),
             // whose queue runs behind the copies: the copies they go into,
@@ -18668,15 +18621,12 @@ impl Host {
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
     }
 
-    /// Whether the host GPU adapter is an AMD GPU ([`amd_adapter`]).
+    /// Whether the host GPU adapter is an AMD GPU (`VendorId == 0x1002`).
     pub(crate) fn is_amd(&self) -> bool {
         self.adapter
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
-            .is_some_and(|d| {
-                let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
-                amd_adapter(d.VendorId, &String::from_utf16_lossy(&d.Description[..end]))
-            })
+            .is_some_and(|d| d.VendorId == 0x1002)
     }
 
     /// Whether the host GPU adapter is a discrete NVIDIA GPU (`VendorId == 0x10de`).
@@ -19018,21 +18968,6 @@ impl Host {
         }
     }
 
-    /// [`ZEROS_LEN`] bytes of zeros in the card's memory, for copies to
-    /// take zeros from (`crate::shadow::OwnedSend::tail`): a committed
-    /// buffer as the system made it, which nothing writes. Made at the
-    /// first call, for the run; none if it could not be made then.
-    pub(crate) fn zeros(&self) -> Option<&'static ID3D12Resource> {
-        static ZEROS: OnceLock<Option<ID3D12Resource>> = OnceLock::new();
-        ZEROS
-            .get_or_init(|| {
-                let zeros = self.uav_buffer(Pool::Copies, ZEROS_LEN)?;
-                name(&zeros, || "zeros for copies' tails".to_owned());
-                Some(zeros)
-            })
-            .as_ref()
-    }
-
     /// A device-local buffer shaders may write (unordered access) and indirect
     /// execution may read, starting in the common state, counted in `pool`
     /// (`crate::hostmem`).
@@ -19179,41 +19114,6 @@ impl Host {
         let buffer = self.uav_buffer_from(&heap, lead, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))
-    }
-
-    /// A heap of `bytes` in the card's memory for buffers only, made zeroed,
-    /// counted in `pool` (`crate::hostmem`) until the host destroys it: for
-    /// buffers placed in it by its maker ([`Host::uav_buffer_from`],
-    /// [`Host::owned_title_buffer`]).
-    #[track_caller]
-    pub(crate) fn buffer_heap(&self, pool: Pool, bytes: u64) -> Option<ID3D12Heap> {
-        crate::made::at("card heap", bytes);
-        MADE[4].fetch_add(1, Ordering::Relaxed);
-        MADE[5].fetch_add(bytes, Ordering::Relaxed);
-        let desc = D3D12_HEAP_DESC {
-            SizeInBytes: bytes.max(1),
-            Properties: D3D12_HEAP_PROPERTIES {
-                Type: D3D12_HEAP_TYPE_DEFAULT,
-                ..Default::default()
-            },
-            Alignment: 0,
-            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
-        };
-        let mut heap: Option<ID3D12Heap> = None;
-        // SAFETY: plain creation.
-        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
-        match made.as_ref().ok().and(heap) {
-            Some(heap) => {
-                crate::hostmem::heap(pool, &heap);
-                // As the shader-writable buffers placed in it would be, committed.
-                crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
-                Some(heap)
-            }
-            None => {
-                tracing::warn!(error = ?made.err(), bytes, "host buffers: no heap in the card's memory for buffers");
-                None
-            }
-        }
     }
 
     /// A buffer as [`Host::uav_buffer`]'s of `size` bytes placed at byte
@@ -20970,36 +20870,6 @@ pub(crate) mod pix_test_support {
 
         crate::query::reset(&host_list);
         assert!(host_list.skippable_after_steps());
-    }
-}
-
-/// Whether an adapter with this vendor id and description is AMD's
-/// (`VendorId == 0x1002`). Under Wine, DXVK's DXGI reports an NVIDIA card with
-/// AMD's vendor id unless NVAPI is enabled (`dxgi.hideNvidiaGpu`); the
-/// description keeps the card's name, so such a card is not taken for AMD.
-fn amd_adapter(vendor: u32, description: &str) -> bool {
-    vendor == 0x1002 && !description.to_ascii_uppercase().contains("NVIDIA")
-}
-
-#[cfg(test)]
-mod amd_adapter_tests {
-    use super::amd_adapter;
-
-    #[test]
-    fn an_amd_card_is_amd() {
-        assert!(amd_adapter(0x1002, "AMD Radeon RX 5700 XT"));
-    }
-
-    #[test]
-    fn an_nvidia_card_dxvk_reports_with_amds_vendor_id_is_not_amd() {
-        assert!(!amd_adapter(0x1002, "NVIDIA GeForce GTX 1080 Ti"));
-        assert!(!amd_adapter(0x1002, "NVIDIA GeForce RTX 4070"));
-    }
-
-    #[test]
-    fn other_vendors_are_not_amd() {
-        assert!(!amd_adapter(0x10de, "NVIDIA GeForce RTX 4070"));
-        assert!(!amd_adapter(0x8086, "Intel(R) Arc(TM) A770 Graphics"));
     }
 }
 

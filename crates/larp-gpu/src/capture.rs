@@ -51,7 +51,7 @@ fn parse_capture_frames(value: Option<&str>) -> u64 {
 }
 
 #[cfg(test)]
-#[allow(clippy::items_after_test_module)] // ours: larp's form kept
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::parse_capture_frames;
 

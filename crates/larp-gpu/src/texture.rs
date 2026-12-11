@@ -296,7 +296,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
 }
 
 #[cfg(test)]
-#[allow(clippy::items_after_test_module)] // ours: larp's form kept
+#[allow(clippy::items_after_test_module)]
 mod alias_layout_tests {
     use super::{alias_parts, through_fits};
     use windows::Win32::Graphics::Direct3D12::*;

@@ -92,15 +92,7 @@ __pycache__/
 *.log
 *.cab
 *.msi
-.xwin-cache/
-linux.env
 *.local.env
-
-# Local devenv / direnv state
-.devenv*
-.direnv/
-devenv.local.nix
-devenv.local.yaml
 
 # ---------------------------------------------------------------------------
 # From here on: this fork's block, not larp's (larp's lines are the ones above).

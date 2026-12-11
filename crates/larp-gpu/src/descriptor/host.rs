@@ -1078,16 +1078,15 @@ impl HostHeap {
         let enough = self.free.load(std::sync::atomic::Ordering::Relaxed) >= n
             && n < self.too_long.load(std::sync::atomic::Ordering::Relaxed);
         let n = n as usize;
-        // From `next` to the end, then back to `n - 1` slots past `next`: a
-        // free run that lies across `next` is found too, and a run never wraps
-        // past the end.
-        let found = if !enough {
-            None
-        } else if let Some(bits) = bits.as_ref() {
+        let found = if let Some(bits) = bits.as_ref().filter(|_| enough) {
             // LARP_SLOT_BITS (this fork's): the same search, 64 slots a step.
             bits.find(*next as usize, n)
         } else {
-            free_run(taken, *next as usize, n)
+        // (larp's search, left at its own indentation.)
+        // From `next` to the end, then back to `n - 1` slots past `next`: a
+        // free run that lies across `next` is found too, and a run never wraps
+        // past the end.
+        if enough { free_run(taken, *next as usize, n) } else { None }
         };
         let Some(first) = found else {
             if enough {
@@ -4440,9 +4439,10 @@ fn give_back<T>(
 /// `LARP_SLOT_BITS=1` (also `on`, `true`, `yes`): a view heap keeps its taken
 /// dynamic slots also as bits, 64 to a word, and [`HostHeap::dynamic`]
 /// searches those, a word at a time where the slots are all free or all
-/// taken, instead of slot by slot. The search is larp's otherwise: from the
-/// place the last take ended to the end, then from the start up to that
-/// place, a run never across either; it finds the slot larp's would. The
+/// taken, instead of slot by slot. The search is larp's otherwise
+/// ([`search_order`]): from the place the last take ended to the end, then
+/// from the start up to `n - 1` slots past that place, a run never across the
+/// end; it finds the slot larp's [`free_run`] would. The
 /// `Vec<bool>` beside it stays what [`give_back`] reads. Off unless set:
 /// speed work of this fork, kept only if it proves itself. (The scan from
 /// MiniXS, github.com/Androtim/MiniXS, `8e223f79`, Androtim, GPL-3.0, where
@@ -4507,18 +4507,18 @@ impl SlotBits {
     }
 
     /// The first slot of the first run of `n` free slots from `next` to the
-    /// end, else from the start to `n - 1` slots past `next`: larp's order
-    /// ([`search_order`]), so a run that lies across `next` is found too.
+    /// end, else from the start to `n - 1` slots past `next` (larp's
+    /// [`search_order`]).
     fn find(&self, next: usize, n: usize) -> Option<usize> {
         let next = next.min(self.len);
         let back = if next == 0 { 0 } else { (next + n - 1).min(self.len) };
-        free_run_bits(&self.words, next, self.len, n).or_else(|| free_run_bits(&self.words, 0, back, n))
+        free_bit_run(&self.words, next, self.len, n).or_else(|| free_bit_run(&self.words, 0, back, n))
     }
 }
 
 /// The first slot of the first run of `n` free (clear) bits wholly inside
 /// `from..to`. (MiniXS's `scan_free_run`, `8e223f79`.)
-fn free_run_bits(words: &[u64], from: usize, to: usize, n: usize) -> Option<usize> {
+fn free_bit_run(words: &[u64], from: usize, to: usize, n: usize) -> Option<usize> {
     if n == 0 || to.saturating_sub(from) < n {
         return None;
     }
@@ -5587,7 +5587,7 @@ mod tests {
             let n = 1 + random(if case % 2 == 0 { 8 } else { 130 });
             assert_eq!(
                 bits.find(next, n),
-                free_run(&taken, next, n),
+                super::free_run(&taken, next, n),
                 "len {len} next {next} n {n} taken {taken:?}"
             );
         }
@@ -5619,10 +5619,10 @@ mod tests {
         // The bits past the last slot are set: no run reaches past it.
         let free = SlotBits::from_taken(&[false; 70]);
         assert_eq!(free.find(10, 60), Some(10));
-        // From 10 to the end there are only 60; the run that lies across 10 is
-        // found from the start, as larp's `free_run` finds it.
+        // (A run across the place the search starts is found from the
+        // start, as larp's `search_order` looks.)
         assert_eq!(free.find(10, 61), Some(0));
-        assert_eq!(free.find(10, 71), None);
+        assert_eq!(free.find(10, 61), super::free_run(&[false; 70], 10, 61));
         assert_eq!(free.find(0, 70), Some(0));
         assert_eq!(free.find(0, 71), None);
     }

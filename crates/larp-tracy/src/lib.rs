@@ -81,7 +81,7 @@ fn parse_tracy_wait(value: Option<&str>) -> Option<f64> {
 }
 
 #[cfg(test)]
-#[allow(clippy::items_after_test_module)] // ours: larp's order kept
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::parse_tracy_wait;
 

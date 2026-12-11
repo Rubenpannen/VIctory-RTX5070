@@ -626,11 +626,10 @@ fn layout_name(layout: u32) -> String {
 
 /// `LARP_BARRIER_LEAN=1` (also `on`, `true`, `yes`): a title call's texture
 /// entries of one texture after another look the texture up once
-/// ([`Read::texture`]). Off unless set: speed work of this fork, kept only
-/// if it proves itself. (From MiniXS, github.com/Androtim/MiniXS,
-/// `cb935e10`, Androtim, GPL-3.0.) Its second half, dropping kept global
-/// barriers another of the call covers, yielded to larp's own
-/// [`Read::coalesce_globals`], which does it in every run.
+/// ([`Read::texture`]). Off unless set: speed work of this fork, kept only if
+/// it proves itself. (From MiniXS, github.com/Androtim/MiniXS, `cb935e10`,
+/// Androtim, GPL-3.0.) Its other half, dropping kept global barriers another
+/// of the call covers, yielded to larp's own `Read::coalesce_globals`.
 static BARRIER_LEAN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
     std::env::var("LARP_BARRIER_LEAN").is_ok_and(|v| {
         let v = v.trim();
@@ -934,7 +933,6 @@ impl Read {
         });
         self.says.push((at, written_layout(r.layout[1])));
     }
-
 
     fn keep(&mut self, g: Global) {
         self.orders_indirect |= g.orders_indirect();
