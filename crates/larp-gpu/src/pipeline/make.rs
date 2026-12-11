@@ -1135,7 +1135,7 @@ fn record_budget_miss(dropped_frame: &AtomicU64, frame: u64) {
     // Clamp below the sentinel so a pathological `u64::MAX` frame can never
     // re-open `BudgetedWait::Wait`.
     let recorded = frame.min(NO_DROPPED_FRAME - 1);
-    let _ = dropped_frame.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+    let _ = dropped_frame.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
         if cur == NO_DROPPED_FRAME || recorded > cur {
             Some(recorded)
         } else {

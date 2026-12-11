@@ -3719,7 +3719,7 @@ fn wheel_press() -> i32 {
         return 0;
     }
     let mut notch = 0;
-    let _ = WHEEL_ACCUM.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |acc| {
+    let _ = WHEEL_ACCUM.try_update(Ordering::Relaxed, Ordering::Relaxed, |acc| {
         notch = acc.clamp(-NOTCH, NOTCH);
         let most = WHEEL_BACKLOG * NOTCH;
         Some((acc - notch).clamp(-most, most))
