@@ -54,7 +54,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// last six are this fork's (`SWITCHES.md`): a slot search, the title's
 /// barrier calls, DirectStorage reads, the async work pool and how long empty
 /// heaps are kept, none of which reaches a pipeline's description.
-const RUNTIME_ONLY: [&str; 36] = [
+const RUNTIME_ONLY: [&str; 37] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -106,6 +106,9 @@ const RUNTIME_ONLY: [&str; 36] = [
     "LARP_XASYNC_TIMER",
     "LARP_XASYNC_SPAWN_COUNT",
     "LARP_PC_HEAP_HOLD",
+    // The LOD bias of the samplers the title makes (larp's pull request 2018,
+    // merged here): descriptors, never a static sampler or a pipeline.
+    "LARP_MIP_BIAS",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
