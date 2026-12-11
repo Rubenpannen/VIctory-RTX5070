@@ -687,6 +687,15 @@ pub(crate) fn cut_list(this: This) -> bool {
     waits_in(unsafe { &*this.cast::<List>() })
 }
 
+/// Whether title list `this` recorded a wait for earlier work (pipeline
+/// sync 0x420, [`sync_wait`]): its submission is ordered behind earlier
+/// work on the other host queue (ours, from skuza-oss/vodka, `8c65543`,
+/// for `crate::host::sendprep`).
+pub(crate) fn has_setup_sync(this: This) -> bool {
+    // SAFETY: one of our lists, closed and submitted, or null.
+    !this.is_null() && unsafe { &*this.cast::<List>() }.syncs.load(std::sync::atomic::Ordering::Relaxed) > 0
+}
+
 /// What a queue is given for submitted lists that were cut at their waits:
 /// the waits it stands at, the host lists it runs once they are met, and
 /// the order those run in.

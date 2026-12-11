@@ -316,7 +316,10 @@ fn submit_cut(this: This, lists: &[This]) {
         // Sent to the card and not waited for: their host sides are taken
         // from the title's lists (which it may reset before they have run)
         // and come back, with their tables' slots, when they are settled.
-        let (taken, order) = crate::list::detach(&lists[..first]);
+        // With LARP_SEND_AS_PREPARED=report (ours, from skuza-oss/vodka,
+        // 8c65543) the call's cuts are planned before the host sides are
+        // taken and timed in the submission (`crate::host::sendprep`).
+        let (taken, order, _report) = crate::host::sendprep::detach(&lists[..first]);
         host.execute_late(taken, order, crate::queues::for_kind(queue(this).kind), [0; 2]);
     } else if first > 0 {
         let now: Vec<_> = lists[..first]

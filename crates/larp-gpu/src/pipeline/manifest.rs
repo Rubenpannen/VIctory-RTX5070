@@ -54,7 +54,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// last six are this fork's (`SWITCHES.md`): a slot search, the title's
 /// barrier calls, DirectStorage reads, the async work pool and how long empty
 /// heaps are kept, none of which reaches a pipeline's description.
-const RUNTIME_ONLY: [&str; 39] = [
+const RUNTIME_ONLY: [&str; 42] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -113,6 +113,10 @@ const RUNTIME_ONLY: [&str; 39] = [
     "LARP_RELAY_PRIORITY",
     // Who translates a submission's deferred lists first (this fork's, `list/thin.rs`).
     "LARP_DEFER_STEAL",
+    // The planned and timed cuts of a submission (this fork's, `host/sendprep.rs`).
+    "LARP_SEND_AS_PREPARED",
+    "LARP_SEND_AS_PREPARED_PARTS",
+    "LARP_SEND_AS_PREPARED_MIN_WEIGHT",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
@@ -849,6 +853,9 @@ mod tests {
             "LARP_XASYNC_TIMER",
             "LARP_XASYNC_SPAWN_COUNT",
             "LARP_PC_HEAP_HOLD",
+            "LARP_SEND_AS_PREPARED",
+            "LARP_SEND_AS_PREPARED_PARTS",
+            "LARP_SEND_AS_PREPARED_MIN_WEIGHT",
         ] {
             assert_eq!(with(Some((key, "1"))), base, "{key}=1 changed the identity");
         }
