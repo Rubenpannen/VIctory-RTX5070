@@ -7510,6 +7510,8 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
 /// process ends it.
 fn lander() {
     frame_thread();
+    // LARP_RELAY_PRIORITY (this fork's, from skuza-oss/vodka 8c65543): off unless set.
+    let _raised = crate::relay_priority::raise("larp-land");
     loop {
         let landed = {
             let mut line = line();
@@ -7620,6 +7622,8 @@ struct RelayFetch {
 /// [`late_helper`].
 fn relay_worker() {
     frame_thread();
+    // LARP_RELAY_PRIORITY (this fork's, from skuza-oss/vodka 8c65543): off unless set.
+    let _raised = crate::relay_priority::raise("larp-relay");
     let Some(host) = host() else {
         return;
     };

@@ -56,6 +56,8 @@ pub mod dlssfg;
 pub mod dof;
 pub mod mfg;
 mod mip_bias;
+/// `LARP_RELAY_PRIORITY`: the submission threads' priority (this fork's).
+mod relay_priority;
 pub mod slfg;
 pub mod ffx;
 pub mod fsr;
