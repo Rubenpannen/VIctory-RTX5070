@@ -83,7 +83,15 @@ and `larp-pe`, larp's docs and locales, with no file of `larp-shader`, `shader_c
 under `shaders/replace/` or Cargo file changed (the shader cache is kept); its pacer for
 frame generation on a single graphics queue (`LARP_FG_MIDFRAME`, for Wine) is taken out
 again, at the owner's word to filter out AMD GPU and Linux code (`docs/carried-over.md`).
-That commit is **the pin** now:
+On 2026-12-11 `main` was merged again at the owner's word: commit
+`ee93df2d4dcd42df5baaa34c8d1deb0702b2d124`, 442 commits past `712074ef` (larp's release
+v1.3.1 among them), fixes, features and speed work across the workspace and the translator. It
+changed translator files (the shader cache is emptied) and files under `shaders/replace/`, and
+no Cargo file. larp had merged six of the pull requests merged here itself (5119 among them,
+taken out again); 1663 and 995 yielded to larp's own solutions. At the owner's word to filter
+out AMD GPU and Linux code, its Linux scripts, Nix files and Linux CI jobs, its packing of host
+copies on AMD cards (`LARP_PACK_COPIES`) and four Wine-only pieces are taken out
+(`docs/carried-over.md`). That commit is **the pin** now:
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
 clone add the remote `larp` and set it again (`git update-ref refs/larp/pin <the hash above>`).
@@ -244,7 +252,8 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   1 min 25 s, after both clippy commands); the release build has not been made there. At the
   pin `fc8f8a8a` both builds succeed with no warning (2026-12-10, after both clippy commands:
   diag 1 min 29 s, then release 57 s), and again with pull requests 1257 and 1327 merged on
-  top (diag 1 min 44 s, release 1 min 03 s).
+  top (diag 1 min 44 s, release 1 min 03 s). At the pin `ee93df2d` both builds succeed with no
+  warning (2026-12-11, after both clippy commands: diag 4 min 33 s, then release 4 min 48 s).
 - `cargo test -p larp-loader` alone does not compile its tests (larp's, seen 2026-12-10):
   `detour.rs`' test takes `CreateFileMappingW`, which needs `windows-sys`' `Win32_Security`,
   a feature only other crates of the workspace turn on. Name another package with it
@@ -349,10 +358,10 @@ Measuring:
   alternates arms with the pipeline cache put back (`Invoke-AB.ps1`) and compares them
   (`Compare-Runs.ps1`, `analyze.py`); `LARP_AB` (pull request 2079) flips perf flags within one
   run, read by `tools/ab.py`.
-- Since pull request 995 the replacement shaders a build compiles into `target\shader-replace`
-  depend on the profile: a diag build's count rays (`LARP_RT_COUNTS`), a release build's do
-  not, and each build compiles them all again when the other built last. `make-larp-folder.ps1`
-  copies whichever was built last, so `-Build` (release) right before it.
+- Since the merge of `ee93df2d` every build compiles a replacement that counts rays
+  (`LARP_RT_COUNTS`) both ways, the counting one into `target\shader-replace\rt-counts\`,
+  which only a diag build reads (larp's way; this fork's pull request 995 yielded to it). So
+  a release and a diag build share the folder, and `make-larp-folder.ps1` copies both.
 - The Darner tree's last numbers, for the record only (its diag build, `bench.ps1`, hardware
   ray tracing, two runs): medians of 26.9 and 27.3 fps, 1 % lows of 11 to 13. They are not
   comparable with a hand-played run of larp.

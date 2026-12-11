@@ -24,21 +24,23 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check Linux shell scripts (pure LF and bash -n)
+      # Every tracked file under linux/ (tests included) and docs/linux.md.
+      - name: Check Linux files (pure LF) and shell scripts (bash -n)
         run: |
-          if [ -d linux ]; then
-            for f in linux/*.sh linux/*.env; do
-              [ -f "$f" ] || continue
-              if LC_ALL=C grep -q $'\r' "$f"; then
-                echo "::error file=$f::CRLF line endings found; linux/ scripts must be pure LF."
-                exit 1
-              fi
-              case "$f" in
-                *.sh) bash -n "$f" ;;
-              esac
-            done
-            echo "All linux/ scripts passed LF and bash -n checks."
+          status=0
+          while IFS= read -r f; do
+            if LC_ALL=C grep -q $'\r' "$f"; then
+              echo "::error file=$f::CRLF line endings found; linux/ files and docs/linux.md must be pure LF."
+              status=1
+            fi
+            case "$f" in
+              *.sh) bash -n "$f" || status=1 ;;
+            esac
+          done < <(git ls-files -- linux docs/linux.md)
+          if [ "$status" -eq 0 ]; then
+            echo "All linux/ files and docs/linux.md passed LF and bash -n checks."
           fi
+          exit "$status"
 
       - name: Test PR guardrail cache classification
         run: node --test .github/tests/pr-guardrails-cache.test.cjs
@@ -150,13 +152,9 @@ jobs:
         if: steps.filter.outputs.code_changed == 'true'
         uses: Swatinem/rust-cache@v2
 
-      - name: Run workspace unit tests
+      - name: Run workspace unit tests (includes PSO blob scoping regression)
         if: steps.filter.outputs.code_changed == 'true'
         run: cargo test --workspace
-
-      - name: Verify PR #376 Windows PSO blob scoping test
-        if: steps.filter.outputs.code_changed == 'true'
-        run: cargo test -p larp-gpu --lib legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory
 
       - name: Check diagnostics feature build
         if: steps.filter.outputs.code_changed == 'true'

@@ -40,8 +40,10 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 type Words = [u32; 10];
 
 /// Every static sampler of the title's shaders and of `shaders/replace`.
-/// Append only: an entry's index is its place, which blobs are named by.
-const TITLE: [Words; 25] = [
+/// Append only, NEVER reorder, change or remove an entry: its index is its
+/// place, which blobs on players' disks are named by (see `RELEASED` in the
+/// tests for what a moved place does).
+const TITLE: [Words; 27] = [
     [0x15, 0x3, 0x3, 0x3, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
     [0x15, 0x1, 0x1, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
     [0x0, 0x3, 0x3, 0x3, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
@@ -67,6 +69,8 @@ const TITLE: [Words; 25] = [
     [0x15, 0x4, 0x4, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
     [0x0, 0x4, 0x4, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
     [0x15, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+    [0x15, 0x2, 0x2, 0x2, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+    [0x0, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
 ];
 
 /// Part of the name of every blob with static samplers ([`places`]). Bumped
@@ -76,12 +80,14 @@ const TITLE: [Words; 25] = [
 /// under names no longer asked for.
 const GENERATION: u32 = 1;
 
-/// Distinct 16x-promoted forms of the anisotropic entries in [`TITLE`]
-/// (`TITLE[10]`, `TITLE[14]`, `TITLE[16]`/`TITLE[17]`, `TITLE[18]`), primed
-/// immediately after [`TITLE`] at places `25..29` only when opt-in
-/// `LARP_ANISO_16=1` is latched for this run. Assigning separate places isolates
-/// promoted blobs from default-off blobs (affected pipelines recompile once on
-/// first opt-in run, then hit cache with zero per-run fallback). Append only.
+/// The 16x forms of the anisotropic entries of [`TITLE`] (`TITLE[10]`,
+/// `TITLE[14]`, `TITLE[16]` and `TITLE[17]`, `TITLE[18]`), made right after
+/// [`TITLE`], at places 27 to 30, only in a run with `LARP_ANISO_16`
+/// (`crate::sampler::aniso_16_active`): their pipelines' blobs are then named
+/// by places every such run gives them, apart from the 2x to 8x ones'.
+/// (larp's pull request 2910, merged here at its head
+/// `9bd4f57548f52e7383368343b74b0e4459988a2d`; not merged in larp.) Append
+/// only.
 const TITLE_ANISO16: [Words; 4] = [
     [0x55, 0x1, 0x1, 0x1, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
     [0x55, 0x4, 0x4, 0x4, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
@@ -89,18 +95,85 @@ const TITLE_ANISO16: [Words; 4] = [
     [0x55, 0x1, 0x1, 0x1, 0xbfc00000, 0x10, 0x1, 0x0, 0x0, 0x41400000],
 ];
 
-fn seeded_at(place: usize, seeded_len: usize) -> Option<&'static Words> {
-    if place >= seeded_len {
-        return None;
+/// The samplers [`prime`] makes in its order: [`TITLE`], then
+/// [`TITLE_ANISO16`] with `prime_aniso16` (larp's pull request 2910).
+fn seed_samplers(prime_aniso16: bool) -> &'static [Words] {
+    static WITH_ANISO16: OnceLock<Vec<Words>> = OnceLock::new();
+    if prime_aniso16 {
+        WITH_ANISO16.get_or_init(|| TITLE.iter().chain(&TITLE_ANISO16).copied().collect())
+    } else {
+        &TITLE
     }
-    TITLE.get(place).or_else(|| place.checked_sub(TITLE.len()).and_then(|i| TITLE_ANISO16.get(i)))
 }
 
-/// The samplers made, by place, and their root signatures: kept, so that the
-/// driver keeps the places.
-struct Made {
+/// The samplers made, by place: first the ones of [`TITLE`] that [`prime`]
+/// placed, in its order, then those met later, whose places are this run's
+/// own.
+struct List {
     samplers: Vec<Words>,
-    seeded_len: usize,
+    /// How many of [`TITLE`] [`prime`] placed: all, or those before the
+    /// first one the driver refused.
+    placed: usize,
+    /// How many it was to place: [`TITLE`]'s, and [`TITLE_ANISO16`]'s after
+    /// them with `LARP_ANISO_16` ([`seed_samplers`]).
+    seeded: usize,
+}
+
+impl List {
+    /// Gives the driver [`TITLE`]'s samplers in order through `make` until it
+    /// refuses one: the list of those placed, and the refused sampler with
+    /// its error. A refused sampler may have taken a place, so the ones after
+    /// it are not made then.
+    #[cfg(test)]
+    fn prime<E>(
+        make: impl FnMut(&Words) -> Result<(), E>,
+    ) -> (Self, Option<(&'static Words, E)>) {
+        Self::prime_seeded(&TITLE, make)
+    }
+
+    /// [`List::prime`] with the samplers of `seeds` ([`seed_samplers`]).
+    fn prime_seeded<E>(
+        seeds: &'static [Words],
+        mut make: impl FnMut(&Words) -> Result<(), E>,
+    ) -> (Self, Option<(&'static Words, E)>) {
+        for (placed, w) in seeds.iter().enumerate() {
+            if let Err(e) = make(w) {
+                return (Self::primed_from(seeds, placed), Some((w, e)));
+            }
+        }
+        (Self::primed_from(seeds, seeds.len()), None)
+    }
+
+    /// The list after [`prime`] placed the first `placed` samplers of
+    /// [`TITLE`].
+    #[cfg(test)]
+    fn primed(placed: usize) -> Self {
+        Self::primed_from(&TITLE, placed)
+    }
+
+    /// [`List::primed`] for the samplers of `seeds`.
+    fn primed_from(seeds: &[Words], placed: usize) -> Self {
+        Self {
+            samplers: seeds[..placed].to_vec(),
+            placed,
+            seeded: seeds.len(),
+        }
+    }
+
+    /// See [`identity`]: the same for every run that placed as many.
+    fn identity(&self) -> Vec<u8> {
+        let mut identity = b"title places".to_vec();
+        if self.placed < self.seeded {
+            identity.extend((self.placed as u32).to_le_bytes());
+        }
+        identity
+    }
+}
+
+/// The samplers made and their root signatures: kept, so that the driver
+/// keeps the places.
+struct Made {
+    list: List,
     _roots: Vec<ID3D12RootSignature>,
 }
 
@@ -110,61 +183,47 @@ unsafe impl Send for Made {}
 /// Set by [`prime`] where the order matters (NVIDIA, native Windows).
 static MADE: OnceLock<Mutex<Made>> = OnceLock::new();
 
-fn seed_samplers(prime_aniso16: bool) -> Vec<Words> {
-    if prime_aniso16 {
-        TITLE.iter().chain(&TITLE_ANISO16).copied().collect()
-    } else {
-        TITLE.to_vec()
-    }
-}
-
-/// Makes the title's samplers in their order. Called right after the device
-/// is made, before anything else has a static sampler.
+/// Makes the title's samplers in their order, up to the first one the
+/// driver refuses, and keeps those placed ([`List::prime`]). Called right
+/// after the device is made, before anything else has a static sampler.
 pub(crate) fn prime(device: &ID3D12Device) {
     if crate::host::on_wine() || !nvidia(device) {
         return;
     }
-    let seeded = seed_samplers(crate::sampler::aniso_16_active());
-    let seeded_len = seeded.len();
-    let mut roots = Vec::with_capacity(seeded_len);
-    for w in &seeded {
-        match root_with(device, w) {
-            Ok(root) => roots.push(root),
-            Err(e) => {
-                // The places after it would be off: [`places`] then names
-                // every blob for this run alone.
-                tracing::warn!(error = %e, sampler = ?w, "static samplers: one was refused, pipelines with any are not kept");
-                let _ = MADE.set(Mutex::new(Made {
-                    samplers: Vec::new(),
-                    seeded_len: 0,
-                    _roots: roots,
-                }));
-                return;
-            }
+    let seeds = seed_samplers(crate::sampler::aniso_16_active());
+    let mut roots = Vec::with_capacity(seeds.len());
+    let (list, refused) = List::prime_seeded(seeds, |w| root_with(device, w).map(|root| roots.push(root)));
+    match refused {
+        Some((w, e)) => {
+            tracing::warn!(error = %e, sampler = ?w, placed = list.placed, "static samplers: one was refused, the order ends before it this run; pipelines with it or a later one are compiled at every start")
         }
+        None => tracing::info!(
+            samplers = list.placed,
+            "static samplers: made first, in a fixed order (NVIDIA)"
+        ),
     }
-    tracing::info!(samplers = roots.len(), "static samplers: made first, in a fixed order (NVIDIA)");
     let _ = MADE.set(Mutex::new(Made {
-        samplers: seeded,
-        seeded_len,
+        list,
         _roots: roots,
     }));
 }
 
 /// What the name of a blob takes besides its root signature: the places of
 /// its samplers. Empty without samplers and where the order does not matter.
-/// For a sampler not in the primed list ([`seeded_at`]) the place is this run's
-/// own, and so is the name: a later run never reads the blob. Call before the root signature is
-/// made.
+/// For a sampler [`prime`] did not place the place is this run's own, and so
+/// is the name: a later run never reads the blob. Call before the root
+/// signature is made.
 pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u8> {
     let Some(made) = MADE.get().filter(|_| !samplers.is_empty()) else {
         return Vec::new();
     };
     let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
-    let Made { samplers: list, seeded_len, _roots: roots } = &mut *made;
+    let Made {
+        list,
+        _roots: roots,
+    } = &mut *made;
     places_in(
         list,
-        *seeded_len,
         samplers,
         || {
             RUN_OWN.set(true);
@@ -177,14 +236,11 @@ pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u
     )
 }
 
-/// [`places`] without the device: looks each sampler up in `made` (the
-/// samplers made, by place), appends one not there and calls `unlisted` with
-/// it to make it, and gives the bytes of [`encode`]. `run` is asked only for
-/// a sampler whose place is not its index in the primed list ([`seeded_at`]:
-/// [`TITLE`], then [`TITLE_ANISO16`] when `LARP_ANISO_16` primed them too).
+/// [`places`] without the device: looks each sampler up in `list`, appends
+/// one not there and calls `unlisted` with it to make it, and gives the bytes
+/// of [`encode`]. `run` is asked only for a sampler [`prime`] did not place.
 fn places_in(
-    made: &mut Vec<Words>,
-    seeded_len: usize,
+    list: &mut List,
     samplers: &[StaticSampler],
     run: impl Fn() -> u128,
     mut unlisted: impl FnMut(&Words),
@@ -192,19 +248,20 @@ fn places_in(
     let mut places = Vec::with_capacity(samplers.len());
     for s in samplers {
         let w = words(s);
-        let place = made.iter().position(|m| *m == w).unwrap_or_else(|| {
+        let place = list.samplers.iter().position(|m| *m == w).unwrap_or_else(|| {
             tracing::warn!(sampler = ?w, "static samplers: one not in the list, its pipelines are compiled at every start");
             unlisted(&w);
-            made.push(w);
-            made.len() - 1
+            list.samplers.push(w);
+            list.samplers.len() - 1
         });
-        places.push((place as u32, (seeded_at(place, seeded_len) != Some(&w)).then(&run)));
+        places.push((place as u32, (place >= list.placed).then(&run)));
     }
     encode(&places)
 }
 
 /// The bytes [`places`] gives: the [`GENERATION`], then each place, followed
-/// by this run's number for one not in the primed list. Nothing for no places.
+/// by this run's number for one [`prime`] did not place. Nothing for no
+/// places.
 fn encode(places: &[(u32, Option<u128>)]) -> Vec<u8> {
     if places.is_empty() {
         return Vec::new();
@@ -234,19 +291,18 @@ pub(crate) fn take_run_own() -> bool {
 }
 
 /// What [`places`] puts in this run's names, for the identity of the
-/// pipelines' warm manifest (`super::manifest`): nothing where the order does
-/// not matter, the places of [`TITLE`] when [`prime`] made it whole, or this
-/// run's own places when it refused one.
-pub(crate) fn identity() -> &'static [u8] {
+/// pipelines' warm manifest (`super::manifest`): "unordered" where the
+/// order does not matter, the places of [`TITLE`] when [`prime`] placed it
+/// whole, and with how many it placed when the driver refused one. A run
+/// then never reads the manifest of one that placed a different number.
+pub(crate) fn identity() -> Vec<u8> {
     let Some(made) = MADE.get() else {
-        return b"unordered";
+        return b"unordered".to_vec();
     };
-    let made = made.lock().unwrap_or_else(|e| e.into_inner());
-    if made.samplers.starts_with(&TITLE) {
-        b"title places"
-    } else {
-        b"this run's places"
-    }
+    made.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .list
+        .identity()
 }
 
 /// A number of this run's own.
@@ -327,18 +383,84 @@ mod tests {
         }
     }
 
-    /// [`places_in`] as the tests of larp's pull request 2910 ask it (this fork's, for its
-    /// merge over the [`GENERATION`]): the name, and whether this run's number went in.
-    fn looked(
-        made: &mut Vec<Words>,
-        seeded_len: usize,
-        samplers: &[StaticSampler],
-        unlisted: impl FnMut(&Words),
-    ) -> (Vec<u8>, bool) {
+    /// TITLE's places as released: blobs on players' disks are named by
+    /// these places.
+    ///
+    /// Append only, like TITLE: a sampler appended to TITLE is appended here
+    /// too. NEVER reorder, change or remove an entry of this copy or of
+    /// TITLE to make [`the_released_places_are_kept`] pass. If a released
+    /// place moves, every blob already on players' disks is read with its
+    /// samplers in the wrong places: on native Windows NVIDIA the driver
+    /// takes the blob anyway and the pipeline samples through other
+    /// samplers, with no error (blocky shadows, dark skin). Moving a place
+    /// needs a maintainer's decision and a Cache FULL release.
+    const RELEASED: [Words; 27] = [
+        [0x15, 0x3, 0x3, 0x3, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x15, 0x1, 0x1, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x0, 0x3, 0x3, 0x3, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x14, 0x3, 0x3, 0x3, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x95, 0x4, 0x4, 0x3, 0x0, 0x1, 0x4, 0x2, 0x0, 0x41400000],
+        [0x15, 0x4, 0x4, 0x3, 0x0, 0x1, 0x1, 0x2, 0x0, 0x41400000],
+        [0x15, 0x4, 0x4, 0x4, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x0, 0x1, 0x1, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x95, 0x3, 0x3, 0x3, 0x0, 0x1, 0x4, 0x0, 0x0, 0x41400000],
+        [0x14, 0x1, 0x1, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x55, 0x1, 0x1, 0x1, 0x0, 0x4, 0x1, 0x0, 0x0, 0x41400000],
+        [0x0, 0x4, 0x4, 0x4, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x15, 0x3, 0x1, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x14, 0x1, 0x1, 0x4, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x55, 0x4, 0x4, 0x4, 0x0, 0x4, 0x1, 0x0, 0x0, 0x41400000],
+        [0x14, 0x4, 0x4, 0x4, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x55, 0x3, 0x3, 0x3, 0x0, 0x4, 0x1, 0x0, 0x0, 0x41400000],
+        [0x55, 0x3, 0x3, 0x3, 0x0, 0x8, 0x1, 0x0, 0x0, 0x41400000],
+        [
+            0x55, 0x1, 0x1, 0x1, 0xbfc00000, 0x2, 0x1, 0x0, 0x0, 0x41400000,
+        ],
+        [0x15, 0x4, 0x4, 0x4, 0x0, 0x1, 0x1, 0x2, 0x0, 0x41400000],
+        [
+            0x15, 0x1, 0x1, 0x1, 0xbf000000, 0x1, 0x1, 0x0, 0x0, 0x41400000,
+        ],
+        [0x15, 0x3, 0x4, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x15, 0x4, 0x4, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x0, 0x4, 0x4, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x15, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x15, 0x2, 0x2, 0x2, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+        [0x0, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+    ];
+
+    const _: () = assert!(
+        TITLE.len() == RELEASED.len(),
+        "TITLE and RELEASED differ in length: append a new sampler to both"
+    );
+
+    /// Moving a place would make every blob named by it sample through
+    /// another sampler: only appending keeps them right.
+    #[test]
+    fn the_released_places_are_kept() {
+        assert_eq!(
+            TITLE, RELEASED,
+            "a released static sampler place moved. NEVER reorder, change or remove an entry of \
+             RELEASED or TITLE: append new samplers at the end of both. A moved place \
+             makes every blob on players' disks sample through the wrong samplers on native \
+             Windows NVIDIA, with no error (blocky shadows, dark skin); it needs a maintainer's \
+             decision and a Cache FULL release"
+        );
+    }
+
+    #[test]
+    fn the_titles_samplers_are_distinct() {
+        let all: Vec<_> = TITLE.iter().chain(&TITLE_ANISO16).collect();
+        let distinct: std::collections::HashSet<_> = all.iter().copied().collect();
+        assert_eq!(distinct.len(), all.len());
+    }
+
+    /// [`places_in`] as the tests of larp's pull request 2910 ask it (this
+    /// fork's, for its merge over larp's [`List`]): the name, and whether
+    /// this run's number went in.
+    fn looked(list: &mut List, samplers: &[StaticSampler], unlisted: impl FnMut(&Words)) -> (Vec<u8>, bool) {
         let took = std::cell::Cell::new(false);
         let name = places_in(
-            made,
-            seeded_len,
+            list,
             samplers,
             || {
                 took.set(true);
@@ -350,28 +472,22 @@ mod tests {
     }
 
     #[test]
-    fn the_titles_samplers_are_distinct() {
-        let all: Vec<_> = TITLE.iter().chain(&TITLE_ANISO16).collect();
-        let distinct: std::collections::HashSet<_> = all.iter().copied().collect();
-        assert_eq!(distinct.len(), all.len());
-    }
-
-    #[test]
     fn promoted_title_anisotropic_samplers_get_deterministic_places_and_isolate_blob_names() {
-        let mut made: Vec<Words> = TITLE.iter().chain(&TITLE_ANISO16).copied().collect();
-        let seeded_len = made.len();
-        assert!(made.starts_with(&TITLE), "identity() keeps b\"title places\"");
+        let seeds = seed_samplers(true);
+        let mut list = List::primed_from(seeds, seeds.len());
+        assert!(list.samplers.starts_with(&TITLE));
+        assert_eq!(list.identity(), b"title places");
 
-        // Every original TITLE sampler keeps its original 0..25 place with zero run() fallback.
+        // Every TITLE sampler keeps its place with no run() fallback.
         for (i, w) in TITLE.iter().enumerate() {
-            let (name, run_own) = looked(&mut made, seeded_len, &[sampler(w)], |_| panic!("unexpected new sampler"));
+            let (name, run_own) = looked(&mut list, &[sampler(w)], |_| panic!("unexpected new sampler"));
             assert_eq!(name, encode(&[(i as u32, None)]));
             assert!(!run_own);
         }
 
-        // Every anisotropic TITLE entry promoted to 16x hits TITLE_ANISO16 (places 25..29)
-        // with zero run() fallback, and produces a distinct VICBLOB1 blob name from its
-        // unpromoted form.
+        // Every anisotropic TITLE entry promoted to 16x is found in
+        // TITLE_ANISO16 (places 27 to 30) with no run() fallback, under a blob
+        // name apart from its unpromoted form's.
         let mut promoted_count = 0usize;
         for (i, w) in TITLE.iter().enumerate() {
             let orig = sampler(w);
@@ -383,8 +499,8 @@ mod tests {
             promoted_count += 1;
             assert_eq!(promoted.max_anisotropy, 16);
 
-            let (orig_places, orig_run_own) = looked(&mut made, seeded_len, &[orig], |_| panic!("unexpected new sampler"));
-            let (prom_places, prom_run_own) = looked(&mut made, seeded_len, &[promoted], |_| panic!("unexpected new sampler"));
+            let (orig_places, orig_run_own) = looked(&mut list, &[orig], |_| panic!("unexpected new sampler"));
+            let (prom_places, prom_run_own) = looked(&mut list, &[promoted], |_| panic!("unexpected new sampler"));
             assert!(!orig_run_own);
             assert!(!prom_run_own, "promoted TITLE[{i}] fell back to run()");
             assert_ne!(orig_places, prom_places, "promoted TITLE[{i}] must use a distinct place");
@@ -392,16 +508,16 @@ mod tests {
 
             let orig_blob = super::super::blobs::name("graphics", &orig_places, &[b"dxil"], "state");
             let prom_blob = super::super::blobs::name("graphics", &prom_places, &[b"dxil"], "state");
-            assert_ne!(orig_blob, prom_blob, "VICBLOB1 names must isolate 2/4/8x from 16x");
+            assert_ne!(orig_blob, prom_blob, "blob names must keep 2/4/8x apart from 16x");
         }
         assert_eq!(promoted_count, 5, "all 5 anisotropic entries in TITLE covered");
-        assert_eq!(made.len(), TITLE.len() + TITLE_ANISO16.len());
+        assert_eq!(list.samplers.len(), TITLE.len() + TITLE_ANISO16.len());
 
         // An unlisted sampler still falls back to run().
         let mut other = TITLE[0];
         other[4] = 0.25f32.to_bits();
         let mut added = 0usize;
-        let (other_places, other_run_own) = looked(&mut made, seeded_len, &[sampler(&other)], |_| added += 1);
+        let (other_places, other_run_own) = looked(&mut list, &[sampler(&other)], |_| added += 1);
         assert_eq!(added, 1);
         assert!(other_run_own);
         assert_eq!(other_places.len(), 14 + 4 + 4 + 16);
@@ -409,28 +525,41 @@ mod tests {
 
     #[test]
     fn unprimed_title_aniso16_keeps_title_slots_and_marks_16x_run_own() {
-        let mut made = seed_samplers(false);
-        let seeded_len = made.len();
-        assert_eq!(seeded_len, TITLE.len());
-        assert_eq!(made.len(), 25);
+        let seeds = seed_samplers(false);
+        assert_eq!(seeds.len(), TITLE.len());
         assert_eq!(seed_samplers(true).len(), TITLE.len() + TITLE_ANISO16.len());
+        let mut list = List::primed_from(seeds, seeds.len());
 
-        // Original TITLE samplers stay deterministic at 0..25 with zero run() fallback.
         for (i, w) in TITLE.iter().enumerate() {
-            let (name, run_own) = looked(&mut made, seeded_len, &[sampler(w)], |_| panic!("unexpected new sampler"));
+            let (name, run_own) = looked(&mut list, &[sampler(w)], |_| panic!("unexpected new sampler"));
             assert_eq!(name, encode(&[(i as u32, None)]));
             assert!(!run_own);
         }
 
-        // When TITLE_ANISO16 was NOT primed (`seeded_len == TITLE.len()`), a 16x sampler
-        // dynamically landing at slot 25 must NOT be misclassified as seeded.
+        // With TITLE_ANISO16 not primed, a 16x sampler landing right after
+        // TITLE is this run's own.
         let mut added = 0usize;
-        let (prom_places, prom_run_own) =
-            looked(&mut made, seeded_len, &[sampler(&TITLE_ANISO16[0])], |_| added += 1);
+        let (prom_places, prom_run_own) = looked(&mut list, &[sampler(&TITLE_ANISO16[0])], |_| added += 1);
         assert_eq!(added, 1);
-        assert!(prom_run_own, "unprimed 16x sampler at slot 25 must carry run() suffix");
+        assert!(prom_run_own, "an unprimed 16x sampler after TITLE must carry run()");
         assert_eq!(prom_places.len(), 14 + 4 + 4 + 16);
-        assert_eq!(made.len(), TITLE.len() + 1);
+        assert_eq!(list.samplers.len(), TITLE.len() + 1);
+    }
+
+    /// A refusal among the 16x forms ends the order there, as one among
+    /// TITLE's: the identity says how many were placed of the 31.
+    #[test]
+    fn a_refusal_among_the_16x_forms_keeps_the_places_before_it() {
+        let seeds = seed_samplers(true);
+        let at = TITLE.len() + 2;
+        let mut n = 0;
+        let (list, refusal) = List::prime_seeded(seeds, |_| {
+            n += 1;
+            if n > at { Err(()) } else { Ok(()) }
+        });
+        assert_eq!(list.placed, at);
+        assert_eq!(refusal.map(|(w, ())| *w), Some(TITLE_ANISO16[2]));
+        assert_eq!(list.identity(), [b"title places".as_slice(), &(at as u32).to_le_bytes()].concat());
     }
 
     /// A blob written by larp 1.2.2 to 1.2.6-rc.1 was named by
@@ -481,38 +610,244 @@ mod tests {
             run_id
         };
         let made_now = Cell::new(0);
-        let mut made = TITLE.to_vec();
+        let mut list = List::primed(TITLE.len());
 
         for (i, w) in TITLE.iter().enumerate() {
-            let now = places_in(&mut made, TITLE.len(), &[sampler(w)], run, |_| made_now.set(made_now.get() + 1));
+            let now = places_in(&mut list, &[sampler(w)], run, |_| {
+                made_now.set(made_now.get() + 1)
+            });
             let before = [b"sampler places".as_slice(), &(i as u32).to_le_bytes()].concat();
             assert_eq!(now, tag(&[i as u32]));
             assert_ne!(now, before);
             assert_ne!(named(&now), named(&before));
         }
-        let two = places_in(&mut made, TITLE.len(), &[sampler(&TITLE[3]), sampler(&TITLE[5])], run, |_| unreachable!());
+        let two = places_in(
+            &mut list,
+            &[sampler(&TITLE[3]), sampler(&TITLE[5])],
+            run,
+            |_| unreachable!(),
+        );
         assert_eq!(two, tag(&[3, 5]));
-        assert_ne!(named(&two), named(&[b"sampler places".as_slice(), &3u32.to_le_bytes(), &5u32.to_le_bytes()].concat()));
-        assert_eq!((runs.get(), made_now.get(), made.len()), (0, 0, TITLE.len()));
+        assert_ne!(
+            named(&two),
+            named(
+                &[
+                    b"sampler places".as_slice(),
+                    &3u32.to_le_bytes(),
+                    &5u32.to_le_bytes()
+                ]
+                .concat()
+            )
+        );
+        assert_eq!(
+            (runs.get(), made_now.get(), list.samplers.len()),
+            (0, 0, TITLE.len())
+        );
 
         let mut other = TITLE[0];
         other[4] = 0.25f32.to_bits();
-        let first = places_in(&mut made, TITLE.len(), &[sampler(&TITLE[2]), sampler(&other)], run, |w| {
-            assert_eq!(*w, other);
-            made_now.set(made_now.get() + 1);
-        });
+        let first = places_in(
+            &mut list,
+            &[sampler(&TITLE[2]), sampler(&other)],
+            run,
+            |w| {
+                assert_eq!(*w, other);
+                made_now.set(made_now.get() + 1);
+            },
+        );
         let mut own = tag(&[2, TITLE.len() as u32]);
         own.extend(run_id.to_le_bytes());
         assert_eq!(first, own);
-        assert_eq!((runs.get(), made_now.get(), made.len(), made[TITLE.len()]), (1, 1, TITLE.len() + 1, other));
-        let again = places_in(&mut made, TITLE.len(), &[sampler(&TITLE[2]), sampler(&other)], run, |_| unreachable!());
+        assert_eq!(
+            (
+                runs.get(),
+                made_now.get(),
+                list.samplers.len(),
+                list.samplers[TITLE.len()]
+            ),
+            (1, 1, TITLE.len() + 1, other)
+        );
+        let again = places_in(
+            &mut list,
+            &[sampler(&TITLE[2]), sampler(&other)],
+            run,
+            |_| unreachable!(),
+        );
         assert_eq!(again, first);
-        assert_eq!((runs.get(), made.len()), (2, TITLE.len() + 1));
+        assert_eq!((runs.get(), list.samplers.len()), (2, TITLE.len() + 1));
 
-        let none = places_in(&mut made, TITLE.len(), &[], run, |_| unreachable!());
+        let none = places_in(&mut list, &[], run, |_| unreachable!());
         assert!(none.is_empty());
         assert_eq!(runs.get(), 2);
         assert_eq!(named(&none), super::super::blobs::name("compute", root, &[b"code"], ""));
+    }
+
+    const RUN: u128 = 0x0123_4567_89ab_cdef_0011_2233_4455_6677;
+
+    /// The bytes [`places_in`] gives for one sampler at `place`, with this
+    /// run's number when `own`.
+    fn one(place: usize, own: bool) -> Vec<u8> {
+        encode(&[(place as u32, own.then_some(RUN))])
+    }
+
+    /// The driver refused TITLE's sampler `refused` in [`prime`]: the ones
+    /// before it keep their places, so their blobs are shared with every run;
+    /// it and the ones after it, met later in TITLE's order, are made once
+    /// each and get this run's number, even where each is appended at its
+    /// index in TITLE.
+    fn check_refused_at(refused: usize) {
+        use std::cell::Cell;
+        let made_now = Cell::new(0);
+        let mut list = List::primed(refused);
+        assert_eq!(list.samplers, TITLE[..refused]);
+        for (i, w) in TITLE[..refused].iter().enumerate() {
+            let name = places_in(
+                &mut list,
+                &[sampler(w)],
+                || unreachable!("placed {i}"),
+                |_| unreachable!(),
+            );
+            assert_eq!(name, one(i, false), "placed {i} of {refused}");
+        }
+        for (i, w) in TITLE.iter().enumerate().skip(refused) {
+            let name = places_in(
+                &mut list,
+                &[sampler(w)],
+                || RUN,
+                |m| {
+                    assert_eq!(m, w, "made the one met");
+                    made_now.set(made_now.get() + 1);
+                },
+            );
+            assert_eq!(name, one(i, true), "met {i} after a refusal at {refused}");
+            let again = places_in(&mut list, &[sampler(w)], || RUN, |_| unreachable!());
+            assert_eq!(again, name, "met {i} again after a refusal at {refused}");
+        }
+        assert_eq!(made_now.get(), TITLE.len() - refused);
+        assert_eq!(list.samplers, TITLE);
+    }
+
+    /// [`List::prime`] gives the driver TITLE in order, stops at the first
+    /// refusal, and keeps exactly the samplers placed before it.
+    #[test]
+    fn priming_stops_at_the_first_refusal() {
+        for refused in 0..=TITLE.len() {
+            let mut asked = Vec::new();
+            let (list, refusal) = List::prime(|w| {
+                asked.push(*w);
+                if asked.len() == refused + 1 {
+                    Err("refused")
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(list.placed, refused, "refused at {refused}");
+            assert_eq!(list.samplers, TITLE[..refused]);
+            assert_eq!(
+                asked,
+                TITLE[..(refused + 1).min(TITLE.len())],
+                "asked after a refusal"
+            );
+            assert_eq!(refusal, TITLE.get(refused).map(|w| (w, "refused")));
+        }
+    }
+
+    #[test]
+    fn a_refusal_of_the_next_to_last_keeps_the_places_before_it() {
+        check_refused_at(TITLE.len() - 2);
+    }
+
+    #[test]
+    fn a_refusal_of_the_last_keeps_the_places_before_it() {
+        check_refused_at(TITLE.len() - 1);
+    }
+
+    #[test]
+    fn a_refusal_anywhere_keeps_the_places_before_it() {
+        for refused in 0..TITLE.len() {
+            check_refused_at(refused);
+        }
+    }
+
+    /// The refused sampler met later is appended at its own index in TITLE,
+    /// yet its place there is this run's: the driver may have given the
+    /// refused one a place, so a blob named by it would not be every run's.
+    #[test]
+    fn a_refused_sampler_met_at_its_title_index_is_this_runs() {
+        let at = TITLE.len() - 2;
+        let mut list = List::primed(at);
+        let name = places_in(&mut list, &[sampler(&TITLE[at])], || RUN, |_| {});
+        assert_eq!(list.samplers.len(), at + 1);
+        assert_eq!(name, one(at, true));
+        let both = places_in(
+            &mut list,
+            &[sampler(&TITLE[at - 1]), sampler(&TITLE[at])],
+            || RUN,
+            |_| unreachable!(),
+        );
+        assert_eq!(
+            both,
+            encode(&[(at as u32 - 1, None), (at as u32, Some(RUN))])
+        );
+    }
+
+    /// Met out of order after a refusal, the later samplers land at places
+    /// that may be another one's index in TITLE, or after a sampler not in
+    /// TITLE; every one of them is this run's.
+    #[test]
+    fn samplers_met_out_of_order_after_a_refusal_are_this_runs() {
+        let at = TITLE.len() - 2;
+        let mut other = TITLE[0];
+        other[4] = 0.25f32.to_bits();
+        let mut list = List::primed(at);
+        let met = [other, TITLE[at + 1], TITLE[at]];
+        for (i, w) in met.iter().enumerate() {
+            let name = places_in(&mut list, &[sampler(w)], || RUN, |_| {});
+            assert_eq!(name, one(at + i, true), "met {i}th");
+        }
+        assert_eq!(list.samplers[at..], met);
+        let mut whole = List::primed(TITLE.len());
+        let name = places_in(
+            &mut whole,
+            &[sampler(&TITLE[at])],
+            || RUN,
+            |_| unreachable!(),
+        );
+        assert_eq!(name, one(at, false), "a whole list shares it");
+    }
+
+    /// The manifest's identity is the same for every run that placed as many
+    /// of TITLE, so a driver that refuses the same one at every start still
+    /// keeps a warm manifest; it differs between a whole list and each part,
+    /// so neither reads the other's; and samplers met later leave it as it
+    /// was.
+    #[test]
+    fn the_identity_tells_a_whole_list_from_each_part() {
+        let whole = List::primed(TITLE.len());
+        assert_eq!(whole.identity(), b"title places");
+        let mut seen = std::collections::HashSet::from([whole.identity()]);
+        for placed in 0..TITLE.len() {
+            let mut list = List::primed(placed);
+            let identity = list.identity();
+            assert_eq!(
+                identity,
+                [b"title places".as_slice(), &(placed as u32).to_le_bytes()].concat(),
+                "every run that placed {placed}"
+            );
+            assert!(
+                seen.insert(identity.clone()),
+                "placed {placed} reads another list's manifest"
+            );
+            for w in &TITLE[placed..] {
+                places_in(&mut list, &[sampler(w)], || RUN, |_| {});
+            }
+            assert_eq!(list.samplers, TITLE);
+            assert_eq!(
+                list.identity(),
+                identity,
+                "placed {placed}, then met the rest"
+            );
+        }
     }
 
     /// Needs an NVIDIA card on native Windows, where [`prime`] makes the

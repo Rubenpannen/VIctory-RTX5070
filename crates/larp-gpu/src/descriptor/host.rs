@@ -1024,6 +1024,39 @@ fn dynamic_refusal_due(failures: u64) -> bool {
     failures == 1 || failures.is_multiple_of(1024)
 }
 
+/// The slots a search for a free run of `n` looks at, in order: from `next` to
+/// the end of the ring, then from the start up to `n - 1` slots past `next`,
+/// so a free run that lies across `next` is found too. From `next == 0` the
+/// first part is the whole ring and there is nothing before `next` to come
+/// back for.
+fn search_order(len: usize, next: usize, n: usize) -> impl Iterator<Item = usize> {
+    let next = next.min(len);
+    let back = if next == 0 { 0 } else { (next + n - 1).min(len) };
+    (next..len).chain(0..back)
+}
+
+/// The first of `n` free slots in a row in `taken` (a ring of `taken.len()`
+/// slots), searched from `next` ([`search_order`]). A run does not wrap past
+/// the end of the ring.
+fn free_run(taken: &[bool], next: usize, n: usize) -> Option<usize> {
+    let len = taken.len();
+    if n == 0 || n > len {
+        return None;
+    }
+    let (mut run, mut last) = (0, usize::MAX);
+    for at in search_order(len, next, n) {
+        if at != last.wrapping_add(1) {
+            run = 0;
+        }
+        last = at;
+        run = if taken[at] { 0 } else { run + 1 };
+        if run == n {
+            return Some(at + 1 - n);
+        }
+    }
+    None
+}
+
 impl HostHeap {
     /// `n` consecutive free dynamic slots (view heaps only), taken until
     /// [`HostHeap::release`]: the first's index.
@@ -1041,29 +1074,16 @@ impl HostHeap {
         let enough = self.free.load(std::sync::atomic::Ordering::Relaxed) >= n
             && n < self.too_long.load(std::sync::atomic::Ordering::Relaxed);
         let n = n as usize;
-        let mut found = None;
-        if let Some(bits) = bits.as_ref().filter(|_| enough) {
+        let found = if let Some(bits) = bits.as_ref().filter(|_| enough) {
             // LARP_SLOT_BITS (this fork's): the same search, 64 slots a step.
-            found = bits.find(*next as usize, n);
+            bits.find(*next as usize, n)
         } else {
         // (larp's search, left at its own indentation.)
-        // Search from `next` on, then from the start.
-        let starts = (*next as usize..self.dynamic as usize).chain(0..*next as usize);
-        let mut run = 0;
-        let mut last = usize::MAX;
-        for at in starts.take(if enough { self.dynamic as usize } else { 0 }) {
-            // A run cannot wrap past the end.
-            if at != last.wrapping_add(1) {
-                run = 0;
-            }
-            last = at;
-            run = if taken[at] { 0 } else { run + 1 };
-            if run == n {
-                found = Some(at + 1 - n);
-                break;
-            }
-        }
-        }
+        // From `next` to the end, then back to `n - 1` slots past `next`: a
+        // free run that lies across `next` is found too, and a run never wraps
+        // past the end.
+        if enough { free_run(taken, *next as usize, n) } else { None }
+        };
         let Some(first) = found else {
             if enough {
                 self.too_long.fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
@@ -1199,6 +1219,18 @@ impl HostHeap {
     /// before any list that reads it is submitted.
     pub(crate) fn set_shift(&self, index: u32, shift: u32) {
         write_shift(self.shifts.as_ref().map(|s| &*s.1), index, shift);
+    }
+
+    /// The shift in bytes currently recorded for host slot `slot` in this
+    /// heap's shift table (0 for non-raw views, out-of-range slots, or heaps
+    /// without a shift table; 0, 4, 8 or 12 for raw buffer views;
+    /// `SHIFT_STRUCTURE` for acceleration-structure views).
+    #[inline]
+    pub(crate) fn shift_of(&self, slot: u32) -> u32 {
+        self.shifts
+            .as_ref()
+            .and_then(|s| s.1.held.get(slot as usize))
+            .map_or(0, |h| u32::from(h.load(std::sync::atomic::Ordering::Acquire)))
     }
 
     /// The table's buffer, for a list to hold.
@@ -2451,7 +2483,7 @@ impl<B> Shifts<B> {
 /// By the slot's one maker at a time: the thread a staging slot is with, a
 /// list's own slot, the title's writer of a slot of its heap.
 pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32) {
-    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::atomic::Ordering::{Relaxed, Release};
     let Some((shifts, held)) = shifts.and_then(|s| Some((s, s.held.get(index as usize)?))) else {
         return;
     };
@@ -2462,7 +2494,7 @@ pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32)
     if same {
         return;
     }
-    held.store(shift as u8, Relaxed);
+    held.store(u8::try_from(shift).unwrap_or(u8::MAX), Release);
     // SAFETY: inside the mapping; shaders read it while we write (a
     // dword, written with the slot's descriptor, which they read at the
     // same time likewise).
@@ -4403,9 +4435,10 @@ fn give_back<T>(
 /// `LARP_SLOT_BITS=1` (also `on`, `true`, `yes`): a view heap keeps its taken
 /// dynamic slots also as bits, 64 to a word, and [`HostHeap::dynamic`]
 /// searches those, a word at a time where the slots are all free or all
-/// taken, instead of slot by slot. The search is larp's otherwise: from the
-/// place the last take ended to the end, then from the start up to that
-/// place, a run never across either; it finds the slot larp's would. The
+/// taken, instead of slot by slot. The search is larp's otherwise
+/// ([`search_order`]): from the place the last take ended to the end, then
+/// from the start up to `n - 1` slots past that place, a run never across the
+/// end; it finds the slot larp's [`free_run`] would. The
 /// `Vec<bool>` beside it stays what [`give_back`] reads. Off unless set:
 /// speed work of this fork, kept only if it proves itself. (The scan from
 /// MiniXS, github.com/Androtim/MiniXS, `8e223f79`, Androtim, GPL-3.0, where
@@ -4470,16 +4503,18 @@ impl SlotBits {
     }
 
     /// The first slot of the first run of `n` free slots from `next` to the
-    /// end, else from the start to `next`.
+    /// end, else from the start to `n - 1` slots past `next` (larp's
+    /// [`search_order`]).
     fn find(&self, next: usize, n: usize) -> Option<usize> {
         let next = next.min(self.len);
-        free_run(&self.words, next, self.len, n).or_else(|| free_run(&self.words, 0, next, n))
+        let back = if next == 0 { 0 } else { (next + n - 1).min(self.len) };
+        free_bit_run(&self.words, next, self.len, n).or_else(|| free_bit_run(&self.words, 0, back, n))
     }
 }
 
 /// The first slot of the first run of `n` free (clear) bits wholly inside
 /// `from..to`. (MiniXS's `scan_free_run`, `8e223f79`.)
-fn free_run(words: &[u64], from: usize, to: usize, n: usize) -> Option<usize> {
+fn free_bit_run(words: &[u64], from: usize, to: usize, n: usize) -> Option<usize> {
     if n == 0 || to.saturating_sub(from) < n {
         return None;
     }
@@ -5528,24 +5563,6 @@ mod tests {
 
     // `SlotBits` of LARP_SLOT_BITS (this fork's).
 
-    /// larp's search in `HostHeap::dynamic`, slot by slot.
-    fn larp_search(taken: &[bool], next: usize, n: usize) -> Option<usize> {
-        let starts = (next..taken.len()).chain(0..next);
-        let mut run = 0;
-        let mut last = usize::MAX;
-        for at in starts {
-            if at != last.wrapping_add(1) {
-                run = 0;
-            }
-            last = at;
-            run = if taken[at] { 0 } else { run + 1 };
-            if run == n {
-                return Some(at + 1 - n);
-            }
-        }
-        None
-    }
-
     #[test]
     fn slot_bits_find_what_larps_search_finds() {
         // A fixed xorshift: the same cases every run.
@@ -5566,7 +5583,7 @@ mod tests {
             let n = 1 + random(if case % 2 == 0 { 8 } else { 130 });
             assert_eq!(
                 bits.find(next, n),
-                larp_search(&taken, next, n),
+                super::free_run(&taken, next, n),
                 "len {len} next {next} n {n} taken {taken:?}"
             );
         }
@@ -5598,7 +5615,10 @@ mod tests {
         // The bits past the last slot are set: no run reaches past it.
         let free = SlotBits::from_taken(&[false; 70]);
         assert_eq!(free.find(10, 60), Some(10));
-        assert_eq!(free.find(10, 61), None);
+        // (A run across the place the search starts is found from the
+        // start, as larp's `search_order` looks.)
+        assert_eq!(free.find(10, 61), Some(0));
+        assert_eq!(free.find(10, 61), super::free_run(&[false; 70], 10, 61));
         assert_eq!(free.find(0, 70), Some(0));
         assert_eq!(free.find(0, 71), None);
     }
@@ -5631,11 +5651,38 @@ mod tests {
     /// slot mirrored, by each of its callers): no sampler is made there and
     /// the slot gets a null view, which the debug layer says nothing of.
     /// (A `CreateSampler` at a view slot ends this process on an RX 9070 XT,
-    /// debug layer on: the fault this guards against.) Run alone: the host is
-    /// made with the debug layer on.
+    /// debug layer on: the fault this guards against.) The host is made with
+    /// the debug layer on, in this test's own process.
     #[test]
-    #[ignore = "requires D3D12 with the debug layer (Graphics Tools); run alone"]
+    #[ignore = "requires D3D12 with the debug layer (Graphics Tools)"]
     fn a_sampler_record_in_a_heap_of_views_makes_no_sampler() {
+        // The last step has the layer remove this process's device on
+        // purpose, which every later hardware test of the binary then shares
+        // (0x887A0005), and turning the layer on also removes whatever device
+        // the process made first: it runs in a process of its own, as
+        // `the_host_takes_every_null_view_description` does (#3502).
+        const CHILD: &str = "LARP_TEST_SAMPLER_LAYER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let out =
+                std::process::Command::new(std::env::current_exe().expect("this test binary"))
+                    .args([
+                        "--exact",
+                        "descriptor::host::tests::a_sampler_record_in_a_heap_of_views_makes_no_sampler",
+                        "--ignored",
+                        "--test-threads=1",
+                    ])
+                    .env(CHILD, "1")
+                    .output()
+                    .expect("the test binary started again");
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            // One test run: a name that matches none passes with 0.
+            assert!(out.status.success() && said.contains("1 passed;"), "{said}");
+            return;
+        }
         // SAFETY: set before the host is made, on the one test thread that uses it.
         unsafe { std::env::set_var("LARP_D3D12_DEBUG", "1") };
         let host = host().expect("a D3D12 host");
@@ -5812,5 +5859,51 @@ mod tests {
         // Only dropping the final handle releases the backing buffer.
         drop(stage_side);
         assert!(dropped.load(Ordering::SeqCst));
+    }
+}
+
+/// The free-run search of [`super::HostHeap::dynamic`], on its own.
+#[cfg(test)]
+mod free_run_tests {
+    use super::{free_run, search_order};
+
+    fn ring(taken: &str) -> Vec<bool> {
+        taken.bytes().map(|b| b == b'x').collect()
+    }
+
+    /// A run that begins before `next` and runs past it is found: the first
+    /// part of the search (from `next` to the end) cannot see it.
+    #[test]
+    fn a_run_that_lies_across_next_is_found() {
+        let t = ring("xx....xx");
+        assert_eq!(free_run(&t, 2, 4), Some(2));
+        // The same ring with `next` past the run's end: found from the start.
+        assert_eq!(free_run(&t, 6, 4), Some(2));
+        // One free slot short of a run: none.
+        assert_eq!(free_run(&t, 2, 5), None);
+        // A run never wraps past the end of the ring: the free slots 6, 7, 0 and 1
+        // are four, but not in a row on the ring.
+        assert_eq!(free_run(&ring("..xxxx.."), 6, 4), None);
+        // From the start the first fit is the run at 0, not the wrap.
+        assert_eq!(free_run(&ring("..xxxx.."), 0, 2), Some(0));
+    }
+
+    /// From 0 each slot is looked at once: a failed search on a fragmented
+    /// ring does not go over its first slots again under the lock.
+    #[test]
+    fn from_zero_each_slot_is_looked_at_once() {
+        assert!(search_order(8, 0, 3).eq(0..8));
+        assert_eq!(free_run(&ring(".x.x.x.x"), 0, 3), None);
+        // From elsewhere the search comes back n - 1 slots past `next`.
+        assert!(search_order(8, 5, 3).eq((5..8).chain(0..7)));
+        assert!(search_order(8, 9, 3).eq(0..8));
+    }
+
+    #[test]
+    fn nothing_free_or_too_long() {
+        assert_eq!(free_run(&ring("xxxx"), 1, 1), None);
+        assert_eq!(free_run(&ring("...."), 0, 5), None);
+        assert_eq!(free_run(&ring("...."), 0, 0), None);
+        assert_eq!(free_run(&ring("...."), 9, 4), Some(0));
     }
 }

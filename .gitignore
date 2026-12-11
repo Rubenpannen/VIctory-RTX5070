@@ -83,6 +83,17 @@ Thumbs.db
 __pycache__/
 *.pyc
 
+# Prevent accidental commits of game, Windows, driver, or local runtime files
+*.exe
+*.dll
+*.rpf
+*.xvd
+*.dxil
+*.log
+*.cab
+*.msi
+*.local.env
+
 # ---------------------------------------------------------------------------
 # From here on: this fork's block, not larp's (larp's lines are the ones above).
 # RULE #1: nothing from the game is ever committed, except the title's shader
