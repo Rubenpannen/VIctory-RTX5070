@@ -242,3 +242,28 @@ Not a good addition to larp, or larp has it:
   software ray tracing and any switch that turns ray tracing off, the frame recorder, the
   pipeline library with `warm` and `preload`, `darner play` and its settings, `darner.toml`,
   the F1 and F3 panels (larp: F10 the menu, F9 the panel).
+
+## The merge of 2026-12-11
+
+larp's `main` at `2447376c3800e553599b5b6ec4f2ad8c5fa2e3d9` (468 commits past `712074ef`). Where a piece of
+ours met larp's later work on the same thing:
+
+| Where | What was done |
+|---|---|
+| `tools/queue-report/` | larp merged 5307 and fixed it further: larp's files as they are |
+| `apps/larp/build.rs`, `build_support/shader_defines.rs`, `tests/shader_defines.rs`, six ray-tracing replacements, `shaders/replace/README.md` | Pull request 995's compile by profile yielded to larp's `5ea84561e` (the counters compiled as a variant of their own, `rt-counts/`): larp's files, ours removed |
+| `crates/larp-gpu/src/barriers.rs` | `Read::dedup_kept` of `LARP_BARRIER_LEAN`, its limit and tests yielded to larp's `coalesce_globals` (larp's 1485, always on); the switch keeps the cached texture lookup |
+| `crates/larp-gpu/src/descriptor/host.rs` | `LARP_SLOT_BITS`' search follows larp's new `free_run` (a run lying across `next`, larp's 5930); its 4,000-case test compares against `free_run`; larp's old search inside our `else` is gone |
+| `crates/larp-gpu/src/heaps.rs` | larp's `HeapCreation` (out of memory pauses a kind's heap making and admits one retry, larp's 4620) replaces `refused: bool` everywhere: a take asks it under 3571's `MAKE_LOCK`, right before the heap is made; a heap made ahead has no attempt and its failure stops nothing (`refused_ahead`); `Pool::request` clears `empty_since` |
+| `crates/larp-gpu/src/shadow.rs`, `heaps.rs` | larp merged 5119 (uploaded copies as pieces of the card heaps, unconditional): it is in as larp has it, after it was taken out here on 2026-12-10. `LARP_COPIES_PLACED` (3662) is tried first when on; else larp's packed heaps, a card-heap piece or a committed buffer. The owner may still want it out again |
+| `crates/larp-gpu/src/dlssfg.rs` | larp's `anchor_deadlines`, without the `LARP_FG_MIDFRAME` pacer, which stays out |
+| `crates/larp-gpu/src/list.rs` | larp's `with_state_raw`, with the written-down list mapped first (`thin::for_external`, 3863) |
+| `crates/larp-gpu/src/pipeline/samplers.rs` | larp's file (3431: `List`, two more samplers in `TITLE`), with 2910's `TITLE_ANISO16` seeded after `TITLE` through `List::prime_seed`; the four promoted places are now 27 to 30, so pipelines made with `LARP_ANISO_16=1` before are made once more |
+| `crates/larp-gpu/src/pipeline/manifest.rs` | `RUNTIME_ONLY` is the union: larp's five input names and ours (36) |
+| `crates/larp-gpu/src/indirect.rs` | 1663's split (up to 17 parts, GPU count) kept over larp's four fixed parts |
+| `crates/larp-hle/src/modules/gameinput.rs`, `gameinput/playstation.rs` | larp's poll (2087: every XInput slot read at slot 0, HID pads keep their slots) replaces 1257's `Poll`; of 1257 the guard stays: in automatic mode HID pads are read only while XInput answers for none (`reads_hid`). To be checked in play with the PlayStation pad |
+| `crates/larp-shader/src/emit/lower.rs` | larp's `heap_handle`; `size_view_handle` (AMD) stays out; 3825's `f16_bits_rne` stays (larp's `f16_bits` is unchanged from the pin) |
+| `docs/environment-variables.md` | our doubled `LARP_INPUT_SCRIPT` row gone (larp has its own) |
+
+Not filtered: the AMD and Linux code this merge brings (`crates/larp-gpu/src/copyheaps.rs`, packed small copies on
+AMD cards under 10 GB; `linux/`, the Nix files, `.envrc`). It is as larp has it; on this PC none of it runs.

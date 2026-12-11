@@ -83,6 +83,15 @@ and `larp-pe`, larp's docs and locales, with no file of `larp-shader`, `shader_c
 under `shaders/replace/` or Cargo file changed (the shader cache is kept); its pacer for
 frame generation on a single graphics queue (`LARP_FG_MIDFRAME`, for Wine) is taken out
 again, at the owner's word to filter out AMD GPU and Linux code (`docs/carried-over.md`).
+On 2026-12-11 `main` was merged again at the owner's word: commit
+`2447376c3800e553599b5b6ec4f2ad8c5fa2e3d9`, 468 commits past `712074ef`, across `apps/larp`
+and every crate, larp's docs, locales, tools and Linux scripts. It changed files of
+`larp-shader` that `sources()` lists (the shader cache is emptied) and 73 files under
+`shaders/replace/`, and no Cargo file. larp had by then merged pull requests 5307, 5011,
+5003, 4909, 4927 and 5119 itself and made its own fix of what 995 did; where a piece of ours
+met larp's later work, ours yielded or was joined with it (`docs/carried-over.md`, "The merge
+of 2026-12-11"). 5119, taken out here the day before, is in again as larp's main has it, with
+`LARP_COPIES_PLACED` tried first when it is on.
 That commit is **the pin** now:
 `refs/larp/pin` names it, and `git diff --stat refs/larp/pin HEAD` lists what is ours.
 `refs/larp/pin` is a local ref and does not come with a clone of `origin`: in a new
@@ -351,10 +360,10 @@ Measuring:
   alternates arms with the pipeline cache put back (`Invoke-AB.ps1`) and compares them
   (`Compare-Runs.ps1`, `analyze.py`); `LARP_AB` (pull request 2079) flips perf flags within one
   run, read by `tools/ab.py`.
-- Since pull request 995 the replacement shaders a build compiles into `target\shader-replace`
-  depend on the profile: a diag build's count rays (`LARP_RT_COUNTS`), a release build's do
-  not, and each build compiles them all again when the other built last. `make-larp-folder.ps1`
-  copies whichever was built last, so `-Build` (release) right before it.
+- Since larp's `5ea84561e` every build compiles the replacement shaders that count rays
+  (`LARP_RT_COUNTS`) both ways: without the counters into `target\shader-replace`, with them
+  into its `rt-counts\` folder, which only a diagnostics build reads. (Pull request 995's way,
+  one flavour by profile, yielded to it on 2026-12-11.)
 - The Darner tree's last numbers, for the record only (its diag build, `bench.ps1`, hardware
   ray tracing, two runs): medians of 26.9 and 27.3 fps, 1 % lows of 11 to 13. They are not
   comparable with a hand-played run of larp.
