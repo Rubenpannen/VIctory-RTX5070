@@ -138,6 +138,13 @@ fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub(super) struct Front {
     recording: Option<Arc<Recording>>,
     words: Vec<u64>,
+    /// The title's objects the calls in `words` name, each holding one
+    /// reference of ours taken at the call ([`Self::retain`]); they go with
+    /// the words to the [`Recording`] at [`Self::hand_over`] (from skuza-oss/vodka, `list/thin.rs` at `8c65543`).
+    refs: Vec<usize>,
+    /// The object [`Self::retain`] took last (a pipeline or heap bound again
+    /// is not taken twice in a row).
+    last_ref: usize,
     closed: bool,
     submitted: bool,
     /// Blocks [`allocate_upload`] handed out while nothing was recorded (the
@@ -161,17 +168,43 @@ impl Front {
             recording.abandoned.store(true, Release);
         }
         self.words.clear();
+        // The words that named them are gone with the calls.
+        self.last_ref = 0;
+        release_later(std::mem::take(&mut self.refs));
     }
 
     /// Begins a recording, with `pipeline` bound.
     pub(super) fn begin(&mut self, kind: u32, pipeline: This) {
         self.leave();
+        // The title's thread, between its lists, holds no lock of ours.
+        release_now();
         let recording = Arc::new(Recording::new(kind));
         self.recording = Some(recording);
         self.unrecorded.clear();
         self.closed = false;
         self.submitted = false;
+        self.retain(pipeline);
         self.put(RESET, &[pipeline as u64]);
+    }
+
+    /// Holds `object`, which a call names, until the call is translated:
+    /// the title may let go of an object once it has recorded a call that
+    /// names it, while threads of ours translate the call later. Each such
+    /// object is one of the layer's (pipeline, resource, heap, query heap,
+    /// signature), named by the title in that call, so alive at it.
+    #[inline]
+    fn retain(&mut self, object: This) {
+        if self.closed || self.recording.is_none() || object.is_null() {
+            return;
+        }
+        let addr = object as usize;
+        if addr == self.last_ref {
+            return;
+        }
+        // SAFETY: an object of the layer the title names in this call.
+        unsafe { table_call(object, 1) };
+        self.refs.push(addr);
+        self.last_ref = addr;
     }
 
     #[inline]
@@ -216,10 +249,12 @@ impl Front {
         }
         let fresh = held(&WORDS).take().unwrap_or_else(|| Vec::with_capacity(chunk() + 256));
         let words = std::mem::replace(&mut self.words, fresh);
+        let refs = std::mem::take(&mut self.refs);
         recording.handed.fetch_add(1, Release);
         let schedule = {
             let mut inner = held(&recording.inner);
             inner.chunks.push_back(words);
+            inner.refs.extend(refs);
             !std::mem::replace(&mut inner.scheduled, true)
         };
         if !schedule {
@@ -300,6 +335,52 @@ static WORK: Condvar = Condvar::new();
 /// Lists of ours no recording uses.
 static BACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
+/// References of [`Front::retain`] to give back. Not given back where they
+/// are done with: that may be a title thread inside a submission (`wait`,
+/// under the submission's locks) or inside the release of a list (under the
+/// locks `object::release_boxed_held` holds), and a last reference frees its
+/// object, which takes locks of its own. They are given back by a thread of
+/// ours between recordings and by a title thread at a list's reset
+/// ([`release_now`]), where neither holds a lock of ours.
+static RELEASE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+fn release_later(refs: Vec<usize>) {
+    if !refs.is_empty() {
+        held(&RELEASE).extend(refs);
+    }
+}
+
+/// Gives back what [`release_later`] keeps; call only where no lock of ours
+/// is held.
+fn release_now() {
+    let refs = {
+        let mut release = held(&RELEASE);
+        if release.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *release)
+    };
+    for addr in refs {
+        // SAFETY: one reference [`Front::retain`] took, so the object lives.
+        unsafe { table_call(addr as This, 2) };
+    }
+}
+
+/// The object's own `AddRef` (`slot` 1) or `Release` (2), through its table:
+/// a kind may count its references itself (`heaps.rs`' pieces), and only its
+/// own `Release` frees it at the last.
+///
+/// # Safety
+/// `object` is a live object of the layer, its table's first slots those of
+/// `IUnknown`.
+unsafe fn table_call(object: This, slot: usize) {
+    // SAFETY: as the caller promises.
+    let method = unsafe { *(*object).table().add(slot) };
+    // SAFETY: `IUnknown`'s `AddRef` and `Release` have this signature.
+    let method: extern "system" fn(This) -> u32 = unsafe { std::mem::transmute(method) };
+    method(object);
+}
+
 /// A title list's calls, handed over in chunks, and the list of ours they
 /// are made on.
 pub(crate) struct Recording {
@@ -320,6 +401,9 @@ struct Inner {
     chunks: VecDeque<Vec<u64>>,
     /// Streams translated (commands may name places in them until the end).
     kept: Vec<Vec<u64>>,
+    /// The objects its calls name, held until they are translated
+    /// ([`Front::retain`]).
+    refs: Vec<usize>,
     /// It is among [`READY`] or being translated.
     scheduled: bool,
     /// The list of ours (0: none yet).
@@ -417,9 +501,11 @@ impl Recording {
             if closed {
                 inner.closed = true;
                 let kept = std::mem::take(&mut inner.kept);
+                let refs = std::mem::take(&mut inner.refs);
                 self.done.store(true, Release);
                 drop(inner);
                 give_back(kept);
+                release_later(refs);
             }
             self.moved.notify_all();
         }
@@ -430,6 +516,7 @@ impl Drop for Recording {
     fn drop(&mut self) {
         let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
         give_back(inner.chunks.drain(..).chain(std::mem::take(&mut inner.kept)).collect());
+        release_later(std::mem::take(&mut inner.refs));
         if inner.back != 0 {
             if !inner.closed {
                 // Left in the middle.
@@ -480,6 +567,7 @@ fn start() {
             TRANSLATOR.set(true);
             SHARD.set(i.min(MOST_THREADS - 1));
             loop {
+                release_now();
                 let recording = {
                     let mut ready = held(&READY);
                     loop {
@@ -549,6 +637,9 @@ pub(crate) fn submitted_as(this: This) -> This {
 /// The lists of ours for the title lists of a submission, in order, each
 /// translated to its end (lists not written down as they are).
 pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
+    if steal() {
+        return submitted_stealing(lists);
+    }
     let mut out = Vec::with_capacity(lists.len());
     for &l in lists {
         if !is_front(l) {
@@ -568,6 +659,69 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
         }
     }
     out
+}
+
+/// `LARP_DEFER_STEAL=1` (this fork's, off unless set; with
+/// `LARP_DEFER_LISTS`): a submission closes all its lists first, moves those
+/// still waiting for a thread of ours to the front of [`READY`], in its
+/// order, and its thread translates any of them no thread has taken before
+/// it waits for one that a thread has (from skuza-oss/vodka, `list/thin.rs`
+/// `submitted`, at `8c65543`, where it is always on). Without it the lists
+/// are closed and waited for one at a time, the later ones behind whatever
+/// else is ready.
+fn steal() -> bool {
+    static STEAL: OnceLock<bool> = OnceLock::new();
+    *STEAL.get_or_init(|| larp_core::switch::on("LARP_DEFER_STEAL"))
+}
+
+/// [`submitted`] with [`steal`].
+fn submitted_stealing(lists: &[This]) -> Vec<This> {
+    let mut recordings: Vec<Result<This, Arc<Recording>>> = Vec::with_capacity(lists.len());
+    for &l in lists {
+        if !is_front(l) {
+            recordings.push(Ok(l));
+            continue;
+        }
+        let front = front(l);
+        front.close();
+        front.submitted = true;
+        if let Some(recording) = front.recording.clone() {
+            recordings.push(Err(recording));
+        }
+    }
+    let mut pending: Vec<Arc<Recording>> =
+        recordings.iter().filter_map(|r| r.as_ref().err()).filter(|r| !r.done()).cloned().collect();
+    if !pending.is_empty() {
+        let mut ready = held(&READY);
+        // Last first, so that they stand in the submission's order.
+        for recording in pending.iter().rev() {
+            if let Some(i) = ready.iter().position(|r| Arc::ptr_eq(r, recording))
+                && let Some(r) = ready.remove(i)
+            {
+                ready.push_front(r);
+            }
+        }
+    }
+    loop {
+        pending.retain(|r| !r.done());
+        let Some(first) = pending.first().cloned() else { break };
+        if let Some(recording) = pending.iter().find(|r| r.claim()) {
+            recording.clone().run_guarded();
+            continue;
+        }
+        // Each is being translated by a thread: wait for the first.
+        let inner = held(&first.inner);
+        if !first.done() {
+            drop(first.moved.wait_timeout(inner, std::time::Duration::from_millis(2)));
+        }
+    }
+    recordings
+        .into_iter()
+        .filter_map(|r| match r {
+            Ok(list) => Some(list),
+            Err(recording) => Some(recording.back()).filter(|back| !back.is_null()),
+        })
+        .collect()
 }
 
 /// Before the title rewrites a global block's table (once a frame): while the
@@ -675,6 +829,10 @@ pub(crate) fn reading(i: u32) -> Option<std::sync::RwLockReadGuard<'static, ()>>
 trait Word: Copy {
     fn word(self) -> u64;
     fn unword(w: u64) -> Self;
+    /// Holds what the argument names until the call is translated (an
+    /// object: [`Front::retain`]).
+    #[inline]
+    fn retain(self, _front: &mut Front) {}
 }
 macro_rules! words {
     ($($t:ty),*) => { $(impl Word for $t {
@@ -684,7 +842,21 @@ macro_rules! words {
         fn unword(w: u64) -> Self { w as $t }
     })* };
 }
-words!(u8, u32, i32, u64, This);
+words!(u8, u32, i32, u64);
+impl Word for This {
+    #[inline]
+    fn word(self) -> u64 {
+        self as u64
+    }
+    #[inline]
+    fn unword(w: u64) -> Self {
+        w as This
+    }
+    #[inline]
+    fn retain(self, front: &mut Front) {
+        front.retain(self);
+    }
+}
 impl Word for f32 {
     #[inline]
     fn word(self) -> u64 {
@@ -704,7 +876,9 @@ macro_rules! plain {
         #[repr(u64)]
         enum Plain { $($op),* , END }
         $(extern "system" fn $name(this: This $(, $a: $t)*) {
-            front(this).put(Plain::$op as u64, &[$(Word::word($a)),*]);
+            let f = front(this);
+            $(Word::retain($a, f);)*
+            f.put(Plain::$op as u64, &[$(Word::word($a)),*]);
         })*
         /// Whether `op` was one of them; made on `list`.
         #[inline]
@@ -873,7 +1047,17 @@ extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mu
 
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
     if !barriers.is_null() {
-        front(this).put_with(BARRIER, &[u64::from(count)], &[bytes_of(barriers, count as usize)]);
+        let f = front(this);
+        // SAFETY: the title passes `count` barriers.
+        for b in unsafe { std::slice::from_raw_parts(barriers, count as usize) } {
+            // A transition's or a UAV barrier's resource, an aliasing
+            // barrier's resources before and after.
+            f.retain(b.first);
+            if b.kind == 1 {
+                f.retain(b.second as This);
+            }
+        }
+        f.put_with(BARRIER, &[u64::from(count)], &[bytes_of(barriers, count as usize)]);
     }
     0
 }
@@ -918,16 +1102,31 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     }
     // SAFETY: as above.
     let gs = unsafe { std::slice::from_raw_parts(groups.cast::<Group>(), count as usize) };
+    let f = front(this);
     let mut heads: Vec<u64> = Vec::with_capacity(gs.len());
     let mut blobs: Vec<&[u8]> = Vec::with_capacity(gs.len());
     for g in gs {
         heads.push(u64::from(g.kind) | u64::from(g.count) << 32);
         let size = group_record_size(g.kind).unwrap_or(0);
-        blobs.push(bytes_of(g.records, size * g.count as usize));
+        let bytes = bytes_of(g.records, size * g.count as usize);
+        // The resource of a texture barrier (`D3D12_TEXTURE_BARRIER`, at
+        // byte 24 of 64) and of a buffer barrier (`D3D12_BUFFER_BARRIER`, at
+        // 16 of 40); a global barrier names none.
+        if let Some(offset) = match g.kind {
+            1 => Some(24),
+            2 => Some(16),
+            _ => None,
+        } {
+            for record in bytes.chunks_exact(size) {
+                let at: [u8; 8] = record[offset..offset + 8].try_into().unwrap_or_default();
+                f.retain(usize::from_ne_bytes(at) as This);
+            }
+        }
+        blobs.push(bytes);
     }
     let mut args = vec![u64::from(count), 1];
     args.extend_from_slice(&heads);
-    front(this).put_with(BARRIER_GROUPS, &args, &blobs);
+    f.put_with(BARRIER_GROUPS, &args, &blobs);
 }
 
 extern "system" fn viewports(this: This, count: u32, items: *const D3D12_VIEWPORT) {
@@ -944,7 +1143,14 @@ extern "system" fn blend_factor(this: This, factor: *const [f32; 4]) {
 }
 extern "system" fn heaps(this: This, count: u32, items: *const This) {
     let count = if items.is_null() { 0 } else { count };
-    front(this).put_with(HEAPS, &[u64::from(count)], &[bytes_of(items, count as usize)]);
+    let f = front(this);
+    if count > 0 {
+        // SAFETY: the title passes `count` heaps.
+        for &heap in unsafe { std::slice::from_raw_parts(items, count as usize) } {
+            f.retain(heap);
+        }
+    }
+    f.put_with(HEAPS, &[u64::from(count)], &[bytes_of(items, count as usize)]);
 }
 fn constants(this: This, op: u64, slot: u32, count: u32, values: *const u32, offset: u32) {
     let count = if values.is_null() { 0 } else { count };
@@ -1008,6 +1214,9 @@ extern "system" fn vertex_buffers(this: This, start: u32, count: u32, views: *co
         &[bytes_of(views, if given { count as usize } else { 0 })],
     );
 }
+// The view records of targets and clears are copied at the call, and their
+// resources are not held ([`Front::retain`]): a view slot may still name a
+// resource the title has let go of, which a reference would touch.
 extern "system" fn targets(this: This, count: u32, handles: *const u64, one_range: i32, depth: *const u64) {
     let count = if handles.is_null() { 0 } else { (count as usize).min(8) };
     // SAFETY: the title passes a handle or null.
@@ -1073,8 +1282,14 @@ extern "system" fn copy_texture_region(
     if dst.is_null() || src.is_null() {
         return;
     }
+    let f = front(this);
+    // SAFETY: checked not null; the title passes two copy locations.
+    unsafe {
+        f.retain((*dst).resource);
+        f.retain((*src).resource);
+    }
     let boxed = !source_box.is_null();
-    front(this).put_with(
+    f.put_with(
         COPY_TEXTURE,
         &[u64::from(x) | u64::from(y) << 32, u64::from(z) | u64::from(boxed) << 32],
         &[bytes_of(dst, 1), bytes_of(src, 1), bytes_of(source_box, usize::from(boxed))],
@@ -1471,5 +1686,92 @@ mod upload_tests {
         unsafe { std::ptr::write_bytes(place, 0xab, 100) };
         assert_eq!(list.thin.unrecorded.len(), 1);
         assert!(list.thin.words.is_empty(), "nothing is written down on a closed list");
+    }
+
+    /// An object of the layer that says when it is freed: its own
+    /// `Release` (slot 2), as a kind's table has it.
+    #[repr(C)]
+    struct Dummy {
+        object: Object,
+        dropped: *const std::sync::atomic::AtomicBool,
+    }
+    impl Drop for Dummy {
+        fn drop(&mut self) {
+            // SAFETY: the flag outlives the object (the test's).
+            unsafe { (*self.dropped).store(true, std::sync::atomic::Ordering::SeqCst) };
+        }
+    }
+    extern "system" fn dummy_release(this: This) -> u32 {
+        object::release_boxed::<Dummy>(this)
+    }
+    static DUMMY_TABLE: object::Table<8> = {
+        let mut f = object::missing_table::<{ object::PIPELINE }, 8>();
+        f[2] = dummy_release as *const ();
+        object::Table(f)
+    };
+    /// A dummy with the title's reference.
+    fn dummy(dropped: &std::sync::atomic::AtomicBool) -> This {
+        let this = Box::into_raw(Box::new(Dummy { object: Object::new(&DUMMY_TABLE), dropped }))
+            .cast_const()
+            .cast::<Object>();
+        object::add_ref(this);
+        this
+    }
+
+    /// An object a call names outlives the title's release until the
+    /// recording lets go of it, and is freed by its own `Release` then
+    /// (from skuza-oss/vodka, `list/thin.rs` at `8c65543`).
+    #[test]
+    fn a_recording_holds_the_objects_its_calls_name() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let dropped = AtomicBool::new(false);
+        let pipeline = dummy(&dropped);
+        let mut list = closed_list();
+        let this: This = (&*list as *const List).cast();
+        // A closed list takes nothing.
+        list.thin.retain(pipeline);
+        assert!(list.thin.refs.is_empty());
+        list.thin.begin(0, pipeline);
+        // Bound again at once: still one reference.
+        super::set_pipeline(this, pipeline);
+        assert_eq!(list.thin.refs.len(), 1);
+        // The title lets go: the recording still holds it.
+        assert_eq!(dummy_release(pipeline), 1);
+        assert!(!dropped.load(SeqCst));
+        // Let go of (the list reset or freed): given back at the next point
+        // where no lock of ours is held.
+        list.thin.leave();
+        assert!(list.thin.refs.is_empty());
+        super::release_now();
+        assert!(dropped.load(SeqCst), "the object is freed once the recording lets go");
+    }
+
+    /// The resources of enhanced texture and buffer barriers are held; a
+    /// global barrier names none.
+    #[test]
+    fn barrier_groups_hold_their_resources() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let (a, b) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (texture, buffer) = (dummy(&a), dummy(&b));
+        let mut texture_record = [0u8; 64];
+        texture_record[24..32].copy_from_slice(&(texture as usize).to_ne_bytes());
+        let mut buffer_record = [0u8; 40];
+        buffer_record[16..24].copy_from_slice(&(buffer as usize).to_ne_bytes());
+        let global_record = [0xffu8; 16];
+        let groups = [
+            super::Group { kind: 0, count: 1, records: global_record.as_ptr() },
+            super::Group { kind: 1, count: 1, records: texture_record.as_ptr() },
+            super::Group { kind: 2, count: 1, records: buffer_record.as_ptr() },
+        ];
+        let mut list = closed_list();
+        let this: This = (&*list as *const List).cast();
+        list.thin.begin(0, std::ptr::null());
+        super::barrier_groups(this, 3, groups.as_ptr().cast());
+        assert_eq!(list.thin.refs, vec![texture as usize, buffer as usize]);
+        dummy_release(texture);
+        dummy_release(buffer);
+        list.thin.leave();
+        super::release_now();
+        assert!(a.load(SeqCst) && b.load(SeqCst));
     }
 }

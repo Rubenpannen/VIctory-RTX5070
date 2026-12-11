@@ -54,7 +54,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// last six are this fork's (`SWITCHES.md`): a slot search, the title's
 /// barrier calls, DirectStorage reads, the async work pool and how long empty
 /// heaps are kept, none of which reaches a pipeline's description.
-const RUNTIME_ONLY: [&str; 38] = [
+const RUNTIME_ONLY: [&str; 39] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -111,6 +111,8 @@ const RUNTIME_ONLY: [&str; 38] = [
     "LARP_MIP_BIAS",
     // The submission threads' priority (this fork's, `relay_priority.rs`).
     "LARP_RELAY_PRIORITY",
+    // Who translates a submission's deferred lists first (this fork's, `list/thin.rs`).
+    "LARP_DEFER_STEAL",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
