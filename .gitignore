@@ -84,14 +84,7 @@ __pycache__/
 *.pyc
 
 # Prevent accidental commits of game, Windows, driver, or local runtime files
-*.exe
-*.dll
-*.rpf
-*.xvd
-*.dxil
 *.log
-*.cab
-*.msi
 *.local.env
 
 # ---------------------------------------------------------------------------
@@ -102,7 +95,6 @@ __pycache__/
 # ---------------------------------------------------------------------------
 
 # This PC's own files and folders
-/assets/
 /darner.toml
 /victory.toml
 /.idea/
@@ -110,69 +102,12 @@ __pycache__/
 /.claude/worktrees/
 
 # Places people tend to drop data into. Keep data outside the repo instead.
-/game/
-/games/
-/data/
-/dump/
-/dumps/
-/extracted/
-/cache/
 /logs/
-/out/
-
-# Executables, libraries, symbols
-*.exe
-*.dll
-*.pdb
-*.lib
-*.sys
-*.obj
-*.exp
-*.ilk
-
-# Console packages and containers
-*.xvd
-*.xvc
-*.msixvc
-*.xsp
-*.cab
-*.msi
 
 # Typical game data (not a complete list)
-*.bin
 # The one .bin larp tracks: the BCPack format's constant tables.
-!/crates/larp-formats/src/bcpack-tables.bin
-*.dat
-*.pak
-*.rpf
 *.ttpf
-*.dds
-*.ktx
-*.ktx2
-*.dxbc
-*.dxil
-*.cso
-*.spv
-*.wav
-*.xma
-*.ogg
-*.opus
-*.mp3
-*.mp4
-*.bik
-*.bk2
-*.awc
-*.zip
-*.7z
-*.rar
-
-# Editor and OS noise
-.vs/
-*.swp
-Thumbs.db
-.DS_Store
 
 # NVIDIA's and AMD's own files, and what the title's menu or a mod's overlay saves
 /nvidia-sdk/
 /amd-sdk/
-/imgui.ini
