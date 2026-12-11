@@ -286,8 +286,10 @@ $env:LARP_DXIL='C:\Tools\dxc\bin\x64\dxil.dll'; cargo test -p larp-shader --lib 
   and says so at each start ("asking Windows for SDK version 616"), and its log then reads
   `byteviews ... supported=false`: a buffer view ending past a buffer's first 4 GiB then
   removes the device (`crates/larp-gpu/src/byteviews.rs`).
-- larp's launchers pipe the exe's log through Windows PowerShell, which shows the first line
-  as a red `NativeCommandError` block and breaks the lines after it oddly. It is not an error.
+- The play launchers write the log as UTF-8 without a byte order mark, each line whole (since
+  2026-12-10, `docs/carried-over.md`). Logs written before then are UTF-16 LE with the first
+  line as a red `NativeCommandError` block and long lines broken at the console's width; the
+  readers take both.
 - **Both clippy commands pass with warnings as errors** (since 2026-12-06, owner's word; larp
   itself does not run clippy, and its 108 warnings were dealt with here: `docs/carried-over.md`,
   "Clippy"):
