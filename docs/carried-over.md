@@ -168,6 +168,13 @@ The same day larp's open pull request 1327 was merged too (head
 `8a18e5d355004358c021672a118467364fae1759`): `larp.exe` takes the `LARP_*` variables of a
 `.env` file in the folder it is started in, with the new package `dotenvy` 0.15.7 (its newest
 release); `.env` is ignored by git, above this fork's block.
+On 2026-12-11 `walkdir` was raised from 2.5.1 to 3.1.0 at the owner's word. Version 3 is a
+rewrite that opens each entry relative to its parent directory's handle (no longer by path),
+with its own `Metadata` and `FileType` types and no limit on open directory handles by
+default. The three walks of `larp.exe` (`census.rs`, `shader.rs`, `translate.rs`) call only
+`path()`, `file_type().is_file()` and `metadata().len()`, which version 3 keeps, so no code
+changed. It now depends on `windows-sys` 0.101 (already in the workspace) instead of
+`winapi-util`.
 
 The new `windows` crates need seven lines of larp's code changed, each doing the same as before:
 
